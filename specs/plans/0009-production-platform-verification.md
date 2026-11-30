@@ -37,11 +37,6 @@ registry records the exact release, rollback and encrypted restore evidence.
   agent deletion and workload enrollment grants. Repeat the restore on a
   disposable guest and confirm the administrator login, both managed
   assignment groups and their policies survive.
-- The OpenBao registry records an open warning: the service administrator can
-  grant itself any permission through a `service-manager-*` policy and its own
-  assignment group, so the scope recorded at enrollment is not enforced.
-  Chris decides whether to accept that or constrain membership, which needs an
-  ACL change under quorum.
 - Owner and agent co-editing (C-003) is deferred until a concrete need: the
   owner and an agent each create, edit, delete and purge disposable records in
   both environments and exchange conditional edits.
