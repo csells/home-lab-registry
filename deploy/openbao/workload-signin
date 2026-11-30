@@ -1,0 +1,77 @@
+#!/usr/bin/env python3
+"""Enroll, issue or retire one workload's OpenBao machine sign-in.
+
+Run as the service administrator on VM100 with its session in BAO_TOKEN. The
+workload gets an AppRole named workload-<registry-id> whose tokens carry only
+the default policy. Grant service access separately with assign-manager.
+
+    workload-signin enroll ID [--token-ttl 20m] [--max-ttl 1h]
+    workload-signin secret-id ID > private-delivery-file   # one-use login secret
+    workload-signin retire ID [--service SVC ... --accessor APPROLE_ACCESSOR]
+"""
+import argparse
+import json
+from pathlib import Path
+import re
+import subprocess
+import sys
+
+
+def bao(*args, check=True):
+    result = subprocess.run(["bao", *args], text=True, capture_output=True)
+    if check and result.returncode:
+        sys.stderr.write(result.stderr)
+        raise SystemExit(result.returncode)
+    return result
+
+
+def role_path(workload):
+    if not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,62}", workload):
+        raise SystemExit("expected a canonical registry record ID")
+    return "auth/approle/role/workload-" + workload
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    sub = parser.add_subparsers(dest="action", required=True)
+    enroll = sub.add_parser("enroll")
+    enroll.add_argument("workload")
+    enroll.add_argument("--token-ttl", default="20m")
+    enroll.add_argument("--max-ttl", default="1h")
+    issue = sub.add_parser("secret-id")
+    issue.add_argument("workload")
+    retire = sub.add_parser("retire")
+    retire.add_argument("workload")
+    retire.add_argument("--service", action="append", default=[],
+                        help="each service the workload was assigned; its membership is withdrawn first")
+    retire.add_argument("--accessor", help="registered accessor of the AppRole mount (needed with --service)")
+    args = parser.parse_args()
+    if args.action == "retire" and args.service and not args.accessor:
+        parser.error("--service requires the registered AppRole --accessor")
+    role = role_path(args.workload)
+
+    if args.action == "enroll":
+        bao("write", role, "token_ttl=" + args.token_ttl, "token_explicit_max_ttl=" + args.max_ttl,
+            "secret_id_num_uses=1", "secret_id_ttl=15m")
+        info = json.loads(bao("read", "-format=json", role).stdout)["data"]
+        if info.get("token_policies") or not info["bind_secret_id"]:
+            raise SystemExit("enrolled role does not match the default-only, SecretID-bound form")
+        print(json.loads(bao("read", "-format=json", role + "/role-id").stdout)["data"]["role_id"])
+    elif args.action == "secret-id":
+        if sys.stdout.isatty():
+            raise SystemExit("deliver the SecretID directly to the workload's private file")
+        print(json.loads(bao("write", "-f", "-format=json", role + "/secret-id").stdout)["data"]["secret_id"])
+    else:
+        # Withdraw membership first: every open session loses service access at once.
+        assign = Path(__file__).resolve().with_name("assign-manager")
+        for service in args.service:
+            subprocess.run([sys.executable, str(assign), "withdraw", service,
+                            "--approle", "workload-" + args.workload, "--accessor", args.accessor], check=True)
+        bao("delete", role)
+        if bao("read", role, check=False).returncode != 2:
+            raise SystemExit("cannot confirm role removal")
+        print("retired workload-" + args.workload)
+
+
+if __name__ == "__main__":
+    main()

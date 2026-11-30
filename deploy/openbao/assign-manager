@@ -1,0 +1,81 @@
+#!/usr/bin/env python3
+"""Grant or withdraw one existing OpenBao entity's membership for one service."""
+import argparse
+import hashlib
+import json
+import re
+import subprocess
+import sys
+from uuid import UUID
+
+
+def bao(*args, body=None):
+    result = subprocess.run(["bao", *args], text=True, capture_output=True,
+                            input=None if body is None else json.dumps(body))
+    if result.returncode:
+        sys.stderr.write(result.stderr)
+        raise SystemExit(result.returncode)
+    return json.loads(result.stdout) if "-format=json" in args and result.stdout.strip() else None
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("action", choices=["grant", "withdraw"])
+    parser.add_argument("service")
+    identity = parser.add_mutually_exclusive_group(required=True)
+    identity.add_argument("--entity", type=UUID, help="previously verified OpenBao entity ID")
+    identity.add_argument("--approle", help="registered role on the trusted AppRole mount")
+    identity.add_argument("--task-alias", help="alias derived from the authenticated launcher principal")
+    parser.add_argument("--accessor", help="registered accessor of the corresponding auth mount")
+    args = parser.parse_args()
+    if not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,62}", args.service):
+        parser.error("expected a canonical registry service ID")
+    if bool(args.approle or args.task_alias) != bool(args.accessor):
+        parser.error("an alias lookup requires its registered mount accessor")
+    if args.approle:
+        if not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,95}", args.approle):
+            parser.error("expected a canonical registered AppRole name")
+        # AppRole's default login alias is its server-generated RoleID. Look it
+        # up at the approved mount; the caller never supplies its own entity ID.
+        role = bao("read", "-format=json", "auth/approle/role/" + args.approle + "/role-id")
+        name = role["data"]["role_id"]
+    elif args.task_alias:
+        if not re.fullmatch(r"task-[0-9a-f]{64}", args.task_alias):
+            parser.error("invalid launcher task alias")
+        name = args.task_alias
+    if args.accessor:
+        result = bao("write", "-format=json", "identity/lookup/entity", "-", body={
+            "alias_mount_accessor": args.accessor, "alias_name": name,
+        })
+        if not result or not result.get("data"):
+            sys.exit("no authenticated entity for this alias and mount")
+        entity = str(UUID(result["data"]["id"]))
+    else:
+        entity = str(args.entity)
+    policy = "service-manager-" + args.service
+    # One deterministic member record per assignment. A peer's grant never
+    # participates in this write, even if two operators enroll peers together.
+    digest = hashlib.sha256((args.service + "/" + entity).encode()).hexdigest()
+    group = "identity/group/name/managed-assignment-" + args.service + "." + digest
+    if args.action == "withdraw":
+        bao("delete", group)
+        result = subprocess.run(["bao", "read", group], text=True, capture_output=True)
+        if result.returncode != 2 or "No value found at " + group not in result.stderr:
+            sys.exit("cannot confirm assignment removal")
+        return
+    bao("read", "-format=json", "sys/policies/acl/" + policy)
+    principal = bao("read", "-format=json", "identity/entity/id/" + entity)["data"]
+    if principal["disabled"] or not principal["aliases"]:
+        sys.exit("expected an enabled entity with an authenticated login alias")
+    bao("write", "-format=json", group, "-", body={
+        "type": "internal", "policies": policy, "member_entity_ids": [entity],
+    })
+    actual = bao("read", "-format=json", group)["data"]
+    if (actual["policies"] != [policy] or actual["member_entity_ids"] != [entity]
+            or actual.get("member_group_ids") or actual["type"] != "internal"):
+        sys.exit("assignment readback mismatch")
+    print(entity)
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,46 @@
+#!/usr/bin/env python3
+"""Issue one wrapped vault login for a grant received by the trusted task launcher."""
+import argparse
+import hashlib
+import json
+import math
+import subprocess
+import sys
+import time
+
+
+def alias(principal):
+    if not isinstance(principal, str) or not principal.startswith("issued:") or len(principal) > 512:
+        raise ValueError("invalid allocator principal")
+    return "task-" + hashlib.sha256(principal.encode("utf-8")).hexdigest()
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument("--alias", metavar="PRINCIPAL", help="resolve an approved principal for assignment")
+    args = ap.parse_args()
+    if args.alias is not None:
+        print(alias(args.alias))
+        return
+    if sys.stdout.isatty():
+        sys.exit("deliver the wrapped login directly to the private task session")
+    grant = json.load(sys.stdin)
+    name = alias(grant["principal"])
+    ttl = min(120, math.floor(grant["expires_at"] - time.time()))
+    if ttl < 2:
+        sys.exit("task grant expires too soon to issue a login")
+    cmd = ["bao", "write", "-format=json", f"-wrap-ttl={min(ttl, 60)}s",
+           "auth/token/create/lab-task", "-"]
+    params = {"policies": "default", "renewable": False, "entity_alias": name,
+              "ttl": f"{ttl}s", "explicit_max_ttl": f"{ttl}s"}
+    p = subprocess.run(cmd, input=json.dumps(params).encode(), capture_output=True, timeout=10)
+    if p.returncode:
+        sys.exit("OpenBao refused wrapped task login issuance; check the launcher's auth and token role")
+    wrap = json.loads(p.stdout)["wrap_info"]
+    if not wrap["token"] or wrap["creation_path"] != "auth/token/create/lab-task":
+        sys.exit("unexpected OpenBao wrapping response")
+    print(wrap["token"])
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,6 @@
+{
+  "allowed_entity_aliases": ["task-*"],
+  "allowed_policies": ["default"],
+  "renewable": false,
+  "token_explicit_max_ttl": 120
+}

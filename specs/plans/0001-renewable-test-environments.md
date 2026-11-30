@@ -1,6 +1,6 @@
 # Renewable test environments as a home-lab service
 
-Status: active, reconciled 2026-11-24. The allocator runs with the registry
+Status: active, reconciled 2026-11-24; plan 0010 remainder added 2026-11-30. The allocator runs with the registry
 and dashboard in production. The signed handoff preserved the lease history.
 Production verified scoped discovery, credential issuance, and the Proxmox
 and Tart lease lifecycle through encrypted checkpoint recovery and release.
@@ -445,6 +445,19 @@ verified restore of the updated capture configurations.
 - The operator deferred Windows guest qualification and physical-device access.
   Windows client deployment checks are tracked in
   [plan 0009](0009-production-platform-verification.md#deferred-verification).
+
+## Carried from archived plan 0010
+
+- The opted-in OpenBao launcher handoff in `lab-prepare-task` (`issue_openbao`,
+  `--refresh-openbao`) passed staging with real allocator principals and is on
+  main. It is not in the production allocator release. Release it with the
+  next allocator build and repeat the assign-and-withdraw lifecycle on the
+  shared vault. [Evidence](archive/0010-service-secret-management.md#authenticated-task-launcher-handoff)
+- Qualifying per-agent vault identities through launchers other than the
+  allocator (C-001/C-004) is deferred until a concrete need. The registry names
+  BB and t3code, which have no verified per-agent binding, and
+  `clawteam-swarm-candidate` and `swarm-lab-trial`, which must first be shown
+  to launch managing agents. [Original acceptance](archive/0010-service-secret-management.md#decisions-and-acceptance-claims)
 
 ## Implementation sequence and acceptance
 

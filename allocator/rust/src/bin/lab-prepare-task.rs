@@ -1,7 +1,7 @@
 use std::{
     error::Error,
     fs::{self, File, OpenOptions},
-    io,
+    io::{self, Seek, Write},
     os::unix::fs::{MetadataExt, OpenOptionsExt},
     path::{Path, PathBuf},
     process::{Command, ExitCode},
@@ -30,6 +30,9 @@ struct Options {
     directory: Option<PathBuf>,
     #[arg(long)]
     reuse: bool,
+    /// Rotate the task grant and request another one-use OpenBao login.
+    #[arg(long, requires = "reuse")]
+    refresh_openbao: bool,
     #[arg(long, default_value_t=3600, value_parser=clap::value_parser!(u64).range(1..))]
     seconds: u64,
 }
@@ -42,6 +45,8 @@ struct Settings {
     ca_file: PathBuf,
     issuer_token_file: PathBuf,
     task_sessions: Option<PathBuf>,
+    /// Absolute path to the trusted issue-task-login executable, when enrolled.
+    openbao_issuer: Option<PathBuf>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -95,6 +100,51 @@ impl Settings {
             self.issuer_token_file.clone(),
         )?)
     }
+}
+
+const WRAPPED_LOGIN: &str = "openbao.wrap";
+
+fn issue_openbao(
+    settings: &Settings,
+    directory: &Path,
+    grant: &Value,
+) -> Result<(), Box<dyn Error>> {
+    if let Some(issuer) = &settings.openbao_issuer {
+        if !issuer.is_absolute() {
+            return Err(problem("Use an absolute path for the trusted OpenBao issuer.").into());
+        }
+        // Only the authenticated grant response supplies the principal and expiry.
+        // The allocator bearer never enters the OpenBao issuer process.
+        let mut input = tempfile::tempfile()?;
+        serde_json::to_writer(
+            &input,
+            &json!({
+                "principal": grant["principal"], "expires_at": grant["expires_at"]
+            }),
+        )?;
+        input.rewind()?;
+        let result = bounded_command(
+            &mut Command::new(issuer),
+            Some(&input),
+            Duration::from_secs(15),
+            8192,
+        )?;
+        let wrapped = std::str::from_utf8(&result.stdout)?.trim();
+        if !result.status.success()
+            || wrapped.is_empty()
+            || wrapped.bytes().any(|b| !b.is_ascii_graphic())
+        {
+            return Err(problem("OpenBao task login issuance failed.").into());
+        }
+        let mut output = OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .mode(0o600)
+            .open(directory.join(WRAPPED_LOGIN))?;
+        writeln!(output, "{wrapped}")?;
+        output.sync_all()?;
+    }
+    Ok(())
 }
 
 fn write_manifest(
@@ -167,6 +217,7 @@ fn prepare(
         Some(&json!({"task_ref":options.task,"seconds":options.seconds})),
     )?;
     if let Err(error) = write_manifest(pending.path(), &client, &mut grant)
+        .and_then(|()| issue_openbao(settings, pending.path(), &grant))
         .and_then(|()| fs::rename(pending.path(), directory).map_err(Into::into))
     {
         if let Err(problem) = client.request(
@@ -200,7 +251,10 @@ fn refresh(
     if current.version != 1 || !current.expires_at.is_finite() {
         return Err(problem("Unsupported task session.").into());
     }
-    if token.is_file() && current.expires_at - now() > (options.seconds as f64 / 4.0).min(300.0) {
+    if !options.refresh_openbao
+        && token.is_file()
+        && current.expires_at - now() > (options.seconds as f64 / 4.0).min(300.0)
+    {
         return Ok(manifest);
     }
     let client = settings.client()?;
@@ -217,7 +271,20 @@ fn refresh(
     write_manifest(pending.path(), &client, &mut grant)?;
     fs::rename(pending.path().join(TOKEN), token)?;
     fs::rename(pending.path().join(MANIFEST), &manifest)?;
+    // The allocator has already rotated its bearer. Keep the newly issued
+    // allocator session usable even if the independent vault is unavailable.
     File::open(directory)?.sync_all()?;
+    if settings.openbao_issuer.is_some() {
+        let wrapped = directory.join(WRAPPED_LOGIN);
+        match fs::remove_file(&wrapped) {
+            Ok(()) => (),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => (),
+            Err(error) => return Err(error.into()),
+        }
+        issue_openbao(settings, pending.path(), &grant)?;
+        fs::rename(pending.path().join(WRAPPED_LOGIN), wrapped)?;
+        File::open(directory)?.sync_all()?;
+    }
     Ok(manifest)
 }
 
@@ -226,6 +293,9 @@ fn run(options: Options) -> Result<PathBuf, Box<dyn Error>> {
         return Err(problem("Expected a stable task identity from the launcher.").into());
     }
     let settings: Settings = serde_json::from_reader(File::open(&options.configuration)?)?;
+    if options.refresh_openbao && settings.openbao_issuer.is_none() {
+        return Err(problem("OpenBao login issuance is not configured.").into());
+    }
     if let Some(directory) = &options.directory {
         return prepare(&settings, &options, directory);
     }
