@@ -388,13 +388,14 @@ impl Controller {
             let row: Option<Value> = self
                 .database()
                 .query_row(
-                    "SELECT requirements,allocated_disk_mib,pending_disk_mib FROM lease
+                    "SELECT requirements,allocated_disk_mib,pending_disk_mib,phase FROM lease
                     WHERE slot_id=? AND phase!='released'",
                     [&id],
                     |row| {
                         Ok(json!({"requirements":row.get::<_, String>(0)?,
                             "allocated_disk_mib":row.get::<_, Option<i64>>(1)?,
-                            "pending_disk_mib":row.get::<_, Option<i64>>(2)?}))
+                            "pending_disk_mib":row.get::<_, Option<i64>>(2)?,
+                            "phase":row.get::<_, String>(3)?}))
                     },
                 )
                 .optional()?;

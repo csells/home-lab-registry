@@ -600,7 +600,12 @@ impl ProviderSlot {
             Worker::Linux(host) => {
                 let mut result = if host.capacity.pool.is_some() {
                     let leases = host.commitments(request, None)?;
-                    host.capacity.observe_pool(&host.api, shape, &leases)?
+                    let result = host.capacity.observe_pool(&host.api, shape, &leases)?;
+                    if let Some(reservations) = reserved {
+                        host.capacity
+                            .admit_request(&result, shape.unwrap_or_default(), reservations)?;
+                    }
+                    return Ok(result);
                 } else {
                     host.capacity
                         .observe(&host.api, host.pool(), require, allow_running, shape)?
@@ -780,11 +785,23 @@ impl Linux {
             if let Some(next) = grow.filter(|_| guest == &self.api.guest_id) {
                 disk = disk.max(next);
             }
+            // A released lease never starts again. Until its disk is deleted it
+            // holds only storage; a guest still shutting down is counted from
+            // what the host reports.
+            let winding_down = matches!(
+                row["phase"].as_str(),
+                Some("stopping" | "export-stopping" | "awaiting-export" | "resetting" | "deleting")
+            );
+            let (vcpus, memory_mib) = if winding_down {
+                (0, 0)
+            } else {
+                (shape.vcpus, shape.memory_mib)
+            };
             leases.insert(
                 guest.clone(),
                 Commitment {
-                    vcpus: shape.vcpus,
-                    memory_mib: shape.memory_mib,
+                    vcpus,
+                    memory_mib,
                     disk_mib: disk,
                 },
             );

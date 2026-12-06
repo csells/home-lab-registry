@@ -188,6 +188,40 @@ impl Capacity {
         Ok((memory, storage))
     }
 
+    /// Applies reservations and the host reserve to a host-pool measurement,
+    /// naming what is free and what the request needs when it does not fit.
+    pub fn admit_request(
+        &self,
+        seen: &Observation,
+        request: Shape,
+        reservations: [i64; 2],
+    ) -> Result<(), Rejected> {
+        let reserved = |mib: i64| mib.checked_mul(MIB).ok_or_else(unverified);
+        for (after, reserve, floor, needed, label, code) in [
+            (seen.memory, reserved(reservations[0])?, self.memory_floor, request.memory_mib, "memory", "host_memory_headroom"),
+            (seen.storage, reserved(reservations[1])?, self.storage_floor, request.disk_mib, "disk", "host_storage_headroom"),
+        ] {
+            if after - reserve < floor {
+                let free = (after + needed * MIB - reserve - floor).max(0) / MIB;
+                let held = if reserve > 0 {
+                    format!(", after {} MiB of capacity reservations", reserve / MIB)
+                } else {
+                    String::new()
+                };
+                return Err(Rejected::new(
+                    code,
+                    format!(
+                        "{} has {free} MiB of {label} free for leases{held}, keeping {} MiB in reserve; the request needs {needed} MiB.",
+                        self.node,
+                        floor / MIB
+                    ),
+                    409,
+                ));
+            }
+        }
+        Ok(())
+    }
+
     pub fn observe(
         &self,
         api: &Proxmox,
@@ -581,7 +615,13 @@ mod tests {
         // Memory: min(48, 62 - 8 committed) - 16 = 32 GiB; storage: min(379, 389 - 48) - 60.
         assert_eq!(seen.memory, 32 * GIB);
         assert_eq!(seen.storage, 281 * GIB);
-        assert!(pool.admit((seen.memory, seen.storage), [0, 0]).is_ok());
+        assert!(pool.admit_request(&seen, shape(8, 16, 60), [0, 0]).is_ok());
+        let error = pool.admit_request(&seen, shape(8, 16, 60), [30 * 1024, 0]).unwrap_err();
+        assert_eq!(error.code(), "host_memory_headroom");
+        assert_eq!(
+            error.reason(),
+            "pve-amd has 14336 MiB of memory free for leases, after 30720 MiB of capacity reservations, keeping 4096 MiB in reserve; the request needs 16384 MiB."
+        );
     }
 
     #[test]
@@ -597,10 +637,9 @@ mod tests {
             .unwrap();
         // 62 GiB less 4 + 4 + 40 committed leaves 14, short of the 16 requested.
         assert_eq!(seen.memory, -2 * GIB);
-        assert_eq!(
-            pool.admit((seen.memory, seen.storage), [0, 0]).unwrap_err().code(),
-            "host_memory_headroom"
-        );
+        let error = pool.admit_request(&seen, shape(8, 16, 60), [0, 0]).unwrap_err();
+        assert_eq!(error.code(), "host_memory_headroom");
+        assert!(error.reason().starts_with("pve-amd has 10240 MiB of memory free"), "{}", error.reason());
         assert_eq!(seen.storage, (389 - 48 - 200 - 60) * GIB);
     }
 
