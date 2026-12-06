@@ -279,7 +279,16 @@ pub(crate) fn verify_requirements(
 
 impl NativeProvider {
     pub fn open(config: &Value) -> Result<Self, Rejected> {
-        let mut definitions = BTreeMap::from([("primary".to_owned(), config)]);
+        // A pool-only allocator has no fixed primary slot; an independent
+        // controller VM then fences its ledger.
+        let pool_only = config.get("proxmox").is_none()
+            && config.get("tart").is_none()
+            && config.get("host_pools").is_some()
+            && config.get("controller_vm").is_some();
+        let mut definitions = BTreeMap::new();
+        if !pool_only {
+            definitions.insert("primary".to_owned(), config);
+        }
         if let Some(extra) = config.get("additional_slots") {
             let extra = extra.as_object().ok_or_else(invalid)?;
             if extra.len() > 7 {
@@ -347,7 +356,7 @@ impl NativeProvider {
                 }
             }
         }
-        if !matches!(slots["primary"].worker, Worker::Linux(_)) {
+        if !pool_only && !matches!(slots["primary"].worker, Worker::Linux(_)) {
             return Err(invalid());
         }
         let controller = match (
@@ -380,7 +389,7 @@ impl NativeProvider {
                 let config = match &self.controller {
                     ControllerBinding::Independent(vm) => vm.config()?,
                     ControllerBinding::Primary(guest) => {
-                        let Worker::Linux(host) = &self.slots["primary"].worker else {
+                        let Some(Worker::Linux(host)) = self.slots.get("primary").map(|slot| &slot.worker) else {
                             return Err(invalid());
                         };
                         host.api

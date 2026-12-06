@@ -1,7 +1,14 @@
 #!/bin/sh
-# Forced SSH command for a host-pool helper identity. authorized_keys pins
-# MODE FIRST LAST STORE; the client's words follow as separate arguments,
-# without shell expansion, and the helper validates every one.
+# Forced SSH command for a host pool's lease identity. authorized_keys pins
+# FIRST LAST STORE, e.g. command="/opt/lease-pool/lease-pool-ssh 3100 3107 local-lvm".
+# export_pool_disk.pl sits beside this script; sudoers pins both modes.
+# The client's words follow without shell expansion; the helper validates them.
 set -f
-[ "$#" -eq 4 ] || exit 64
-exec /usr/bin/sudo -n /usr/local/sbin/export_pool_disk.pl "$1" "$2" "$3" "$4" ${SSH_ORIGINAL_COMMAND}
+helper="${0%/*}/export_pool_disk.pl"
+[ "$#" -eq 3 ] || exit 64
+set -- "$1" "$2" "$3" ${SSH_ORIGINAL_COMMAND-}
+case "${4-}" in
+    inventory) [ "$#" -eq 5 ] && exec /usr/bin/sudo -n "$helper" inventory "$@" ;;
+    read-dynamic) [ "$#" -eq 9 ] && exec /usr/bin/sudo -n "$helper" read "$@" ;;
+esac
+exit 2
