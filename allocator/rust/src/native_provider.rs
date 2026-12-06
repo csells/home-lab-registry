@@ -92,8 +92,14 @@ impl CaptureCapacity {
         }
         let node = format!("/nodes/{}/storage/{}", self.api.node, escape(&self.storage));
         let status = self.api.get(&format!("{node}/status")).map_err(|_| unverified())?;
-        let volumes = as_list(self.api.get(&format!("{node}/content")).map_err(|_| unverified())?)
+        let rows = as_list(self.api.get("/cluster/resources?type=vm").map_err(|_| unverified())?)
             .map_err(|_| unverified())?;
+        let volumes = crate::capacity::configured_volumes(
+            |route| self.api.get(route),
+            &self.api.node,
+            &rows,
+            &self.storage,
+        )?;
         if status["type"] != "lvmthin" || !truthy(&status["active"]) {
             return Err(unverified());
         }

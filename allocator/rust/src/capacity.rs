@@ -334,6 +334,65 @@ impl Capacity {
     }
 }
 
+/// Size in bytes of a Proxmox disk `size=` option such as `8G` or `4M`.
+fn disk_size(text: &str) -> Option<i64> {
+    let (number, unit) = text.split_at(text.find(|c: char| !c.is_ascii_digit())?);
+    let scale: i64 = match unit {
+        "K" => 1 << 10,
+        "M" => 1 << 20,
+        "G" => 1 << 30,
+        "T" => 1 << 40,
+        _ => return None,
+    };
+    number.parse::<i64>().ok()?.checked_mul(scale)
+}
+
+/// Every disk volume configured on `storage` by the node's guests, as
+/// `{volid, vmid, size}`. Proxmox omits guest volumes from a storage content
+/// listing unless the caller may reconfigure the guest's disks, so a
+/// read-only auditor derives provisioned sizes from the guest configurations.
+pub(crate) fn configured_volumes(
+    get: impl Fn(&str) -> Result<Value, Rejected>,
+    node: &str,
+    rows: &[Value],
+    storage: &str,
+) -> Result<Vec<Value>, Rejected> {
+    let prefix = format!("{storage}:");
+    let mut volumes = Vec::new();
+    for row in rows.iter().filter(|row| row["node"] == node) {
+        let kind = match row["type"].as_str() {
+            Some(kind @ ("qemu" | "lxc")) => kind,
+            _ => return Err(unverified()),
+        };
+        let id = api_id(&row["vmid"]).ok_or_else(unverified)?;
+        // A guest Proxmox is still cloning has no settled configuration yet.
+        if row["status"] == "unknown" {
+            continue;
+        }
+        let config = get(&format!("/nodes/{node}/{kind}/{id}/config")).map_err(|_| unverified())?;
+        for (key, value) in config.as_object().ok_or_else(unverified)? {
+            let disk = ["scsi", "virtio", "sata", "ide", "efidisk", "tpmstate", "rootfs", "mp", "unused"]
+                .iter()
+                .any(|name| key.strip_prefix(name).is_some_and(|tail| tail.bytes().all(|b| b.is_ascii_digit())));
+            let Some(text) = value.as_str().filter(|_| disk) else {
+                continue;
+            };
+            let volume = text.split(',').next().unwrap_or_default();
+            if !volume.starts_with(&prefix) {
+                continue;
+            }
+            let size = text
+                .split(',')
+                .find_map(|part| part.strip_prefix("size="))
+                .map(|size| disk_size(size).ok_or_else(unverified))
+                .transpose()?
+                .unwrap_or(0);
+            volumes.push(json!({"volid":volume,"vmid":id,"size":size}));
+        }
+    }
+    Ok(volumes)
+}
+
 impl Capacity {
     /// Measures a multi-lease host. Pool guests count as the larger of what the
     /// host reports and what the ledger has committed to their leases, so a
@@ -356,11 +415,7 @@ impl Capacity {
         let store = api
             .audit(&format!("{node}/storage/{}/status", escape(&self.storage)))
             .map_err(|_| unverified())?;
-        let volumes = as_list(
-            api.audit(&format!("{node}/storage/{}/content", escape(&self.storage)))
-                .map_err(|_| unverified())?,
-        )
-        .map_err(|_| unverified())?;
+        let volumes = configured_volumes(|route| api.audit(route), &api.node, &rows, &self.storage)?;
         self.measure_pool(&api.node, &facts, rows, &store, &volumes, requested, leases)
     }
 
@@ -718,6 +773,34 @@ mod tests {
             .unwrap();
         // The spool holds one capture: the 100 GiB lease, not its 300 GiB size.
         assert_eq!(seen.storage, (389 - 48 - 100 - 100 - 60) * GIB);
+    }
+
+    #[test]
+    fn provisioned_sizes_come_from_every_guest_configuration_on_the_storage() {
+        let rows = vec![
+            json!({"node":"node-a","vmid":110,"type":"qemu","status":"running"}),
+            json!({"node":"node-a","vmid":113,"type":"lxc","status":"running"}),
+            json!({"node":"node-a","vmid":3101,"type":"qemu","status":"unknown","lock":"clone"}),
+            json!({"node":"node-b","vmid":7,"type":"qemu","status":"running"}),
+        ];
+        let get = |route: &str| -> Result<Value, Rejected> {
+            Ok(match route {
+                "/nodes/node-a/qemu/110/config" => json!({
+                    "scsi0":"local-lvm:vm-110-disk-0,discard=on,size=8G",
+                    "scsi1":"local-lvm:vm-110-disk-1,discard=on,serial=X,size=384G",
+                    "ide2":"local-lvm:vm-110-cloudinit,media=cdrom,size=4M",
+                    "ide0":"other:iso/x.iso,media=cdrom",
+                    "net0":"virtio=AA:BB,bridge=vmbr0","memory":"2048"}),
+                "/nodes/node-a/lxc/113/config" => json!({"rootfs":"local-lvm:vm-113-disk-0,size=24G"}),
+                _ => panic!("unexpected {route}"),
+            })
+        };
+        let volumes = configured_volumes(get, "node-a", &rows, "local-lvm").unwrap();
+        let total: i64 = volumes.iter().map(|v| v["size"].as_i64().unwrap()).sum();
+        assert_eq!(volumes.len(), 4);
+        assert_eq!(total, (8 + 384 + 24) * GIB + 4 * MIB);
+        assert_eq!(disk_size("1T"), Some(1024 * GIB));
+        assert_eq!(disk_size("8"), None);
     }
 
     #[test]
