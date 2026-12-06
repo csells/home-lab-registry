@@ -1,7 +1,9 @@
 [Unit]
 Description=Home Lab Registry, Dashboard and Environment Allocator
 Wants=network-online.target
-Requires=lab-registry.service lab-dashboard.service lab-allocator.service
+# Wants, not Requires: stopping or restarting one member must not stop the
+# others. Each member's PartOf still carries a stop of this target to it.
+Wants=lab-registry.service lab-dashboard.service lab-allocator.service
 After=network-online.target lab-registry.service lab-dashboard.service lab-allocator.service
 
 [Install]

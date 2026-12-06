@@ -28,9 +28,6 @@ pub(crate) struct HostPool {
     pub guests: BTreeSet<String>,
     /// Total vCPUs the host may commit, as a percentage of its hardware threads.
     vcpu_percent: i64,
-    /// A thin capture spool on the same storage. It holds one capture at a
-    /// time, so it is counted as the largest lease disk, not its virtual size.
-    pub spool_volume: Option<String>,
 }
 
 /// Resources a lease holds on its host, from the ledger.
@@ -112,7 +109,7 @@ impl Capacity {
         let invalid = || {
             Rejected::new(
                 "provider_configuration_invalid",
-                "Configure the host pool's vCPU commitment and capture spool.",
+                "Configure the host pool's vCPU commitment.",
                 503,
             )
         };
@@ -120,22 +117,12 @@ impl Capacity {
             .as_i64()
             .filter(|value| (100..=1600).contains(value))
             .ok_or_else(invalid)?;
-        let spool_volume = match &config["capture_spool_volume"] {
-            Value::Null => None,
-            Value::String(volume)
-                if volume.strip_prefix(&format!("{}:", self.storage)).is_some_and(identifier) =>
-            {
-                Some(volume.clone())
-            }
-            _ => return Err(invalid()),
-        };
         if guests.is_empty() || guests.iter().any(|id| self.protected.contains(id)) {
             return Err(invalid());
         }
         self.pool = Some(HostPool {
             guests,
             vcpu_percent,
-            spool_volume,
         });
         Ok(())
     }
@@ -549,25 +536,12 @@ impl Capacity {
         }
 
         let request = requested.unwrap_or_default();
-        let largest = leases
-            .values()
-            .map(|lease| lease.disk_mib)
-            .chain(std::iter::once(request.disk_mib))
-            .max()
-            .unwrap_or_default()
-            * MIB;
         let mut provisioned = BTreeMap::<Option<String>, i64>::new();
         for volume in volumes {
             let size = volume["size"]
                 .as_i64()
                 .filter(|size| *size >= 0)
                 .ok_or_else(|| unverified_because(format!("volume {} has no size", volume["volid"])))?;
-            let size = if pool.spool_volume.is_some() && volume["volid"] == json!(pool.spool_volume)
-            {
-                largest
-            } else {
-                size
-            };
             let owner = api_id(&volume["vmid"]);
             *provisioned.entry(owner).or_default() += size;
         }
@@ -671,7 +645,7 @@ mod tests {
 
     const GIB: i64 = 1024 * MIB;
 
-    fn pool_host(spool: Option<&str>) -> Capacity {
+    fn pool_host() -> Capacity {
         let mut pool = Capacity {
             storage: "local-lvm".into(),
             memory_floor: 4 * GIB,
@@ -682,7 +656,7 @@ mod tests {
             pool: None,
         };
         pool.enable_pool(
-            &json!({"vcpu_commit_percent":200,"capture_spool_volume":spool}),
+            &json!({"vcpu_commit_percent":200}),
             (3100..3104).map(|id| id.to_string()).collect(),
         )
         .unwrap();
@@ -716,7 +690,7 @@ mod tests {
 
     #[test]
     fn a_host_pool_admits_a_large_lease_from_live_headroom() {
-        let pool = pool_host(None);
+        let pool = pool_host();
         let (facts, rows, store, volumes) = host();
         let seen = pool
             .measure_pool("node-a", &facts, rows, &store, &volumes, Some(shape(8, 16, 60)), &BTreeMap::new())
@@ -735,7 +709,7 @@ mod tests {
 
     #[test]
     fn ledger_commitments_count_even_before_the_host_reports_the_guest() {
-        let pool = pool_host(None);
+        let pool = pool_host();
         let (facts, rows, store, volumes) = host();
         let leases = BTreeMap::from([(
             "3100".to_owned(),
@@ -754,7 +728,7 @@ mod tests {
 
     #[test]
     fn a_running_pool_guest_counts_once_at_its_larger_size() {
-        let pool = pool_host(None);
+        let pool = pool_host();
         let (facts, mut rows, store, mut volumes) = host();
         rows.push(json!({"node":"node-a","vmid":3101,"status":"running","maxcpu":4,"maxmem":8 * GIB}));
         volumes.push(json!({"volid":"local-lvm:vm-3101-disk-0","vmid":"3101","size":40 * GIB}));
@@ -772,7 +746,7 @@ mod tests {
 
     #[test]
     fn a_pool_guest_being_cloned_counts_from_the_ledger() {
-        let pool = pool_host(None);
+        let pool = pool_host();
         let (facts, mut rows, store, volumes) = host();
         rows.push(json!({"node":"node-a","vmid":3102,"status":"unknown","lock":"clone"}));
         let leases = BTreeMap::from([(
@@ -794,7 +768,7 @@ mod tests {
 
     #[test]
     fn cpu_refusals_name_the_hardware_limit() {
-        let pool = pool_host(None);
+        let pool = pool_host();
         let (facts, rows, store, volumes) = host();
         let error = pool
             .measure_pool("node-a", &facts, rows.clone(), &store, &volumes, Some(shape(20, 1, 8)), &BTreeMap::new())
@@ -811,22 +785,6 @@ mod tests {
         // 32 committable = 16 threads at 200%; 2 + 4 + 16 are committed.
         assert_eq!(error.code(), "host_cpu_headroom");
         assert!(error.reason().contains("10 of 32"));
-    }
-
-    #[test]
-    fn a_shared_capture_spool_claims_only_the_largest_lease_disk() {
-        let pool = pool_host(Some("local-lvm:vm-3099-disk-1"));
-        let (facts, rows, store, mut volumes) = host();
-        volumes.push(json!({"volid":"local-lvm:vm-3099-disk-1","vmid":"3099","size":300 * GIB}));
-        let leases = BTreeMap::from([(
-            "3100".to_owned(),
-            Commitment { vcpus: 1, memory_mib: 1024, disk_mib: 100 * 1024 },
-        )]);
-        let seen = pool
-            .measure_pool("node-a", &facts, rows, &store, &volumes, Some(shape(1, 1, 60)), &leases)
-            .unwrap();
-        // The spool holds one capture: the 100 GiB lease, not its 300 GiB size.
-        assert_eq!(seen.storage, (389 - 48 - 100 - 100 - 60) * GIB);
     }
 
     #[test]
@@ -859,7 +817,7 @@ mod tests {
 
     #[test]
     fn a_running_container_counts_at_its_use_and_a_vm_at_its_maximum() {
-        let pool = pool_host(None);
+        let pool = pool_host();
         let (mut facts, mut rows, store, volumes) = host();
         facts["memory"]["available"] = json!(60 * GIB);
         rows.push(json!({"node":"node-a","vmid":224,"type":"lxc","status":"running","maxcpu":8,"maxmem":16 * GIB,"mem":3 * GIB}));
@@ -878,7 +836,7 @@ mod tests {
 
     #[test]
     fn a_zfs_pool_is_measured_like_a_thin_pool_and_other_storage_is_refused() {
-        let pool = pool_host(None);
+        let pool = pool_host();
         let (facts, rows, mut store, volumes) = host();
         store["type"] = json!("zfspool");
         let seen = pool
@@ -896,7 +854,7 @@ mod tests {
 
     #[test]
     fn capabilities_report_the_live_shape_instead_of_a_fixed_cap() {
-        let pool = pool_host(None);
+        let pool = pool_host();
         let (facts, rows, store, volumes) = host();
         let seen = pool
             .measure_pool("node-a", &facts, rows, &store, &volumes, None, &BTreeMap::new())
@@ -907,7 +865,7 @@ mod tests {
     }
     #[test]
     fn a_disk_grow_is_checked_only_against_disk() {
-        let pool = pool_host(None);
+        let pool = pool_host();
         let (facts, rows, store, volumes) = host();
         // The lease already over-commits CPU and memory; neither can refuse a disk grow.
         let leases = BTreeMap::from([(
@@ -926,7 +884,7 @@ mod tests {
 
     #[test]
     fn an_unverified_measurement_names_its_cause() {
-        let pool = pool_host(None);
+        let pool = pool_host();
         let (facts, mut rows, store, volumes) = host();
         rows.push(json!({"node":"node-a","vmid":555,"status":"unknown","lock":"backup"}));
         let error = pool
