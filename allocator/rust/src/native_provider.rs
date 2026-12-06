@@ -954,8 +954,9 @@ impl Linux {
                         memory_mib: 0,
                         disk_mib: delta,
                     };
-                    self.capacity
-                        .admit_request(&measured, grow, reservations(request)?)?;
+                    // Memory reservations cannot refuse a disk-only change.
+                    let [_, storage] = reservations(request)?;
+                    self.capacity.admit_request(&measured, grow, [0, storage])?;
                 } else if delta > 0 {
                     let [memory, storage] = reservations(request)?;
                     let storage = storage.checked_add(delta).ok_or_else(unavailable)?;

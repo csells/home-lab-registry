@@ -198,23 +198,29 @@ impl Capacity {
             (seen.memory, reserved(reservations[0])?, self.memory_floor, request.memory_mib, "memory", "host_memory_headroom"),
             (seen.storage, reserved(reservations[1])?, self.storage_floor, request.disk_mib, "disk", "host_storage_headroom"),
         ] {
-            // A disk grow asks for no memory, so only what is requested is checked.
-            if needed > 0 && after - reserve < floor {
-                let free = (after + needed * MIB - reserve - floor).max(0) / MIB;
-                let held = if reserve > 0 {
-                    format!(", after {} MiB of capacity reservations", reserve / MIB)
-                } else {
-                    String::new()
-                };
-                return Err(Rejected::new(
-                    code,
+            // A dimension neither requested nor reserved is not checked, so a
+            // disk grow cannot be refused for memory.
+            if (needed > 0 || reserve > 0) && after - reserve < floor {
+                let node = &self.node;
+                let floor_mib = floor / MIB;
+                let reason = if needed > 0 {
+                    let free = (after + needed * MIB - reserve - floor).max(0) / MIB;
+                    let held = if reserve > 0 {
+                        format!(", after {} MiB of capacity reservations", reserve / MIB)
+                    } else {
+                        String::new()
+                    };
                     format!(
-                        "{} has {free} MiB of {label} free for leases{held}, keeping {} MiB in reserve; the request needs {needed} MiB.",
-                        self.node,
-                        floor / MIB
-                    ),
-                    409,
-                ));
+                        "{node} has {free} MiB of {label} free for leases{held}, keeping {floor_mib} MiB in reserve; the request needs {needed} MiB."
+                    )
+                } else {
+                    let free = (after - floor).max(0) / MIB;
+                    format!(
+                        "{node} has {free} MiB of {label} free for leases, keeping {floor_mib} MiB in reserve; capacity reservations would hold {} MiB.",
+                        reserve / MIB
+                    )
+                };
+                return Err(Rejected::new(code, reason, 409));
             }
         }
         Ok(())
@@ -880,6 +886,25 @@ mod tests {
         let error = pool.admit_request(&seen, grow(300), [0, 300 * 1024]).unwrap_err();
         assert_eq!(error.code(), "host_storage_headroom");
         assert!(error.reason().ends_with("the request needs 307200 MiB."), "{}", error.reason());
+    }
+
+    #[test]
+    fn a_reservation_alone_is_checked_against_the_host() {
+        let pool = pool_host();
+        let (facts, rows, store, volumes) = host();
+        let seen = pool
+            .measure_pool("node-a", &facts, rows, &store, &volumes, None, &BTreeMap::new())
+            .unwrap();
+        // min(48, 62 - 8) = 48 GiB available, 44 GiB above the 4 GiB reserve.
+        assert!(pool.admit_request(&seen, Shape::default(), [40 * 1024, 0]).is_ok());
+        let error = pool
+            .admit_request(&seen, Shape::default(), [1024 * 1024, 0])
+            .unwrap_err();
+        assert_eq!(error.code(), "host_memory_headroom");
+        assert_eq!(
+            error.reason(),
+            "node-a has 45056 MiB of memory free for leases, keeping 4096 MiB in reserve; capacity reservations would hold 1048576 MiB."
+        );
     }
 
     #[test]
