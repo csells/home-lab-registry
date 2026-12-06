@@ -485,7 +485,14 @@ impl Capacity {
                 memory += mem.max(leased.memory_mib * MIB);
             } else if counted {
                 vcpus += positive(&guest["maxcpu"])?;
-                memory += positive(&guest["maxmem"])?;
+                // A container's memory limit is a cap, not an allocation, so a
+                // running container counts at its use. A VM can claim its whole
+                // maximum, and a stopped guest's later use is unknown.
+                memory += if guest["type"] == "lxc" && guest["status"] == "running" {
+                    guest["mem"].as_i64().filter(|used| *used >= 0).ok_or_else(unverified)?
+                } else {
+                    positive(&guest["maxmem"])?
+                };
             }
         }
         for (id, leased) in leases {
@@ -801,6 +808,25 @@ mod tests {
         assert_eq!(total, (8 + 384 + 24) * GIB + 4 * MIB);
         assert_eq!(disk_size("1T"), Some(1024 * GIB));
         assert_eq!(disk_size("8"), None);
+    }
+
+    #[test]
+    fn a_running_container_counts_at_its_use_and_a_vm_at_its_maximum() {
+        let pool = pool_host(None);
+        let (mut facts, mut rows, store, volumes) = host();
+        facts["memory"]["available"] = json!(60 * GIB);
+        rows.push(json!({"node":"node-a","vmid":224,"type":"lxc","status":"running","maxcpu":8,"maxmem":16 * GIB,"mem":3 * GIB}));
+        let seen = pool
+            .measure_pool("node-a", &facts, rows.clone(), &store, &volumes, Some(shape(1, 1, 8)), &BTreeMap::new())
+            .unwrap();
+        // 62 GiB less 4 + 4 (VMs at maximum) + 3 (container in use) leaves 51.
+        assert_eq!(seen.memory, 51 * GIB - GIB);
+        rows.last_mut().unwrap()["status"] = json!("stopped");
+        let seen = pool
+            .measure_pool("node-a", &facts, rows, &store, &volumes, Some(shape(1, 1, 8)), &BTreeMap::new())
+            .unwrap();
+        // A stopped container that is not protected holds nothing.
+        assert_eq!(seen.memory, 54 * GIB - GIB);
     }
 
     #[test]

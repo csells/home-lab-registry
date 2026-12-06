@@ -713,7 +713,8 @@ ID. A pool-only allocator omits the top-level `proxmox` slot and sets
 - `capacity.storage` is the thin pool (LVM thin or ZFS). Admission counts the larger of what the
   host reports and what the ledger has committed for every pool guest, so a
   lease that is still cloning, stopped or growing keeps its share. Memory is
-  the smaller of available memory and total memory less committed guests.
+  the smaller of available memory and total memory less committed guests,
+  counting VMs at their maximum and running containers at their use.
   Storage is the smaller of the pool's free data and its size less every
   volume's provisioned size, so thin overcommit cannot exhaust the pool. A
   lease waiting for export or deletion keeps only its disk.
