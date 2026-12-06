@@ -1,12 +1,14 @@
 # Renewable test environments as a home-lab service
 
-Status: active, reconciled 2026-11-24; plan 0010 remainder added 2026-11-30. The allocator runs with the registry
-and dashboard in production. The signed handoff preserved the lease history.
-Production verified scoped discovery, credential issuance, and the Proxmox
-and Tart lease lifecycle through encrypted checkpoint recovery and release.
-Credential onboarding for routine agents, broader operating policy and
-failure recovery remain open. Windows and physical-device qualification are
-deferred.
+Status: active, reconciled 2026-12-06 against main `abd59ad` and the
+deployed release `83d2ef2a`. Host pools on three Proxmox nodes admit several
+leases at once from live headroom, every lease clones one versioned image with
+Docker and root, release and expiry delete the guest without a capture, and
+agents on the agent host get task credentials from an installed launcher. See
+[Decisions and delivery, 2026-12-06](#decisions-and-delivery-2026-12-06).
+Onboarding on runtimes other than a sandboxed bb agent, cross-provider
+acceptance, recovery drills and the review findings below remain open.
+Windows and physical-device qualification are deferred.
 
 Context: [vision](../vision/home-lab.md), [current architecture](../architecture/current.md).
 
@@ -87,7 +89,8 @@ stopped disks; stale or unavailable observations do not establish free capacity.
 | Evidence/checkpoint | Task/environment IDs, timestamps, checksums, completeness, export acknowledgement, retrieval and retention references |
 
 Preserve uncommitted changes and declared working data through checkpoints, not
-only Git commits. Recipe matching means recorded setup and capability constraints,
+only Git commits. *(Dropped 2026-12-06 by Chris: leases are disposable staging
+VMs and get no checkpoints; see [Decisions](#decisions-and-delivery-2026-12-06).)* Recipe matching means recorded setup and capability constraints,
 not identical IP, host or VM ID. No promise of restoring unsaved memory, arbitrary
 process state, deleted external dependencies or bitwise GPU reproducibility.
 
@@ -104,7 +107,7 @@ Names below describe semantics; they are not existing routes or commands.
 | Resize | Plan and perform an authorized capacity change or matching replacement; report interruption requirements |
 | Checkpoint / evidence | Export and acknowledge durable data; retrieve it independently of guest availability |
 | Resume | Reconnect safely or reconstruct from recipe and latest acknowledged checkpoint, reporting gaps |
-| Release | Export, revoke access and reclaim exactly owned resources; return verified completion or a concrete blocker |
+| Release | Export, revoke access and reclaim exactly owned resources; return verified completion or a concrete blocker *(export dropped 2026-12-06: release removes the guest without a capture)* |
 
 Return structured error codes, retryability, operation IDs and safe next actions.
 Retries with the same idempotency key must not create duplicate allocations. Auth
@@ -407,13 +410,54 @@ temporary disk budget then reached the separate compressed workspace archive
 limit. That disk remains held. The live registry records the spool capacity and
 verified restore of the updated capture configurations.
 
+## Decisions and delivery, 2026-12-06
+
+Lease requests were refused while hosts sat idle, and agents could not obtain
+a credential, so they cloned VMs by hand. The owner's rule for the fix: "the
+allocator's job is to find the resources that agents need and provide them,
+not to limit them."
+
+- **Host pools sized from live headroom.** A pool expands into one slot per
+  reserved guest ID on a node; two pools use LVM thin storage and one ZFS. No shape maximum applies. Admission counts every
+  pool guest at the larger of its ledger commitment and what the host reports,
+  counts thin storage by provisioned size from guest configurations, and refuses
+  with the host's free and requested numbers. Commits `36e8f95`–`145c1e2`,
+  `3e93e07`, `a39832a`; releases `bd17a637`, `34347336`.
+- **Memory rule.** VMs count at their maximum memory and running containers at
+  their use, minus each host's reserve (`343d251`). Recorded on the allocator's
+  registry record with its reasons.
+- **Release without capture (Chris).** Leases are disposable staging VMs: release
+  and expiry stop and delete the guest, or roll a fixed slot back, with no
+  checkpoint (`6843fda`). This drops the checkpoint, export-before-release and
+  retention requirements marked above. Staging VM backups were removed from
+  Google Drive the same day.
+- **One lease image.** `debian13-lease-2` (template plus `guest-tools.sh`: Docker
+  with buildx, passwordless sudo for the task user) is built once and installed
+  on every pool host by `lab-allocator --install-images`; each pool pins its
+  version and SHA-256 (`5ec1451`, `98f13bc`, `abd59ad`; release `83d2ef2a`).
+- **Agent credentials.** The agent host has a launcher with its own task issuer;
+  `lab-prepare-task … --reuse` creates or refreshes a session in a
+  shared, sandbox-writable directory, and the task client routes LAN
+  traffic through an agent sandbox's proxy (`f85b1a6`). The home-lab skill
+  documents the commands.
+- **Legacy slot retired.** `on-demand-grow` was removed after its last lease
+  released.
+
+Evidence: a sandboxed bb agent obtained a session, saw every pool, acquired
+8 vCPU/12 GiB/60 GiB and 4 vCPU/8 GiB/40 GiB on two different pool hosts, built a Docker image
+(registry.cloudflare.com reachable) and released in 9–14 s; another thread
+leased 8/16/60 from the pool within minutes of the first release. The live
+registry records each release, its backups and rollback.
+
 ## Remaining allocator acceptance
 
 - Verify that fresh authorized agents can onboard and refresh production
   credentials through the shared skill and client across supported runtimes.
   Verify that a refreshed credential retains access to the same task's
   existing lease. Production has an enrolled issuer and verified scoped
-  grant issuance.
+  grant issuance. *(2026-12-06: met for a sandboxed bb Claude Code agent on the
+  agent host through the launcher, including refresh with `--reuse`. Other
+  runtimes and hosts remain.)*
 - Finish cross-provider schema, quota and API compatibility acceptance.
   Exercise the production voice and model grants with authorized workloads
   and verify isolation from other tasks. Apply the same checks to any
@@ -423,6 +467,9 @@ verified restore of the updated capture configurations.
   Check temporary capture capacity before admitting work or expanding recipes.
   When a required resource is constrained, choose another eligible slot when
   possible and report the missing resource immediately otherwise.
+  *(2026-12-06: admission now chooses another host's pool and refuses with each
+  host's numbers; a 100 GiB lease was admitted, grown and released. Capture
+  capacity no longer applies because release does not capture.)*
 - The expanded checkpoint contract advertises a 512 MiB compressed ceiling
   and a 2 GiB expanded ceiling. A real Linux lease in staging uploaded and
   recovered a 224 MiB checkpoint and released after a verified final export.
@@ -430,7 +477,9 @@ verified restore of the updated capture configurations.
   qualify larger workloads, detect approaching limits during a lease, and
   avoid repeated full-disk captures for the same deterministic failure.
 - Verify a declared periodic checkpoint interval and the loss bound under
-  sustained load.
+  sustained load. *(Dropped 2026-12-06 with checkpoints. The agent-initiated
+  incremental checkpoint routes still exist in the code; remove them or
+  confirm they stay.)*
 - Interrupt an actual asynchronous reset and verify admission waits for
   verified completion.
 - Test recovery from an older catalog and ledger backup. Define supported
@@ -446,13 +495,47 @@ verified restore of the updated capture configurations.
   Windows client deployment checks are tracked in
   [plan 0009](0009-production-platform-verification.md#deferred-verification).
 
+### Review findings carried from 2026-12-06
+
+From the allocator review of `1345b1b..145c1e2` (full reports kept outside
+the repository with the session evidence):
+
+- A host-wide helper or SSH failure is treated as a per-ID problem, so one
+  acquire retries every ID in the pool under the controller lock
+  (`controller.rs` selection of guest-specific errors).
+- Admission arithmetic is unchecked: an enormous `memory_mib` wraps the ledger
+  commitment negative (`capacity.rs` pool measurement).
+- Clone task history names the template, not the new guest, so recovery of an
+  unrecorded clone is ambiguous when several pool IDs clone at once.
+- One unusual guest yields a bare `capacity_unverified` without its cause, and
+  a disk-grow refusal can cite CPU with "the request asks for 0".
+- Capabilities list a pool by name, but reservations need its `NAME-ID` slot
+  ids; a fully leased pool disappears from capabilities instead of reporting
+  that it is full.
+- Stopping `lab-platform.target` does not stop `lab-allocator` or
+  `lab-checkpoint-worker`, so activation restarts must stop them first.
+- The lease image is derived from the earlier template lineage; rebuild it
+  from an upstream Debian cloud image and the recipe.
+- Remove the retired `on-demand-grow` remnants on its former host (its
+  templates, directory storage, Proxmox pool, users and host account; the
+  registry lists them).
+- Remove the checkpoint machinery the no-checkpoint decision left behind: the
+  agent-initiated incremental checkpoint and recovery routes, the final-export
+  worker and its timer, the export-failure alert worker and timer, the
+  `capture_capacity` admission check and the cold-capture tools, and the
+  storage-side `lease-store-*` roles and empty lease checkpoint repository.
+- Verify the helper's permission restore during a real image reinstall.
+- `cargo fmt --check` fails in CI for `lab-cold-capture.rs`, `lab-lease.rs` and
+  `main.rs`; every push on 2026-12-06 has a red Tests run.
+- Badger admits no memory because other tasks' staging VMs hold about 8.5 GiB;
+  ask their owners to release or record them.
+
 ## Carried from archived plan 0010
 
 - The opted-in OpenBao launcher handoff in `lab-prepare-task` (`issue_openbao`,
-  `--refresh-openbao`) passed staging with real allocator principals and is on
-  main. It is not in the production allocator release. Release it with the
-  next allocator build and repeat the assign-and-withdraw lifecycle on the
-  shared vault. [Evidence](archive/0010-service-secret-management.md#authenticated-task-launcher-handoff)
+  `--refresh-openbao`) passed staging with real allocator principals and ships
+  in the production release since 2026-12-06 (`83d2ef2a`). Repeat the
+  assign-and-withdraw lifecycle on the shared vault. [Evidence](archive/0010-service-secret-management.md#authenticated-task-launcher-handoff)
 - Qualifying per-agent vault identities through launchers other than the
   allocator (C-001/C-004) is deferred until a concrete need. The registry names
   BB and t3code, which have no verified per-agent binding, and
@@ -474,7 +557,8 @@ verified restore of the updated capture configurations.
   [Controller and safety tests](https://github.com/csells/home-lab-registry/blob/e86592f9c6af06db2f84d08397aee4bdf8f85618/allocator/test_lease_safety.py) and the
   enrolled staging controller record cover two independent hosts, DHCP,
   idempotent acquisition and scoped reclamation.
-- [ ] **Durable evidence and resume.** Exercise periodic export, uncommitted-work
+- [ ] **Durable evidence and resume.** *(Dropped 2026-12-06 by Chris with
+  checkpoints; kept for its history.)* Exercise periodic export, uncommitted-work
   checkpointing and retrieval after guest deletion. Recreate a matching replacement
   from a real failed task and independently verify its saved result/work.
   The staged [checkpoint and recovery implementation](https://github.com/csells/home-lab-registry/blob/e86592f9c6af06db2f84d08397aee4bdf8f85618/allocator/README.md#matching-replacement-and-workspace-restore)
@@ -533,11 +617,12 @@ verified restore of the updated capture configurations.
 - Reject immediately with a specific reason when no eligible capacity is available.
 - Allow a two-hour grace period after missed renewal. Reclaim enrolled resources
   only after verified export, unless an authorized hold applies.
+  *(Export dropped 2026-12-06: after grace the guest is removed without a capture.)*
 - Keep verified checkpoints for 30 days after reclamation. Owners can pin work
-  longer and see the retained-through date.
+  longer and see the retained-through date. *(Dropped 2026-12-06: no checkpoints.)*
 - Stop safely on export failure where possible, retain the disk, alert the owner
   and retry. After 24 hours of continued failure, require a recorded repair,
-  retain or discard decision.
+  retain or discard decision. *(Dropped 2026-12-06: releases no longer export.)*
 - Let the task owner or designated reviewer record a hold and reason. A running
   hold explicitly reserves live capacity. Legacy guests require separate enrollment.
 

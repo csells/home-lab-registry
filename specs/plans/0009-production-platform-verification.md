@@ -45,6 +45,22 @@ registry records the exact release, rollback and encrypted restore evidence.
   manager policy. Confirm owners, including shared provider references and
   rescue records, before installing grants.
 
+## Production operations found 2026-12-06
+
+- `lab-lease-alert.service` fails on every run with "Alert recipient did not
+  accept delivery". Find the cause, or retire the worker with the checkpoint
+  machinery (plan 0001).
+- The Apple slot reports unverified: nothing listens on the local Tart worker
+  tunnel, and the voice relay to the same Mac restarts continuously. Restore
+  the tunnel and relay and verify the slot's capabilities.
+- Stopping `lab-platform.target` stops the registry and dashboard but not the
+  allocator or checkpoint worker, so activation keeps stale binaries unless
+  those units are stopped first. Make the target stop every platform unit and
+  verify a plain activation.
+- Prune superseded release directories and dated rollback material on the
+  registry VM and pool hosts once their releases are verified, keeping the
+  previous release.
+
 ## Deferred verification
 
 - The operator deferred the independent Google Drive reauthorization drill.

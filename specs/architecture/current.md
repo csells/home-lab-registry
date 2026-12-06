@@ -200,45 +200,47 @@ change delivery, native event sources and coverage beyond hypervisor guests.
 
 ## Environment allocator
 
-One durable SQLite ledger governs a fixed Debian slot, an on-demand Proxmox
-pool, a dedicated CUDA slot and a prepared Tart Xcode slot with managed Metal.
-Staging ran independent leases on three Proxmox nodes and refused a fourth
-request at capacity. Production verified the Proxmox and Tart lifecycle,
-including recovery into matching replacements and final release. Capacity checks use live provider observations. Task
-credentials bind a principal to its lease and grant only the selected service
-dependencies. The Debian recipe initializes the canonical workspace before
-readiness. The SCSI/ext4 recipe supports qualified active disk growth with
-durable intent and replay after controller restart.
+One durable SQLite ledger governs fixed Proxmox slots, a dedicated CUDA slot,
+a prepared Tart Xcode slot and host pools on three Proxmox nodes. A host pool
+expands into one slot per reserved guest ID (two on LVM thin storage, one on
+ZFS) and admits several leases at once, each sized to the request with
+no shape maximum. Admission reads live provider state and the ledger: every
+pool guest counts at the larger of its commitment and what the host reports,
+VMs at their maximum memory and running containers at their use, thin storage
+at the provisioned size from guest configurations, and vCPUs against a
+configured share of hardware threads. A refusal names each host's free and
+requested amounts. This replaced, on 2026-12-06, single-guest dynamic slots
+capped by a configured maximum, which refused requests while hosts sat idle.
 
+Every pool clones one versioned lease image: Debian with the guest agent, the
+canonical workspace, the disk-growth helper, Docker with buildx and
+passwordless sudo for the task user. The image is built once from the recipe,
+kept beside the allocator and installed on each host's pool template by
+`lab-allocator --install-images` through that host's pinned helper identity,
+which checks its SHA-256 and keeps the template's ID, hardware UUID, bridge and
+permissions. A pool refuses to clone from a template carrying another image.
+
+Leases are disposable staging VMs. Release and expiry after grace stop the
+guest and delete it, or roll a fixed slot back to its clean snapshot, without
+capturing anything; this replaced checkpoint-gated reclamation on 2026-12-06.
 The controller records intent before provider mutation. Exact guest and
 storage identity, provider task history and an independent ledger witness
-fence cleanup and replacement. An operator can reconcile explicitly proved
-additional provider activity; normal release still requires encrypted
-checkpoint readback before capacity returns. A cross-host drill fenced the
-former controller before adopting a live lease. Missing and stale witnesses
-were rejected until the current independent witness was restored. Recovery
-from an older backup and loss of all independent witnesses still need a
-qualified procedure.
+fence cleanup and replacement. Missing and stale witnesses were rejected until
+the current independent witness was restored. Recovery from an older backup
+and loss of all independent witnesses still need a qualified procedure.
 
-Codex and Pi resumed real interrupted tasks and restored verified work.
-The Pi trial measured checkpoint, export and replacement time. Owner alerts
-passed retry, deduplication and exact routing to a controlled inbox.
-Production enrolled scoped service credentials and verified task grant
-issuance and revocation. A scheduled worker uses a separate alert credential
-and submits export-failure notifications through the lab mail service to the
-operator. A controlled production failure verified operator receipt, queue
-acknowledgment and checkpoint recovery. The alert explains the failure, provides
-the lease-specific retry command and links to review and recovery instructions.
-Routine agent onboarding and sustained periodic checkpoint behavior remain
-acceptance items.
+Task credentials bind a principal to its leases and grant only the selected
+service dependencies. On the agent host an installed launcher holds a dedicated
+task issuer; `lab-prepare-task` creates or refreshes a task's session in
+shared thread storage, and the task client reaches the lab through an agent
+sandbox's egress proxy while checking the pinned lab CA. A sandboxed bb agent
+acquired, used and released Docker-capable leases this way.
 
-Managed Tart completed simulator and Metal work. A separate clean Tart
-install restored the exact macOS base, installed the matching Apple-signed
-Xcode app and simulator runtime, and passed Swift, Metal and simulator input.
-Native host admission and cold recovery have their own qualification.
-The operator deferred Windows and physical-device qualification.
+Managed Tart completed simulator and Metal work. Native host admission and
+cold recovery have their own qualification. The operator deferred Windows and
+physical-device qualification.
 
-[Ledger](../../allocator/rust/src/ledger.rs) · [Proxmox placement](../../allocator/rust/src/proxmox_dynamic.rs) · [Tart worker](../../allocator/rust/src/tart_worker.rs) · [Export](../../allocator/rust/src/export.rs)
+[Ledger](../../allocator/rust/src/ledger.rs) · [Admission](../../allocator/rust/src/capacity.rs) · [Proxmox placement](../../allocator/rust/src/proxmox_dynamic.rs) · [Lease images](../../allocator/rust/src/images.rs) · [Host helper](../../allocator/export_pool_disk.pl) · [Recipe](../../allocator/recipes/debian13-amd64/guest-tools.sh) · [Lifecycle](../../allocator/rust/src/lifecycle.rs) · [Tart worker](../../allocator/rust/src/tart_worker.rs)
 
 [Allocator acceptance](../plans/0001-renewable-test-environments.md)
 
@@ -251,12 +253,11 @@ completed for all six configured collectors and the live inventory stream
 delivered events. Five eligible collectors report fresh hardware and
 delivery mode. They reported polling in the observed production snapshot. Backrest uses the Rust collector for 18 fleet plans, with fresh
 encrypted registry and host snapshots and registry archive verification.
-The production allocator runs alongside the registry and dashboard. Its
-enrolled provider, capture and recovery roles have production credentials.
-The signed handoff preserved the lease history. All four slots reported
-capacity after the staging VM, its disks, grants and preview route were
-retired. The registry records the artifact identity, cutover and recovery
-evidence.
+The production allocator runs alongside the registry and dashboard with
+production credentials for its pools, slots and launcher issuer. The signed
+handoff preserved the lease history. The registry records each release's
+artifact identity, backups, rollback and the staging environments retired
+after promotion.
 
 ## Registry platform releases
 
@@ -286,11 +287,11 @@ details are in the [registry/dashboard architecture](registry-dashboard.md#confi
 Configuration backup, media synchronization, source control and task artifacts serve
 different purposes. Git preserves public source; it does not replace private
 configuration recovery. Media files are not implied to be in configuration archives.
-The production allocator retains task checkpoints in a separate encrypted
-repository at the same destination. The registry configuration plan now
-captures the combined release and a consistent allocator ledger and witness.
-An encrypted restore verified both SQLite databases and the matching witness
-revision. Task checkpoints cover the declared workspace.
+Leases are staging VMs and are never backed up: since 2026-12-06 releases
+capture nothing, and the lease checkpoint repository and other staging-VM
+backups were removed from Drive. The registry configuration plan captures the
+combined release and a consistent allocator ledger and witness. An encrypted
+restore verified both SQLite databases and the matching witness revision.
 
 Registry recovery requires exported catalog data and private bootstrap/access
 material retrievable without the failed registry host. Recovering a service also
