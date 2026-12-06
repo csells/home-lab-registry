@@ -34,17 +34,17 @@ pub(crate) fn valid_token(token: &str, minimum: usize, maximum: usize) -> bool {
 
 #[cfg(all(unix, feature = "server"))]
 pub(crate) fn hash(text: &str) -> String {
-    let value = digest::digest(&digest::SHA256, text.as_bytes());
+    hash_bytes(text.as_bytes())
+}
+
+#[cfg(all(unix, feature = "server"))]
+pub(crate) fn hash_bytes(bytes: &[u8]) -> String {
+    let value = digest::digest(&digest::SHA256, bytes);
     let mut buffer = String::with_capacity(64);
     for byte in value.as_ref() {
         write!(buffer, "{byte:02x}").expect("write to String");
     }
     buffer
-}
-
-#[cfg(all(unix, feature = "server"))]
-pub(crate) fn valid_hash(text: &str) -> bool {
-    hex(text, 64)
 }
 
 pub(crate) fn hex(text: &str, len: usize) -> bool {

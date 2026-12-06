@@ -49,15 +49,25 @@ fn task_cli_exposes_existing_routes_and_rejects_enrollment_bypass_before_connect
     let help = String::from_utf8(help.stdout).unwrap();
     for command in [
         "acquire",
-        "resume",
-        "checkpoint",
+        "release",
         "delegated-renew",
         "reserve-capacity",
-        "retain-failed-export",
         "override-reviewer",
         "issue-task-credential",
     ] {
         assert!(help.contains(command), "{command}");
+    }
+    // Leases are disposable, so the client offers no checkpoint or export commands.
+    for retired in [
+        "resume",
+        "checkpoint",
+        "recover",
+        "unpin",
+        "retain-failed-export",
+        "discard-failed-export",
+        "retry-export",
+    ] {
+        assert!(!help.contains(retired), "{retired}");
     }
     let invalid = Command::new(cli)
         .args([

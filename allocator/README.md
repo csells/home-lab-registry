@@ -16,26 +16,26 @@ allocator/rust/target/release/lab-allocator /path/to/config.json
 ```
 
 The service reads the existing private configuration, SQLite schema and
-independent ledger witness. Install the Linux allocator and storage workers
-from the same release and put the portable lab-restore-workspace binary beside
-lab-lease-exporter and lab-checkpoint-worker. On the Mac, install lab-tart-worker
-under the enrolled Tart account. Keep the existing read-only capture and
-storage roles. For a task that targets another platform, place that platform's
-lab-restore-workspace at restore-helpers/RECIPE/lab-restore-workspace beside
-lab-lease or provide its parent directory with --restore-helpers.
-The helper needs no OpenSSL installation inside the guest. The Native lease
-client bundles workflow builds Linux x86-64, macOS arm64, and Windows x86-64
-clients, then packages native registry discovery and both guest restore helpers
-beside each executable.
+independent ledger witness. On the Mac, install lab-tart-worker under the
+enrolled Tart account. The Native lease client bundles workflow builds Linux
+x86-64, macOS arm64, and Windows x86-64 clients, then packages native registry
+discovery beside each executable.
 A Windows registry credential file must grant access only to its owner, SYSTEM,
-and Administrators. Extract the matching bundle and keep its `restore-helpers/` directory beside
-the client. Task commands require no Node or Python runtime.
+and Administrators. Task commands require no Node or Python runtime.
+
+Leases are disposable staging guests. Releasing or expiring one deletes the
+guest and its disks; the allocator takes no checkpoint, capture or backup. The
+allocator ignores configuration left from the retired checkpoint and export
+design: `reclamation.verifier_token_file`, `reclamation.alert_token_file`,
+`reclamation.purge_expired_checkpoints`, every `recovery.*` key and the
+top-level `capture_capacity`. The Tart worker ignores `capture_token_file`.
+The ledger keeps its checkpoint and export tables and columns so an earlier
+release can still open it.
 
 During a staged switch, first verify the provider's pinned identities and
-capacity reads. Stop the old controller and exporter timer at an idle point.
+capacity reads. Stop the old controller at an idle point.
 Preserve a consistent copy of the database and witness with the old service
-definition, then start the candidate as the sole controller and resume the
-exporter. For a binary rollback, keep the current database and witness together
+definition, then start the candidate as the sole controller. For a binary rollback, keep the current database and witness together
 and start the old controller against them after stopping the candidate. Reconcile
 offline if their revision or the provider generation differs.
 
@@ -69,8 +69,7 @@ systemctl daemon-reload
 The guest agent creates the task-owned workspace before it answers the
 allocator's readiness checks. A missing task account or invalid workspace
 path prevents the guest agent from starting. Verify a fresh boot and
-release an untouched lease through the normal exporter before enrolling
-the recipe.
+release an untouched lease before enrolling the recipe.
 
 A fixed Debian CUDA slot must have one dedicated NVIDIA display-class PCI
 device mapped directly to `hostpci0`. Qualify the driver in the actual
@@ -83,8 +82,7 @@ and VM configurations so the controller can detect conflicting claims.
 Set the slot's `proxmox.cuda` to an object with the full PCI
 `pci_address` and the NVIDIA `device_id` as printed by the provider API.
 Only explicit `gpu: "cuda"` requests use that slot. The controller verifies
-the hardware and guest mapping before admission and start. Enroll the
-stopped-disk exporter through the usual fixed-slot process.
+the hardware and guest mapping before admission and start.
 
 The API defaults to loopback. A non-loopback listener requires TLS 1.3 and a
 certificate matching the registered endpoint. Each distinct staging bearer
@@ -184,7 +182,7 @@ explicitly until shared reservation discovery is implemented.
 | POST /v1/leases | Task name, request key, recipe `debian13-amd64`, duration in seconds, and `ssh_public_key` (OpenSSH Ed25519 with no comment). Immediate capacity rejection, or a recorded lease ID. |
 | GET /v1/leases/{id} | Inspect the journal and advance observed provider tasks. Ready leases include the guest's reported SSH endpoint after its key is installed. |
 | POST /v1/leases/{id}/renew | Duration in seconds. Extends an active lease from now without shortening its existing deadline. |
-| POST /v1/leases/{id}/release | Stops the owned slot, verifies its workspace checkpoint and restores its clean snapshot. Poll inspect until released. |
+| POST /v1/leases/{id}/release | Stops the owned guest and discards it: a fixed slot rolls back to its clean snapshot, other guests are deleted. Nothing is captured. Poll inspect until released. |
 
 An expired lease is overdue and keeps the slot reserved. Provider intent is
 saved before issuing a mutation, together with recent task IDs of the same
@@ -197,8 +195,8 @@ token exclusively for this controller.
 Each lease installs only its caller's public key, and release must finish
 restoring the clean snapshot before the slot accepts another lease. Verify the guest host key through the trusted provisioner before setting
 `guest_host_key`. Use the returned `host_key_alias` with strict verification,
-so a DHCP address change does not weaken the host identity check. Automated credential issuance, lifecycle registry projection, automatic discovery of
-reservations outside this controller, and unattended checkpoint export remain open. Lost
+so a DHCP address change does not weaken the host identity check. Automated credential issuance, lifecycle registry projection and automatic discovery of
+reservations outside this controller remain open. Lost
 provider task recovery is qualified for the single dedicated slot. Use only disposable
 qualification data in the slot.
 
@@ -223,7 +221,7 @@ lab-lease --record <record-id> --registry-client <lab-registry-client> \
 ```
 
 Use the same options with `inspect <id>`, `renew <id> --seconds 900`, or
-`release <id>` to preserve the workspace and return the slot. The client
+`release <id>` to discard the guest and return the slot. The client
 returns JSON, with structured rejection details on stderr and exit status 2.
 Capacity rejections require a new caller decision. The client never retries
 mutations automatically.
@@ -231,9 +229,7 @@ mutations automatically.
 A task with a supplied manifest uses `lab-lease --session SESSION capabilities`
 and `lab-lease --session SESSION leases` to find suitable recipes and its own
 recent environments. The same input works for acquisition, renewal and
-checkpoint recovery. Both discovery responses include `checkpoint_limits` for
-the protocol's compressed and expanded byte ceilings and maximum archive entry
-count. An individual storage worker may enforce a lower configured limit.
+release.
 
 Use `lab-lease --session SESSION contract` or the authenticated
 `GET /v1/contract` to discover the core routes and versioned JSON schemas for
@@ -247,91 +243,20 @@ live capacity and task's authorization.
 Leases are disposable staging guests: their work belongs in Git or the task's
 own outputs, so the allocator never captures them. `release <id>` and expiry
 after grace both stop the guest and remove it with no checkpoint: a dynamic or
-Apple guest is deleted and a fixed slot rolls back to its clean snapshot. Older
-clients may still send `--preserve-checkpoint` or `--discard-disposable-data`;
-both mean the same release. A lease that was waiting for an export when this
-policy shipped is removed the same way.
+Apple guest is deleted and a fixed slot rolls back to its clean snapshot. The
+release route ignores the `preserve_checkpoint` and `discard_disposable_data`
+fields that older clients send, and acquisition refuses their `resume_from`
+and `checkpoint_id` fields. A lease that was waiting for an export under an
+earlier release is removed the same way.
 
-Set `reclamation.verifier_token_file` to a separate private bearer credential;
-it enables automatic reclamation, which every new lease uses. The default
-`reclamation.grace_seconds` is 7200, and a lease remains renewable during grace.
+Every new lease is reclaimed on expiry. The default `reclamation.grace_seconds`
+is 7200, and a lease remains renewable during grace.
 
 The owner can set `hold <id> --mode disk --reason <reason>` or explicitly
 preserve the running guest with `--mode running`. A disk hold permits shutdown
-and prevents reset even after backup. Use `hold <id> --mode clear` to remove
-the hold.
+and prevents removal. Use `hold <id> --mode clear` to remove the hold.
 
-The final-export routes below remain for leases recorded before this policy;
-release no longer creates export work.
-
-The separate verifier uses `GET /v1/final-export` to discover pending work and
-`GET /v1/final-export/{id}` to inspect the exact lease, guest and challenge. It uses `POST` on that route with
-the challenge and one of these outcomes.
-
-- `failed` with a short reason. The disk stays reserved and the error is
-  visible to the owner. After 24 hours the pending export requires owner
-  review. The owner can use `retry-export <id>` after repairing the cause.
-  Retry resets the failure window and rotates the verifier challenge. The storage tag stays fixed so the worker can recover an earlier successful write.
-  After 24 hours the owner can also record `retain-failed-export <id>
-  --reason <reason>`, or explicitly authorize discard with
-  `discard-failed-export <id> --confirm-lease <id> --reason <reason>`.
-  The controller journals the exact discard decision with its reset intent.
-- `verified` with the full encrypted repository snapshot ID, expected
-  `/lease-{id}.tar.gz` path, independently downloaded SHA-256, `storage_managed: true` and `restore_verified: true`. The
-  controller checks the stopped guest and its observed start history, records
-  the receipt, and completes rollback through the same durable task journal.
-  Repeating the exact receipt is safe. Inspect returns the checkpoint path,
-  snapshot and digest after release.
-
-Use a dedicated slot under exclusive controller control. Proxmox task history
-is a supplementary consistency check. It cannot fence host-root actions or
-writes to a stopped guest disk. The pilot expects the verifier to download and
-check the archive through a trusted storage integration before posting.
-The 30-day retain-through timestamp records the policy. Notification delivery
-and delegated reviewer identities remain open.
-
-
-### Backup worker
-
-Run `lab-lease-exporter CONFIG.json` once per scheduling tick.
-Configure the private controller `endpoint`, `ca_file`, scoped
-`verifier_token_file`, private `lock_file`, and the owned `guest_id`.
-Supply `capture_command` and `restic_command` as argument arrays. The capture
-command receives the guest and lease IDs. The operator-provided adapter must
-independently verify the exact stopped guest and export only its declared
-workspace and evidence. The backup adapter runs restic against the intended
-encrypted repository without exposing repository secrets to task agents.
-The worker applies configurable `max_archive_bytes` and `command_timeout`
-limits, looks up existing snapshots by export challenge, downloads the archive
-to compare SHA-256, and submits a receipt only after that succeeds. A failed
-attempt leaves the disk reserved. Use one scheduler for this slot.
-
-The staged worker can run under systemd. Provisioning a durable least-privilege
-capture and backup transport for stable is still required. The qualification
-uses operator-owned forwarding that never grants provider or backup credentials
-to the worker. Deploying this worker alongside a storage service or allowing
-task agents to retrieve artifacts independently requires a scoped adapter.
-
-
-### Retention, recovery and delegated renewal
-
-Owners can use `pin <id> --reason <reason>` and `unpin <id>` for a released
-checkpoint created by the backup worker. For automatic expiry, enable
-`purge_expired_checkpoints` in the controller's `reclamation` configuration
-and the worker configuration. Use this only with a backup policy that protects
-these snapshots from external pruning while the allocator retains them. The
-worker checks the exact snapshot, lease path and tags before forgetting it.
-It does not prune repository-wide data. Expiry stays outstanding until the
-worker independently confirms the snapshot is absent. Metadata remains.
-
-Set `recovery.endpoint` and `recovery.worker_token_file` in the controller.
-Run `lab-checkpoint-worker` with the private TLS listener settings, controller HTTPS
-endpoint and CA, the separate recovery worker token, and a read-only Restic
-adapter. Recovery never receives the task's general credential. An owner can
-run `recover <id> --output <archive.tar.gz>` after release. A short-lived
-single-use ticket grants only the exact checkpoint. Both sides verify the
-archive digest. The client saves it privately and refuses to overwrite
-existing files. A valid recovery ticket defers expiry for a short window.
+### Delegated renewal
 
 The owner can issue a task runner a renewal-only credential with
 `delegate-renewal <id> --duration-seconds <window> --extension-seconds <step>
@@ -340,36 +265,6 @@ The owner can issue a task runner a renewal-only credential with
 The runner has no access to task inspection, SSH, artifacts or release.
 It cannot extend a lease past the declared delegation window. Owner renewals
 remain independent and may keep a lease active beyond that window.
-
-
-### Incremental checkpoints
-
-Set `recovery.accept_uploads` in the controller configuration and
-`accept_uploads` in the recovery worker configuration to enable uploads.
-Set the recovery worker's `restic_command` to the read role and
-`upload_command` to the write role. Uploads use the writer to store and
-verify the checkpoint. Each owner download uses the reader. For existing
-single-adapter installations, omitting `upload_command` keeps the original
-command for both operations. Leave uploads disabled for a read-only worker.
-
-Have the task runner publish a consistent, immutable workspace archive at
-its declared checkpoint interval. Submit it with
-`checkpoint <id> --archive <archive.tar.gz> --request-key <checkpoint-key>`.
-Use a new key for new bytes and the same key when retrying a transmission.
-When the key is omitted, the client uses the digest. A periodic job can
-submit the current completed archive without creating another snapshot
-for unchanged bytes.
-The controller issues a short-lived grant for the declared size and digest.
-The worker reads the stored archive back before acknowledging the checkpoint.
-A failed upload leaves the existing acknowledged versions available.
-
-Inspect the lease for recent checkpoint IDs, request and verification times,
-and errors. Use `recover <id> --checkpoint-id <version-id> --output <file>`
-with an acknowledged version, including while a failed final export is held.
-Use the same `--checkpoint-id` with `pin` or `unpin` for that version.
-The same 30-day post-release retention policy applies to each version.
-The calling task runner owns archive consistency and checkpoint cadence.
-The pilot does not infer a consistent copy of files while they are changing.
 
 
 ### Shared capacity reservations
@@ -386,47 +281,6 @@ same SQLite ledger. Requests that exceed protected headroom are rejected
 immediately with a memory or storage reason. Multiple hosts and deployers
 that act outside this allocator still need a shared admission authority.
 
-### Restricting backup access
-
-Run `lab-restic-scope` on the storage side with a private configuration
-that sets `role` to `read`, `write`, or `expire` and binds the underlying
-`restic_command` to a dedicated encrypted allocator repository. Use
-separate credentials for the three command endpoints. Keep repository
-secrets on the storage side. The writer can upload and verify checkpoints.
-The reader can dump a verified allocator archive. The expiry credential
-can remove an exact managed snapshot and check the repository index.
-Set the exporter's optional `retention_command` to the expiry endpoint.
-The standalone restic role uses a trusted deployment configuration.
-Never allow a caller to supply that configuration or repository argument.
-
-For an SSH adapter, bind each key to `lab-restic-scope <private-role-config>
---ssh-original-command` with OpenSSH's `restrict` and `command` key options.
-Configure the role and repository on the storage side. Each forced command
-parses arguments as data and refuses shell and out-of-role commands. Use
-independent OS accounts for the deployed roles when their repository
-credentials differ.
-
-
-### Export-failure notifications
-
-Configure a separate `reclamation.alert_token_file` on the controller and give
-only that credential to a scheduled `lab-lease-alert CONFIG` worker. The worker
-can read and acknowledge alerts. It has no lease, export or storage authority.
-A failed final export and its alert are recorded together in the lease ledger.
-Repeated failures of the same export attempt create one notification.
-
-The worker configuration contains `endpoint`, `ca_file`, `alert_token_file`,
-`lock_file` and either a `delivery_command` argument array or a
-`delivery_by_owner` map from exact task principals to argument arrays.
-An exact owner entry takes precedence over the default. An empty entry
-disables delivery for that owner and leaves the alert pending. The recipient
-reads one JSON object on standard input with the alert ID, owner, lease ID,
-failure time and event kind. Use the alert ID as the delivery idempotency key and return success only
-after accepting the alert durably. A failed command or interrupted acknowledgment
-leaves the same event pending for retry. The delivery command receives no raw
-export diagnostics. The allocator retains its normal failure and disk-hold
-behavior while delivery is unavailable.
-
 ### Task credential issuance
 
 Configure `task_issuer_tokens` with one secret file per trusted job launcher.
@@ -442,72 +296,6 @@ ownership or the existing lease. `revoke-task-credential --task-ref
 Guest SSH stays bound to the active lease until its separately verified
 provider cleanup. Task credential expiry does not delete the guest.
 
-### Cold capture for an ext4 Linux slot
-
-Install `export_slot_disk.pl` on the Proxmox host as an operator-owned forced
-command. Bind its five arguments to one VM ID, guest name, SMBIOS UUID, exact
-LVM volume and maximum raw byte count. The source identity may call only
-`read-slot`. It can read the entire stopped slot disk, so give this identity
-only to the trusted capture worker. The provider holds the Proxmox config lock
-until the compressed raw stream finishes or times out. It opens no guest
-filesystem. Administrative storage writes outside Proxmox still require
-operator coordination.
-
-On the isolated worker, use `lab-cold-capture CONFIG GUEST LEASE` as the
-exporter's capture command. Install Debian's `guestfish` and its QEMU
-appliance there. Configure `source_command` as an argument array for the
-pinned SSH command, `spool_dir` as a disposable private directory,
-`disk_bytes` as the exact raw size, and `max_spool_bytes` as a bounded
-temporary allocation. Set `guest_id`, the absolute `workspace` and optionally
-`appliance_memory_mib`. Allow for transfer plus appliance boot in the export
-timeout. Use a service-managed temporary directory that is cleaned on worker
-termination. A stale or full spool must leave the lease held.
-
-For a slot that accepts an arbitrary workload up to an enrolled disk size,
-set the capture budget for the full disk. Provision the spool for the largest
-simultaneous captures plus filesystem and working-space headroom. Check
-available bytes from the capture worker before enabling a larger disk shape
-or adding another export worker. Host storage free space and the worker's
-mounted spool capacity are separate limits.
-
-Captures run one at a time under the exporter's worker lock, so each capture
-first removes disk images that an earlier, killed capture left in the spool.
-The stopped-disk stream may take 180 seconds plus `seconds_per_gib` (default
-20) per GiB of disk; the exporter's `capture_seconds_per_gib` extends its own
-command timeout the same way. Give the exporter unit a start timeout longer
-than the largest disk's capture. For host pools, put the spool on a
-thin-provisioned volume mounted with `discard` and set `capture_capacity` so
-admission checks it (see [Host pools](#host-pools)).
-
-The reader checks stream completion and size before opening the explicit raw
-image read-only in a network-disabled appliance. The supported recipe has one
-x86-64 Linux root GPT partition with ext4. The reader checks the protected
-lease identity written at admission before archiving the declared workspace.
-A missing or mismatched identity, unsupported layout or unreadable workspace
-fails the export and preserves the stopped slot. Leases predating the marker
-need operator review. Lease owners should place their work and evidence in the
-declared workspace. OS data elsewhere on the disk is outside the archive.
-
-If an operator started the guest during an export failure, the original start
-seal keeps the disk held. Reconcile only after confirming the exact disk and
-its current stopped state, preserving a read-only workspace capture, and
-checking that provider history contains exactly one additional successful start.
-Stop the controller and exporter before running the offline operation.
-
-```sh
-lab-allocator CONFIG.json --reconcile-final-export RECONCILIATION.json
-```
-
-The private reconciliation file contains `lease_id`, `additional_start` (the
-full Proxmox task UPID), `workspace_sha256` from the preserved capture, and a
-short `reason`. The controller verifies the enrolled guest, generation, disk
-and complete start history before sealing the updated history. The receipt is
-durable, and repeating the same input returns that receipt. Restart the normal
-controller and exporter so they can capture and verify a fresh checkpoint before
-reclamation. Any later start invalidates the new seal. If storage already has
-an unacknowledged archive for that lease, the exporter also checks that the
-new capture matches it before proceeding.
-
 ### Operator lease review
 
 Set the controller's optional `review_token_file` to a dedicated secret
@@ -515,10 +303,10 @@ readable by the controller and its authorized dashboard. Configure the
 dashboard's private `lease-review.json` with the allocator HTTPS `endpoint`,
 its `ca_file`, and a private `token_file`. The dashboard offers
 the **Leases** tab at `/#leases` behind its usual operator login. Existing
-`/leases` bookmarks open the same tab. Current shows leases through final export and reset.
+`/leases` bookmarks open the same tab. Current shows leases until their guest is removed.
 Released leases are available under History. The reader can view ownership,
-renewal deadlines, review holds, export failures, available checkpoint counts
-and the latest checkpoint's verification and retention dates. Requests are
+renewal deadlines and review holds. Leases from earlier releases also show
+their recorded export failures and checkpoint metadata. Requests are
 paged and made when the operator opens, refreshes or expands the history.
 The review credential cannot issue leases, retrieve artifacts or change holds.
 
@@ -552,23 +340,6 @@ artifact or release authority. To override an unresolved reviewer hold, the
 owner must confirm that exact reviewer and give a reason. The recorded
 override preserves the affected principal, prior reason and data disposition.
 
-### Matching replacement and workspace restore
-
-Use `resume <predecessor> --task <task> --request-key <new-operation-key>
---seconds <duration> --identity <new-private-key>` with the owner's ordinary
-credential. The task client requires the adjacent `lab-restore-workspace`
-helper and a fresh Ed25519 identity. The controller reserves the selected recovery point until the replacement acknowledges the restore or releases the slot. An interrupted restore can resume using the same request key. The controller records the predecessor,
-requirements and chosen acknowledged checkpoint on the replacement. The
-default selects a retained final checkpoint, otherwise the newest available
-incremental one. Use `--checkpoint-id` for a particular incremental version.
-
-The client verifies the archive on download and again in the new guest before
-installing it in the task's workspace. An existing nonempty workspace is
-preserved. Repeating the same request reports the existing restore and leaves
-any subsequent edits intact. The result identifies the captured scope and
-timestamp. Files outside that scope and changes after an incremental
-checkpoint are outside the recovery point.
-
 ### Restrict dashboard access during review
 
 Set `LAB_DASHBOARD_ACCESS_TARGET` in the review dashboard service to the disposable
@@ -586,24 +357,6 @@ WebSocket upgrades for Guacamole. Verify terminal input and the clipboard login
 through the review route, and check that another machine and a foreign origin are
 refused. Retire the account, keys, gateway and review VM at teardown.
 
-
-### Recovery verification and retries
-
-Before acknowledging an archive the worker extracts it into an empty private
-directory using the same extractor and limits as the guest. Allow temporary
-space for both a decompressed tar stream and its extracted files, up to 2 GiB
-each. The limit covers headers and padding. The protocol accepts up to 20,000
-entries and 512 MiB of compressed input. Provision temporary storage for those
-files and the compressed copies held during transfer and verification. On Linux
-the validator also has memory and CPU limits. An incompatible final checkpoint
-leaves the original disk held.
-The verifier must attest both managed storage and successful restore validation.
-
-An owner retry keeps the original storage challenge. The worker looks up that
-challenge and verifies any snapshot already written before creating another.
-At retention expiry the worker also reconciles attempts without a receipt by
-their exact challenge and archive path. Command failures report the stage, exit
-status and a recognized diagnostic without publishing raw stderr.
 
 ### Multi-host placement preflight
 
@@ -642,7 +395,7 @@ the task needs, for example `--requirements '{"dependencies":["voice"]}'`.
 An unavailable name fails admission before the controller starts the guest.
 The owner can read the binding while the lease is active. If an operator
 withdraws a configured binding, inspection reports it as unavailable and
-matching replacements require a newly qualified binding. The endpoint is
+new leases require a newly qualified binding. The endpoint is
 a reference to the existing service. The service retains its normal access
 controls and issues its own credentials as needed.
 
@@ -685,9 +438,8 @@ guest-agent access to that single guest. Use a separate audit credential for
 capacity, task history and the local storage pool.
 
 Enroll each additional slot stopped, after the configured token has rolled it
-back to its pinned clean snapshot. Configure the export worker's `slots` map
-with the same slot key, VM ID and a distinct, pinned capture command. Keep both
-bindings configured while a lease or reservation is active. A slot name stays
+back to its pinned clean snapshot. Keep the binding configured while a lease
+or reservation is active. A slot name stays
 bound to the enrolled hardware UUID, storage, credential principal and SSH
 identity, including across controller restarts.
 
@@ -700,9 +452,8 @@ its observations, including unverified or reserved states. For explicit
 operator reservations, use `reserve-capacity --slot SLOT`; requests without
 `--slot` retain their original primary-host behavior.
 
-The exporter uses the lease's recorded slot to select the capture command.
-Only a verified retained checkpoint permits reset. A blocked slot continues to
-own its lease while an independent host can admit work or finish cleanup.
+A blocked slot continues to own its lease while an independent host can
+admit work or finish cleanup.
 
 ### Host pools
 
@@ -725,36 +476,29 @@ ID. A pool-only allocator omits the top-level `proxmox` slot and sets
   counting VMs at their maximum and running containers at their use.
   Storage is the smaller of the pool's free data and its size less every
   volume's provisioned size, so thin overcommit cannot exhaust the pool. A
-  lease waiting for export or deletion keeps only its disk.
+  lease waiting for deletion keeps only its disk.
 - `capacity.vcpu_commit_percent` (100–1600) bounds committed vCPUs as a
   percentage of the host's hardware threads. One lease cannot exceed the
   thread count.
-- `capacity.capture_spool_volume` names a capture spool on the same thin pool.
-  It holds one capture at a time, so admission counts it as the largest lease
-  disk rather than its virtual size.
-- The top-level `capture_capacity` (`proxmox` audit access, `storage`,
-  `spool_volume`, `minimum_storage_mib` and optional local `spool_dir`) checks
-  room to capture each new disk. Admission skips it when the pool's own
-  measurement already holds the spool claim.
+- `capacity.capture_spool_volume` optionally names a volume left on the same
+  thin pool by the retired capture spool. Admission counts it as the largest
+  lease disk rather than its virtual size. Remove the setting when the volume
+  is deleted.
 
 Refusals name the limit with numbers, for example `host_cpu`,
-`host_cpu_headroom`, `host_memory_headroom`, `host_storage_headroom`,
-`capture_capacity` or `pool_guest_ids_exhausted`. A configured `maximum` on a
+`host_cpu_headroom`, `host_memory_headroom`, `host_storage_headroom` or
+`pool_guest_ids_exhausted`. A configured `maximum` on a
 single-guest scope returns `slot_shape_limit` before headroom is measured.
 
 On the host, install `export_pool_disk.pl` beside `lease-pool-ssh` and give one
 system account an `authorized_keys` entry per key, restricted to the
 controller's address with
 `command="/opt/POOL/lease-pool-ssh FIRST LAST STORAGE"`. Permit sudo for
-`export_pool_disk.pl inventory FIRST LAST STORAGE *` and
-`export_pool_disk.pl read FIRST LAST STORAGE *`. The helper lists only the
-named pool guest's volumes from LVM and streams only a stopped pool guest's
-exact boot volume under its Proxmox lock. Set the pool's `inventory_command`
+`export_pool_disk.pl inventory FIRST LAST STORAGE *`. The helper lists only
+the named pool guest's volumes from LVM. Set the pool's `inventory_command`
 to the SSH command ending in `inventory`; the controller appends the guest ID.
-In the exporter, add `pools.NAME` with the same `guest_ids` and a
-`capture_command` whose cold-capture configuration sets `guest_ids`,
-`dynamic_source: true` and a `disk_bytes` and `max_spool_bytes` above the
-largest disk the host can hold.
+The helper's `read` mode, reached through `read-dynamic`, served the retired
+capture worker and is no longer called.
 
 Grant the mutation token the pool roles used for on-demand clones, with
 `Datastore.AllocateSpace` on the thin pool and `VM.Clone` on the template. The
@@ -783,8 +527,7 @@ Inspect the lease until it returns to ready with `allocated_disk_mib`.
 Replaying the same target does not dispatch a second resize. The controller
 requires the guest filesystem receipt before it reports completion or
 proceeds with release. If the operation cannot be attributed or verified,
-preserve the guest and inspect the recorded provider task. The verified
-size also governs stopped-disk export and matching replacement admission.
+preserve the guest and inspect the recorded provider task.
 
 Add a `dynamic` object to the slot. It declares the pool, template ID, name,
 hardware UUID and boot volume, default and maximum CPU/RAM/disk, and an
@@ -795,25 +538,20 @@ pool allocation and configuration, scoped storage, and the existing bridge
 separately. Use a distinct audit-only token for capacity.
 
 Before a staging lifecycle test, verify the validity of both Proxmox tokens
-and the restricted capture grant for the entire acquire, export and release
-window. Confirm the audit token can read node, inventory and storage status,
+and the restricted inventory grant for the entire acquire and release window. Confirm the audit token can read node, inventory and storage status,
 and the provisioning token can read the enrolled template. An expired grant
 needs renewal within the existing staging scope before admitting test work.
 
-Configure the exporter slot with `dynamic_capture: true`. Its restricted
-`export_dynamic_disk.pl` command checks the lease-derived name, hardware UUID,
-generation, pinned raw file, expected allocation size and stopped state
-under the Proxmox lock.
-The helper's inventory invocation exposes only the enrolled VM directory.
+The restricted `export_dynamic_disk.pl` inventory invocation exposes only the
+enrolled VM directory. Its read invocation served the retired capture worker
+and is no longer called.
 Keep this independent physical listing: a Proxmox API listing can omit files
 when the caller lacks the volume permission.
 
 The controller persists intent before submitting clone, start, stop and
 delete. A missing acknowledgment is reconciled against uniquely matching
-provider task history. A verified checkpoint must precede ordinary
-deletion. Release is acknowledged after the provider reports success and
-the guest, pool membership and physical volumes are absent. The owner can
-reuse the retained checkpoint to create a matching replacement.
+provider task history. Release is acknowledged after the provider reports
+success and the guest, pool membership and physical volumes are absent.
 
 ### Apple worker enrollment
 
@@ -821,12 +559,12 @@ Run `lab-tart-worker` as the operator-managed Tart account on the Mac. Enroll a
 single stopped template with its configuration digest, a dedicated private
 worker state directory, measured memory and storage floors, and an allowed
 DHCP IPv4 scope. Connect the staging controller through a pinned SSH tunnel.
-The worker HTTP listener binds to loopback. Supply different control and
-capture credentials. Tasks receive neither credential and connect directly to
-the guest with their scoped SSH key.
+The worker HTTP listener binds to loopback. Supply a control credential.
+Tasks never receive it and connect directly to the guest with their scoped
+SSH key.
 
 Run `lab-tart-worker CONFIG.json --preflight` to check the
-existing template pin, credential separation, idle slot and local headroom.
+existing template pin, control credential, idle slot and local headroom.
 The command does not start a worker or boot a guest. Keep worker state and the
 real configuration private. For routine simulator tests on an approved Mac,
 use Xcode Simulator directly and shut down the task's simulator when finished.
@@ -844,17 +582,12 @@ record the qualification for that worker and pinned template. Set
 with `{"os":"macos","gpu":"metal"}`. Recheck qualification when the recipe or
 worker changes.
 
-Enroll the matching export slot with `workspace_capture: true` and call
-`lab-tart-capture` with the private capture configuration. Capture reads the
-exact stopped workspace. The normal exporter validates the archive and
-checks an encrypted readback before the controller permits deletion.
-
 The trusted launcher runs `lab-prepare-task` with a private registry client
 configuration, the registered controller ID, its CA, and a scoped issuer
 credential. The task receives only a private access directory and passes
 its `session.json` to `lab-lease --session`. It can query `capabilities`
 and request `{"os":"macos","architecture":"arm64"}` through the usual
-`acquire` command. A replacement uses a fresh SSH key. Revoke the task
+`acquire` command. Revoke the task
 credential and clean up its local access files after the task's environment
 has been released or explicitly handed over.
 

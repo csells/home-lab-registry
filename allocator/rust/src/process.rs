@@ -70,7 +70,3 @@ pub fn bounded(
         stderr: complete(stderr)?,
     })
 }
-
-pub(crate) fn shell_arg(value: &str) -> String {
-    format!("'{}'", value.replace('\'', "'\"'\"'"))
-}

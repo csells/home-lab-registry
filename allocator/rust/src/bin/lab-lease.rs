@@ -6,17 +6,14 @@ use std::{
 };
 
 use clap::{ArgGroup, Parser, Subcommand, ValueEnum};
-use lab_allocator::{
-    task_client::{
-        TaskClient, TaskError, TaskSession, check_lease_id, ensure_output_available,
-        store_task_token,
-    },
-    task_resume::{Resume, discover, resume},
+use lab_allocator::task_client::{
+    TaskClient, TaskError, TaskSession, check_lease_id, discover, ensure_output_available,
+    store_task_token,
 };
 use serde_json::{Value, json};
 
 #[derive(Parser)]
-#[command(about="Acquire and recover a disposable home lab environment",
+#[command(about="Acquire and release a disposable home lab environment",
     group(ArgGroup::new("source").required(true).args(["endpoint","record","session"])))]
 struct Args {
     #[arg(long)]
@@ -79,21 +76,6 @@ enum Operation {
         #[arg(long, hide = true)]
         reclaim_on_expiry: bool,
     },
-    Resume {
-        predecessor: String,
-        #[arg(long)]
-        task: String,
-        #[arg(long)]
-        request_key: String,
-        #[arg(long)]
-        seconds: u64,
-        #[arg(long)]
-        identity: PathBuf,
-        #[arg(long)]
-        checkpoint_id: Option<String>,
-        #[arg(long)]
-        restore_helpers: Option<PathBuf>,
-    },
     Inspect {
         lease: String,
     },
@@ -102,12 +84,9 @@ enum Operation {
         #[arg(long)]
         seconds: u64,
     },
+    /// Stop and delete the lease's guest and disks. Nothing is kept.
     Release {
         lease: String,
-        #[arg(long, conflicts_with = "preserve_checkpoint")]
-        discard_disposable_data: bool,
-        #[arg(long)]
-        preserve_checkpoint: bool,
     },
     AssignReviewer {
         lease: String,
@@ -138,26 +117,11 @@ enum Operation {
         #[arg(long)]
         reason: Option<String>,
     },
-    RetainFailedExport {
-        lease: String,
-        #[arg(long)]
-        reason: String,
-    },
-    DiscardFailedExport {
-        lease: String,
-        #[arg(long)]
-        reason: String,
-        #[arg(long)]
-        confirm_lease: String,
-    },
     /// Grow the boot disk and mounted filesystem of an enrolled running lease.
     Resize {
         lease: String,
         #[arg(long)]
         disk_mib: u64,
-    },
-    RetryExport {
-        lease: String,
     },
     DelegateRenewal {
         lease: String,
@@ -173,32 +137,6 @@ enum Operation {
     },
     RevokeRenewal {
         lease: String,
-    },
-    Checkpoint {
-        lease: String,
-        #[arg(long)]
-        archive: PathBuf,
-        #[arg(long)]
-        request_key: Option<String>,
-    },
-    Recover {
-        lease: String,
-        #[arg(long)]
-        output: PathBuf,
-        #[arg(long)]
-        checkpoint_id: Option<String>,
-    },
-    Pin {
-        lease: String,
-        #[arg(long)]
-        reason: String,
-        #[arg(long)]
-        checkpoint_id: Option<String>,
-    },
-    Unpin {
-        lease: String,
-        #[arg(long)]
-        checkpoint_id: Option<String>,
     },
     ReserveCapacity {
         #[arg(long)]
@@ -331,40 +269,11 @@ fn execute(args: Args) -> Result<Value, TaskError> {
             }
             send(client, "/v1/leases", body)
         }
-        Operation::Resume {
-            predecessor,
-            task,
-            request_key,
-            seconds,
-            identity,
-            checkpoint_id,
-            restore_helpers,
-        } => resume(
-            client,
-            Resume {
-                predecessor: &predecessor,
-                task: &task,
-                request_key: &request_key,
-                seconds,
-                identity: &identity,
-                checkpoint: checkpoint_id.as_deref(),
-                helpers: restore_helpers.as_deref(),
-            },
-        ),
         Operation::Inspect { lease } => client.request(&route(&lease, "")?, None),
         Operation::Renew { lease, seconds } => {
             scoped(client, &lease, "/renew", json!({"seconds":seconds}))
         }
-        Operation::Release {
-            lease,
-            discard_disposable_data,
-            ..
-        } => scoped(client, &lease, "/release", {
-            // Every release removes the guest without a capture; the flags
-            // remain accepted so existing scripts keep working.
-            let _ = discard_disposable_data;
-            json!({})
-        }),
+        Operation::Release { lease } => scoped(client, &lease, "/release", json!({})),
         Operation::AssignReviewer { lease, reviewer } => {
             scoped(client, &lease, "/reviewer", json!({"reviewer":reviewer}))
         }
@@ -401,26 +310,9 @@ fn execute(args: Args) -> Result<Value, TaskError> {
             "/reviewer-hold",
             json!({"mode":mode.name(),"reason":reason}),
         ),
-        Operation::RetainFailedExport { lease, reason } => scoped(
-            client,
-            &lease,
-            "/export-disposition",
-            json!({"mode":"retain","reason":reason,"confirm_lease":null}),
-        ),
-        Operation::DiscardFailedExport {
-            lease,
-            reason,
-            confirm_lease,
-        } => scoped(
-            client,
-            &lease,
-            "/export-disposition",
-            json!({"mode":"discard","reason":reason,"confirm_lease":confirm_lease}),
-        ),
         Operation::Resize { lease, disk_mib } => {
             scoped(client, &lease, "/resize", json!({"disk_mib":disk_mib}))
         }
-        Operation::RetryExport { lease } => scoped(client, &lease, "/retry-export", json!({})),
         Operation::DelegateRenewal {
             lease,
             duration_seconds,
@@ -440,48 +332,6 @@ fn execute(args: Args) -> Result<Value, TaskError> {
         Operation::RevokeRenewal { lease } => {
             scoped(client, &lease, "/delegate-renewal", json!({"revoke":true}))
         }
-        Operation::Checkpoint {
-            lease,
-            archive,
-            request_key,
-        } => client.upload(
-            &route(&lease, "/checkpoint-upload")?,
-            &archive,
-            request_key.as_deref(),
-        ),
-        Operation::Recover {
-            lease,
-            output,
-            checkpoint_id,
-        } => {
-            ensure_output_available(&output)?;
-            let grant = scoped(
-                client,
-                &lease,
-                "/checkpoint-recovery",
-                json!({"checkpoint_id":checkpoint_id}),
-            )?;
-            client.download(&grant, &output)
-        }
-        Operation::Pin {
-            lease,
-            reason,
-            checkpoint_id,
-        } => scoped(
-            client,
-            &lease,
-            "/checkpoint-pin",
-            json!({"pinned":true,"reason":reason,"checkpoint_id":checkpoint_id}),
-        ),
-        Operation::Unpin {
-            lease,
-            checkpoint_id,
-        } => scoped(
-            client,
-            &lease,
-            "/checkpoint-pin",
-            json!({"pinned":false,"reason":null,"checkpoint_id":checkpoint_id}),
-        ),
         Operation::ReserveCapacity {
             request_key,
             purpose,

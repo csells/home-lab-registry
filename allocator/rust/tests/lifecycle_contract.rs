@@ -9,7 +9,6 @@ fn expiry_discards_after_grace_unless_held_running_and_finishes_stranded_exports
         deadline: 100.0,
         owner_hold: None,
         reviewer_hold: None,
-        checkpoint: None,
     };
     assert_eq!(lease.advance(110.0, 20.0), ReclaimAction::Wait);
     assert_eq!(lease.advance(120.0, 20.0), ReclaimAction::Discard);
@@ -34,7 +33,6 @@ fn every_release_discards_without_a_capture_and_renewal_never_shortens() {
         deadline: 100.0,
         owner_hold: None,
         reviewer_hold: None,
-        checkpoint: None,
     };
     assert_eq!(lease.renew(10, 15.0).unwrap(), 100.0);
     assert_eq!(lease.renew(180, 15.0).unwrap(), 195.0);

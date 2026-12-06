@@ -15,9 +15,7 @@ The three Cargo commands can share an absolute `CARGO_TARGET_DIR`. Build the
 export CARGO_TARGET_DIR="$(pwd)/target/platform"
 cargo build --locked --release --manifest-path registry/rust/Cargo.toml --bin lab-registry
 cargo build --locked --release --manifest-path dashboard/rust/Cargo.toml --bin lab-dashboard
-cargo build --locked --release --manifest-path allocator/rust/Cargo.toml \
-  --bin lab-allocator --bin lab-checkpoint-worker --bin lab-lease-exporter \
-  --bin lab-lease-alert --bin lab-restore-workspace --bin lab-cold-capture --bin lab-tart-capture
+cargo build --locked --release --manifest-path allocator/rust/Cargo.toml --bin lab-allocator
 mkdir -p ./releases
 release=$(deploy/platform-release.sh package ./releases "$CARGO_TARGET_DIR/release" dashboard)
 deploy/platform-release.sh verify "./releases/$release"
@@ -43,11 +41,12 @@ host's configuration, credentials, ledgers and workspaces stay outside it.
   and rollback paths, then stop
   and disable the old units at cutover so they cannot start alongside the
   target. Leave other provider and storage workloads running.
-- Point local checkpoint, export and alert workers and their capture commands
-  at the bundled executables under `/opt/lab-platform-releases/current/bin`.
-  Set `PartOf=lab-platform.target` on these local services and timers. Have the
-  target pull in the checkpoint worker and the enabled timers so they switch
-  releases with the allocator.
+- The release no longer ships checkpoint, export, alert or capture workers;
+  leases are discarded when released or expired. Before activating it on a
+  host that ran them, stop and disable those local services and timers and
+  remove the drop-ins that make the target pull them in. They would otherwise
+  fail to start without their executables. A rollback to an earlier release
+  restores the executables but not the disabled units.
 - Follow the [allocator enrollment and handoff
   procedures](../allocator/README.md#fenced-replacement-controller). Verify
   that a prior controller has lost mutation authority before enrolling or
@@ -73,8 +72,8 @@ the dashboard before asserting live lease status. If the check fails, activation
 release pointer and its unit definitions, then starts the target again.
 Subsequent activations install the bundled units and reload systemd. On a
 first-time migration, use the preserved unit definitions to recover the previous installation if activation
-fails. Verify the new release with real lease acquisition, renewal, checkpoint
-recovery and release, and confirm the dashboard shows current inventory and
+fails. Verify the new release with real lease acquisition, renewal, release
+and expiry, and confirm the dashboard shows current inventory and
 lease ownership. Record the deployed release ID, backup and qualification
 evidence in the registry.
 

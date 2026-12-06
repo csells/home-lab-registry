@@ -6,10 +6,16 @@ use crate::{
     Controller, LeasePhase, Rejected,
     controller::now,
     lifecycle::duration,
-    recovery::short_reason,
     rows::{lease, phase, sqlite_json},
     tokens::{hash, token, valid_token},
 };
+
+fn short_reason(value: &Value) -> Option<&str> {
+    value
+        .as_str()
+        .map(str::trim)
+        .filter(|value| (1..=240).contains(&value.chars().count()))
+}
 
 fn unknown_delegation() -> Rejected {
     Rejected::new(
@@ -181,7 +187,7 @@ impl Controller {
             ));
         }
         let decision = json!({"at":now(),"owner":owner,"reviewer":row["reviewer"],"hold":row["reviewer_hold"],
-            "prior_reason":row["reviewer_reason"],"reason":reason,"disposition":"Remove reviewer hold; standard checkpoint policy applies."});
+            "prior_reason":row["reviewer_reason"],"reason":reason,"disposition":"Remove reviewer hold; standard release policy applies."});
         let lease=self.ledger().mutate(|tx|{
             tx.execute("UPDATE lease SET reviewer=NULL,reviewer_hold=NULL,reviewer_reason=NULL,reviewer_override=? WHERE id=?",
                 params![decision.to_string(),id])?;
@@ -212,7 +218,7 @@ impl Controller {
         if action == "running" && phase != LeasePhase::Ready {
             return Err(Rejected::new(
                 "already_stopped",
-                "The guest has already stopped for export.",
+                "The guest has already stopped.",
                 409,
             ));
         }

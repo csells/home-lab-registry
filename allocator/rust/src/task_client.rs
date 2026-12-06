@@ -2,8 +2,10 @@ use std::{
     error::Error,
     fmt,
     fs::{self, File},
-    io::{self, Read, Seek, Write},
+    io::{self, Read, Write},
     path::{Path, PathBuf},
+    process::Command,
+    time::Duration,
 };
 
 use serde::Deserialize;
@@ -11,8 +13,8 @@ use serde_json::{Value, json};
 use url::Url;
 
 use crate::{
+    process::bounded,
     tokens::{hex, valid_token},
-    workspace::{MAX_ARCHIVE, digest_to},
 };
 
 #[derive(Debug)]
@@ -139,7 +141,6 @@ impl TaskSession {
 
 struct Response {
     status: u16,
-    headers: reqwest::header::HeaderMap,
 }
 
 struct Outgoing {
@@ -156,7 +157,6 @@ fn request_to(
     output: &mut impl Write,
 ) -> Result<Response, TaskError> {
     use reqwest::{blocking::Client, header, redirect, retry};
-    use std::time::Duration;
 
     let (origin, path) = address;
     let (seconds, limit) = budget;
@@ -202,8 +202,8 @@ fn request_to(
     };
     let response = request.bearer_auth(token).send().map_err(transport)?;
     let status = response.status().as_u16();
-    let headers = response.headers().clone();
-    let header_size = headers
+    let header_size = response
+        .headers()
         .iter()
         .map(|(name, value)| name.as_str().len() + value.as_bytes().len() + 4)
         .sum::<usize>();
@@ -221,7 +221,7 @@ fn request_to(
             "Allocator response exceeded its size limit",
         ));
     }
-    Ok(Response { status, headers })
+    Ok(Response { status })
 }
 
 fn problem(body: &[u8], status: u16) -> TaskError {
@@ -305,99 +305,23 @@ impl TaskClient {
         )?;
         json_response(response, result.status)
     }
-
-    pub fn upload(&self, route: &str, path: &Path, key: Option<&str>) -> Result<Value, TaskError> {
-        let mut archive = tempfile::NamedTempFile::new()?;
-        let (checksum, bytes) = digest_to(File::open(path)?, archive.as_file_mut(), MAX_ARCHIVE)?;
-        archive.as_file().sync_all()?;
-        let fallback = format!("sha256-{checksum}");
-        let grant = self.request(
-            route,
-            Some(&json!({"size":bytes,"sha256":checksum,"request_key":key.unwrap_or(&fallback)})),
-        )?;
-        if let Some(existing) = grant.get("checkpoint") {
-            return Ok(existing.clone());
-        }
-        let (origin, ticket) = transfer(&grant)?;
-        let mut response = Vec::new();
-        let result = request_to(
-            (&origin, "/v1/checkpoint"),
-            &self.ca,
-            ticket,
-            Some(Outgoing {
-                mime: "application/gzip",
-                body: reqwest::blocking::Body::sized(archive.reopen()?, bytes),
-            }),
-            (290, 8 * 1024 * 1024),
-            &mut response,
-        )?;
-        json_response(response, result.status)
-    }
-
-    pub fn download(&self, grant: &Value, destination: &Path) -> Result<Value, TaskError> {
-        ensure_output_available(destination)?;
-        let (origin, ticket) = transfer(grant)?;
-        let expected = grant["sha256"]
-            .as_str()
-            .filter(|value| hex(value, 64))
-            .ok_or_else(|| TaskError::client("Invalid checkpoint digest"))?;
-        let directory = output_directory(destination);
-        let mut partial = tempfile::NamedTempFile::new_in(directory)?;
-        let response = request_to(
-            (&origin, "/v1/checkpoint"),
-            &self.ca,
-            ticket,
-            None,
-            (150, 1024 * 1024 * 1024),
-            partial.as_file_mut(),
-        )?;
-        if !(200..300).contains(&response.status) {
-            let mut result = Vec::new();
-            partial.as_file_mut().rewind()?;
-            partial.as_file_mut().take(4096).read_to_end(&mut result)?;
-            return Err(problem(&result, response.status));
-        }
-        let declared = content_length(&response.headers)?;
-        let actual = partial.as_file().metadata()?.len();
-        if declared != actual {
-            return Err(TaskError::client("Checkpoint download ended early"));
-        }
-        partial.as_file_mut().rewind()?;
-        if digest_to(partial.as_file_mut(), io::sink(), declared)?.0 != expected {
-            return Err(TaskError::client("Checkpoint digest did not match"));
-        }
-        partial.as_file().sync_all()?;
-        partial
-            .persist_noclobber(destination)
-            .map_err(|problem| problem.error)?;
-        Ok(json!({"path":destination,"sha256":expected}))
-    }
 }
 
-fn content_length(headers: &reqwest::header::HeaderMap) -> Result<u64, TaskError> {
-    let invalid = || TaskError::client("Invalid archive size");
-    let mut values = headers.get_all(reqwest::header::CONTENT_LENGTH).iter();
-    let length = values
-        .next()
-        .and_then(|value| value.to_str().ok())
-        .and_then(|value| value.trim().parse::<u64>().ok())
-        .filter(|value| (1..=1_073_741_824).contains(value))
-        .ok_or_else(invalid)?;
-    if values.next().is_some() {
-        return Err(invalid());
+/// Finds the allocator endpoint in a registry lease record through the registry client.
+pub fn discover(client: &Path, config: Option<&Path>, record: &str) -> Result<String, TaskError> {
+    let mut command = Command::new(client);
+    if let Some(config) = config {
+        command.arg("--config").arg(config);
     }
-    Ok(length)
-}
-
-fn transfer(grant: &Value) -> Result<(String, &str), TaskError> {
-    let endpoint = grant["endpoint"]
-        .as_str()
-        .ok_or_else(|| TaskError::client("Checkpoint endpoint is missing"))?;
-    let ticket = grant["ticket"]
-        .as_str()
-        .filter(|ticket| valid_token(ticket, 43, 43))
-        .ok_or_else(|| TaskError::client("Invalid checkpoint ticket"))?;
-    Ok((verified_origin(endpoint)?, ticket))
+    command.args(["get", record]);
+    let output = bounded(&mut command, None, Duration::from_secs(50), 2_097_152)?;
+    if !output.status.success() {
+        return Err(TaskError::client(
+            "Registry discovery failed; verify access and the registered lease record",
+        ));
+    }
+    let entry = serde_json::from_slice(&output.stdout)?;
+    endpoint_from_record(&entry)
 }
 
 pub fn check_lease_id(value: &str) -> Result<&str, TaskError> {

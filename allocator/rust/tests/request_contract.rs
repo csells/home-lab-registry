@@ -17,7 +17,7 @@ fn acquire_canonicalizes_requirements_and_preserves_the_legacy_request_identity(
 }
 
 #[test]
-fn acquire_refuses_unqualified_work_and_noncheckpointed_leases_before_provider_admission() {
+fn acquire_refuses_unqualified_work_resumes_and_unreclaimed_leases_before_provider_admission() {
     let mut input = json!({"task":"test","request_key":"one","seconds":15,"ssh_public_key":fixture_key(),
                         "requirements":{"network":true}});
     assert_eq!(
@@ -31,12 +31,15 @@ fn acquire_refuses_unqualified_work_and_noncheckpointed_leases_before_provider_a
             .preferred_recipe(),
         "macos-xcode-arm64"
     );
-    input["checkpoint_id"] = json!("abcdef");
-    assert_eq!(
-        AcquireRequest::parse(&input, true).unwrap_err().code(),
-        "invalid_source"
-    );
-    input.as_object_mut().unwrap().remove("checkpoint_id");
+    // Leases keep no checkpoints, so older resume requests are refused.
+    for field in ["resume_from", "checkpoint_id"] {
+        input[field] = json!("a".repeat(32));
+        assert_eq!(
+            AcquireRequest::parse(&input, true).unwrap_err().code(),
+            "resume_unavailable"
+        );
+        input.as_object_mut().unwrap().remove(field);
+    }
     input["reclaim_on_expiry"] = Value::Bool(false);
     let rejected = AcquireRequest::parse(&input, true).unwrap();
     assert!(!rejected.reclaim);

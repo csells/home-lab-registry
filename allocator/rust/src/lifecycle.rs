@@ -46,7 +46,6 @@ pub struct Lifecycle<'a> {
     pub deadline: f64,
     pub owner_hold: Option<&'a str>,
     pub reviewer_hold: Option<&'a str>,
-    pub checkpoint: Option<&'a Value>,
 }
 
 impl Lifecycle<'_> {

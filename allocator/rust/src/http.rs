@@ -24,16 +24,12 @@ use tokio::sync::Mutex;
 use crate::{
     Controller, Provider, Rejected,
     tokens::{hash, valid_token},
-    workspace::{MAX_ARCHIVE, MAX_EXPANDED, MAX_MEMBERS},
 };
 
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub enum RouteRole {
     Task,
     Review,
-    Verifier,
-    Alert,
-    Recovery,
     Reservation,
     Issuer,
     Delegation,
@@ -43,14 +39,6 @@ impl RouteRole {
     pub fn for_path(parts: &[&str]) -> Self {
         match parts {
             ["v1", "lease-review"] => Self::Review,
-            ["v1", "final-export"] | ["v1", "final-export", _] | ["v1", "checkpoint-expiry"] => {
-                Self::Verifier
-            }
-            ["v1", "export-alerts"] => Self::Alert,
-            [
-                "v1",
-                "redeem-checkpoint" | "redeem-upload" | "complete-upload",
-            ] => Self::Recovery,
             ["v1", "capacity-reservations", ..] => Self::Reservation,
             ["v1", "task-credentials"] => Self::Issuer,
             ["v1", "delegated-renewal", _] => Self::Delegation,
@@ -104,29 +92,11 @@ impl Credentials {
                 }
             }
         }
-        for (role, path) in [
-            (RouteRole::Review, &settings["review_token_file"]),
-            (
-                RouteRole::Verifier,
-                &settings["reclamation"]["verifier_token_file"],
-            ),
-            (
-                RouteRole::Alert,
-                &settings["reclamation"]["alert_token_file"],
-            ),
-            (
-                RouteRole::Recovery,
-                &settings["recovery"]["worker_token_file"],
-            ),
-        ] {
-            if !path.is_null() {
-                register(role, "worker", path)?;
-            }
+        let review = &settings["review_token_file"];
+        if !review.is_null() {
+            register(RouteRole::Review, "worker", review)?;
         }
-        if !credentials.contains_key(&RouteRole::Task)
-            || (credentials.contains_key(&RouteRole::Alert)
-                && !credentials.contains_key(&RouteRole::Verifier))
-        {
+        if !credentials.contains_key(&RouteRole::Task) {
             return Err(invalid_configuration());
         }
         Ok(Self(credentials))
@@ -144,25 +114,15 @@ impl Credentials {
     }
 }
 
-pub(crate) fn checkpoint_limits() -> Value {
-    json!({
-        "compressed_bytes": MAX_ARCHIVE,
-        "expanded_bytes": MAX_EXPANDED,
-        "entries": MAX_MEMBERS
-    })
-}
-
 pub fn task_contract() -> Value {
     let text = json!({"type":"string","minLength":1});
     let short = json!({"type":"string","minLength":1,"maxLength":128});
     let positive = json!({"type":"integer","minimum":1});
     let duration = json!({"type":"integer","minimum":1,"maximum":31536000});
-    let id = json!({"type":"string","pattern":"^[a-f0-9]{32}$"});
     json!({
         "api_version":1,
         "schema_dialect":"https://json-schema.org/draft/2020-12/schema",
         "capabilities":"/v1/capabilities",
-        "checkpoint_limits":checkpoint_limits(),
         "operations":{
             "acquire":{"method":"POST","path":"/v1/leases","body_schema":"acquire"},
             "list":{"method":"GET","path":"/v1/leases"},
@@ -175,20 +135,19 @@ pub fn task_contract() -> Value {
         "schemas":{
             "acquire":{"type":"object","required":["task","request_key","seconds","ssh_public_key"],
                 "properties":{"task":short,"request_key":short,"seconds":duration,"ssh_public_key":text,
-                    "recipe":text,"resume_from":id,"checkpoint_id":id,"reclaim_on_expiry":{"const":true},
+                    "recipe":text,"reclaim_on_expiry":{"const":true},
                     "requirements":{"type":"object","additionalProperties":false,"properties":{
                         "memory_mib":positive,"disk_mib":positive,"vcpus":positive,
                         "gpu":text,"os":text,"architecture":text,"distribution":text,
                         "dependencies":{"type":"array","uniqueItems":true,"maxItems":16,
                             "items":{"type":"string","pattern":"^[a-z][a-z0-9-]{0,63}$"}}
                     }}
-                },
-                "dependentRequired":{"checkpoint_id":["resume_from"]}
+                }
             },
             "renew":{"type":"object","required":["seconds"],"properties":{"seconds":duration}},
             "grow_disk":{"type":"object","required":["disk_mib"],"additionalProperties":false,
                 "properties":{"disk_mib":{"type":"integer","minimum":1024,"multipleOf":1024}}},
-            "release":{"type":"object","properties":{"preserve_checkpoint":{"const":true}}}
+            "release":{"type":"object"}
         }
     })
 }
@@ -382,26 +341,12 @@ fn dispatch(
             controller.authorize_dependency(id, owner, name)
         }
         (Method::GET, ["v1", "capacity-reservations"]) => controller.reservations(owner),
-        (Method::GET, ["v1", "export-alerts"]) => controller.export_alert(),
-        (Method::GET, ["v1", "final-export"]) => controller.next_export(),
-        (Method::GET, ["v1", "final-export", id]) => controller.pending_export(id),
-        (Method::POST, ["v1", "final-export", id]) => controller.export_result(id, data),
-        (Method::POST, ["v1", "export-alerts"]) => controller.acknowledge_alert(data),
         (Method::POST, ["v1", "task-credentials"]) => controller.issue(owner, data),
         (Method::POST, ["v1", "capacity-reservations"]) => controller.reserve(owner, data),
         (Method::POST, ["v1", "capacity-reservations", id, "release"]) => {
             controller.cancel_reservation(owner, id)
         }
         (Method::POST, ["v1", "delegated-renewal", id]) => controller.delegated_renew(id, owner),
-        (Method::POST, ["v1", "redeem-checkpoint"]) => controller.redeem_recovery(data),
-        (Method::POST, ["v1", "redeem-upload"]) => controller.redeem_upload(data),
-        (Method::POST, ["v1", "complete-upload"]) => controller.complete_upload(data),
-        (Method::POST, ["v1", "checkpoint-expiry"])
-            if data.as_object().is_some_and(|fields| fields.is_empty()) =>
-        {
-            controller.claim_expiry()
-        }
-        (Method::POST, ["v1", "checkpoint-expiry"]) => controller.confirm_expiry(data),
         (Method::POST, ["v1", "leases"]) => {
             status = StatusCode::ACCEPTED;
             controller.acquire(data, owner)
@@ -413,9 +358,6 @@ fn dispatch(
         (Method::POST, ["v1", "leases", id, "release"]) => {
             status = StatusCode::ACCEPTED;
             controller.release(id, owner, data)
-        }
-        (Method::POST, ["v1", "leases", id, "restore-complete"]) => {
-            controller.finish_restore(id, owner, data)
         }
         (Method::POST, ["v1", "leases", id, "delegate-renewal"]) => {
             controller.delegate(id, owner, data)
@@ -429,17 +371,6 @@ fn dispatch(
             controller.override_reviewer(id, owner, data)
         }
         (Method::POST, ["v1", "leases", id, "hold"]) => controller.hold(id, owner, data, false),
-        (Method::POST, ["v1", "leases", id, "export-disposition"]) => {
-            controller.export_disposition(id, owner, data)
-        }
-        (Method::POST, ["v1", "leases", id, "retry-export"]) => controller.retry_export(id, owner),
-        (Method::POST, ["v1", "leases", id, "checkpoint-recovery"]) => {
-            controller.recovery_ticket(id, owner, data)
-        }
-        (Method::POST, ["v1", "leases", id, "checkpoint-upload"]) => {
-            controller.grant_upload(id, owner, data)
-        }
-        (Method::POST, ["v1", "leases", id, "checkpoint-pin"]) => controller.pin(id, owner, data),
         _ => return answer(StatusCode::NOT_FOUND, json!({"code":"unknown_route"})),
     };
     match result {
