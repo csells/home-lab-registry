@@ -44,12 +44,28 @@ release_id() {
     printf '%s\n' "${sum%% *}"
 }
 
-verify() {
-    actual=$(manifest "$1") || exit
+# A release must hold every artifact this tool installs, and each file its own
+# manifest lists must match. Earlier releases list artifacts that later ones
+# dropped, and stay verifiable for rollback.
+verify() (
+    required=$(manifest "$1") || exit
     [ -f "$1/sha256" ] && [ ! -L "$1/sha256" ] || fail 'Missing release checksum manifest'
-    printf '%s\n' "$actual" | cmp -s - "$1/sha256" ||
+    cd -- "$1"
+    while IFS= read -r line; do
+        file=${line#*  }
+        case "$file" in
+            /*|*..*|"$line") fail "The release checksum manifest names an invalid path: $file" ;;
+        esac
+        [ -f "$file" ] && [ ! -L "$file" ] ||
+            fail 'The release checksum manifest does not match its artifacts'
+    done < sha256
+    printf '%s\n' "$required" | while IFS= read -r line; do
+        grep -qxF -- "$line" sha256 ||
+            fail 'The release checksum manifest does not match its artifacts'
+    done || exit
+    sha256sum --check --quiet --strict sha256 > /dev/null 2>&1 ||
         fail 'The release checksum manifest does not match its artifacts'
-}
+)
 
 package() (
     [ "$#" -eq 3 ] || fail 'Usage: platform-release.sh package OUTPUT RUST_ARTIFACTS DASHBOARD_ASSETS'

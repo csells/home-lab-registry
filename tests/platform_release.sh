@@ -33,4 +33,16 @@ if "$tool" verify "$scratch/candidate"; then
     exit 1
 fi
 
+# An earlier release that shipped an artifact this tool no longer installs
+# stays verifiable, so activation can confirm the release it would roll back to.
+cp -R "$scratch/$release" "$scratch/earlier"
+printf 'retired worker' > "$scratch/earlier/bin/lab-retired-worker"
+(cd "$scratch/earlier" && sha256sum bin/lab-retired-worker) >> "$scratch/earlier/sha256"
+"$tool" verify "$scratch/earlier"
+printf 'change' >> "$scratch/earlier/bin/lab-retired-worker"
+if "$tool" verify "$scratch/earlier"; then
+    echo "Accepted an earlier release with a changed retired artifact" >&2
+    exit 1
+fi
+
 printf '%s\n' 'Complete platform release verified; partial and damaged releases rejected'
