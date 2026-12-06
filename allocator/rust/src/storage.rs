@@ -450,7 +450,7 @@ impl CapturePool {
     }
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 struct CaptureSlot {
     guest_id: Value,
     capture_command: Vec<String>,
@@ -523,31 +523,37 @@ fn capture_command<'a>(slot: &'a CaptureSlot, job: &'a ExportJob) -> Result<Comm
     Ok(command)
 }
 
-fn export(
-    settings: &ExporterSettings,
-    job: &ExportJob,
-    binaries: &Path,
-) -> Result<Value, StorageError> {
+/// The capture role for a job: a host-pool guest, a named slot, or the primary.
+fn capture_slot(settings: &ExporterSettings, job: &ExportJob) -> Result<CaptureSlot, StorageError> {
     let slot_id = job.slot_id.as_deref().unwrap_or("primary");
-    let default;
     let pooled = slot_id.rsplit_once('-').and_then(|(pool, guest)| {
         (guest == job.guest_id)
             .then(|| settings.pools.get(pool)?.slot(guest))
             .flatten()
     });
-    let slot = if let Some(slot) = &pooled {
-        Some(slot)
-    } else if let Some(slots) = &settings.slots {
-        slots.get(slot_id)
-    } else if slot_id == "primary" {
-        default = serde_json::from_value(settings.primary.clone())
-            .map_err(|_| reason("Could not verify the primary capture configuration."))?;
-        Some(&default)
-    } else {
-        None
+    if let Some(slot) = pooled {
+        return Ok(slot);
     }
-    .ok_or_else(|| reason("Export job does not match the configured slot."))?;
-    let mut capture = capture_command(slot, job)?;
+    if let Some(slots) = &settings.slots {
+        return slots
+            .get(slot_id)
+            .cloned()
+            .ok_or_else(|| reason("Export job does not match the configured slot."));
+    }
+    if slot_id == "primary" {
+        return serde_json::from_value(settings.primary.clone())
+            .map_err(|_| reason("Could not verify the primary capture configuration."));
+    }
+    Err(reason("Export job does not match the configured slot."))
+}
+
+fn export(
+    settings: &ExporterSettings,
+    job: &ExportJob,
+    binaries: &Path,
+) -> Result<Value, StorageError> {
+    let slot = capture_slot(settings, job)?;
+    let mut capture = capture_command(&slot, job)?;
     let storage = &settings.storage;
     let timeout = Duration::from_secs(storage.command_timeout);
     // A stopped disk streams in time proportional to its size.
@@ -791,6 +797,36 @@ mod tests {
                 .to_string(),
             "backup: exceeded output limit."
         );
+    }
+
+    #[test]
+    fn host_pool_jobs_route_to_the_pool_capture_role_for_their_own_guest() {
+        let settings: ExporterSettings = serde_json::from_value(json!({
+            "endpoint":"https://example.invalid", "ca_file":"/cert","verifier_token_file":"/token",
+            "lock_file":"/lock","restic_command":["storage"],
+            "slots":{"primary":{"guest_id":"9761","capture_command":["fixed"]}},
+            "pools":{"bumble":{"guest_ids":{"first":3100,"last":3115},"capture_command":["pool-capture","/cfg"]}}
+        })).unwrap();
+        let job = |slot: &str, guest: &str| ExportJob {
+            lease_id: "a".repeat(32),
+            challenge: "b".repeat(32),
+            guest_id: guest.into(),
+            slot_id: Some(slot.into()),
+            dynamic_source: Some(vec!["u".into(), "g".into(), "local-lvm:vm-3101-disk-0".into(), "102400".into()]),
+            workspace_source: None,
+            storage_challenge: "c".repeat(32),
+        };
+        let pooled = job("bumble-3101", "3101");
+        let slot = capture_slot(&settings, &pooled).unwrap();
+        assert!(slot.dynamic_capture);
+        let command = capture_command(&slot, &pooled).unwrap();
+        assert_eq!(command.get_program(), "pool-capture");
+        assert_eq!(command.get_args().nth(1).unwrap(), "3101");
+        // A slot name and guest that disagree, or a guest outside the range, are refused.
+        assert!(capture_slot(&settings, &job("bumble-3101", "3102")).is_err());
+        assert!(capture_slot(&settings, &job("bumble-3116", "3116")).is_err());
+        assert!(capture_slot(&settings, &job("other-3101", "3101")).is_err());
+        assert_eq!(settings.capture_seconds_per_gib, 20);
     }
 
     #[test]

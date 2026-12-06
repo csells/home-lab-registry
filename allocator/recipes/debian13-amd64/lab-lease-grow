@@ -20,7 +20,9 @@ read -r target < "$state/request"
 case "$target" in
     ''|*[!0-9]*) exit 1 ;;
 esac
-[ "${#target}" -le 5 ] && [ "$target" -ge 1024 ] && [ "$target" -le 65536 ]
+# The host admits growth against live storage headroom; the guest checks
+# only that the request is a whole GiB it can verify on the block device.
+[ "${#target}" -le 9 ] && [ "$target" -ge 1024 ]
 [ "$((target % 1024))" -eq 0 ]
 if [ -f "$state/receipt" ] && [ "$(cat "$state/receipt")" = "$target" ]; then
     exit 0
