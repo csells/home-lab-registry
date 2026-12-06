@@ -1,3 +1,5 @@
+mod gzip;
+
 use std::{
     collections::BTreeSet,
     error::Error,
@@ -9,9 +11,9 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
+use gzip::GzipMembers;
 use ipnet::IpNet;
 use lab_registry::client::{RegistryClient, SshTarget};
-use lab_workspace::GzipMembers;
 use serde_json::{Value, json};
 use wait_timeout::ChildExt;
 

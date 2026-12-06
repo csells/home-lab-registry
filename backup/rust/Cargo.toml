@@ -6,7 +6,6 @@ publish = false
 
 [dependencies]
 lab-registry = {path = "../../registry/rust"}
-lab-workspace = {path = "../../allocator/rust/workspace"}
 clap = {version = "4", features = ["derive"]}
 flate2 = "1"
 ipnet = "2"

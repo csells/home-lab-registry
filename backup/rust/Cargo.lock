@@ -865,7 +865,6 @@ dependencies = [
  "flate2",
  "ipnet",
  "lab-registry",
- "lab-workspace",
  "libc",
  "serde_json",
  "tar",
@@ -910,18 +909,6 @@ dependencies = [
  "url",
  "uuid",
  "windows-sys 0.61.2",
-]
-
-[[package]]
-name = "lab-workspace"
-version = "0.1.0"
-dependencies = [
- "flate2",
- "libc",
- "ring",
- "serde_json",
- "tar",
- "tempfile",
 ]
 
 [[package]]
