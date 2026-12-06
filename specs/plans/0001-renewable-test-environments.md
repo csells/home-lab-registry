@@ -516,19 +516,20 @@ the repository with the session evidence):
   `lab-checkpoint-worker`, so activation restarts must stop them first.
 - The lease image is derived from the earlier template lineage; rebuild it
   from an upstream Debian cloud image and the recipe.
-- Remove the retired `on-demand-grow` remnants on its former host (its
-  templates, directory storage, Proxmox pool, users and host account; the
-  registry lists them).
+- [x] Remove the retired `on-demand-grow` remnants on its former host (its
+  templates, directory storage, Proxmox pool, users and host account). Removed
+  and the registry records retired on 2026-12-06.
 - Remove the checkpoint machinery the no-checkpoint decision left behind: the
   agent-initiated incremental checkpoint and recovery routes, the final-export
   worker and its timer, the export-failure alert worker and timer, the
   `capture_capacity` admission check and the cold-capture tools, and the
   storage-side `lease-store-*` roles and empty lease checkpoint repository.
 - Verify the helper's permission restore during a real image reinstall.
-- `cargo fmt --check` fails in CI for `lab-cold-capture.rs`, `lab-lease.rs` and
-  `main.rs`; every push on 2026-12-06 has a red Tests run.
-- Badger admits no memory because other tasks' staging VMs hold about 8.5 GiB;
-  ask their owners to release or record them.
+- [x] `cargo fmt --check` failed in CI for `lab-cold-capture.rs`, `lab-lease.rs`
+  and `main.rs`. Formatted in `4bdf336`; Tests passed on `7d0be57`.
+- [x] Badger admitted no memory because other tasks' staging VMs held about
+  8.5 GiB. Their owners removed one and recorded dated retention for the others
+  in the host's registry record (2026-12-06).
 
 ## Carried from archived plan 0010
 

@@ -50,9 +50,12 @@ registry records the exact release, rollback and encrypted restore evidence.
 - `lab-lease-alert.service` fails on every run with "Alert recipient did not
   accept delivery". Find the cause, or retire the worker with the checkpoint
   machinery (plan 0001).
-- The Apple slot reports unverified: nothing listens on the local Tart worker
-  tunnel, and the voice relay to the same Mac restarts continuously. Restore
-  the tunnel and relay and verify the slot's capabilities.
+- [x] The Apple slot reported unverified: nothing listened on the local Tart
+  worker tunnel, and the voice relay to the same Mac restarted continuously.
+  Both still targeted the Mac's former LAN address. They now target its current
+  address, the relay is stable, and capabilities report the Apple slot
+  available (2026-12-06; the registry's allocator and voice records hold the
+  change and backups).
 - Stopping `lab-platform.target` stops the registry and dashboard but not the
   allocator or checkpoint worker, so activation keeps stale binaries unless
   those units are stopped first. Make the target stop every platform unit and

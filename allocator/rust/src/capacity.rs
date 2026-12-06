@@ -56,6 +56,16 @@ fn unverified() -> Rejected {
     )
 }
 
+/// Names why a host's capacity could not be measured, so the refusal says
+/// which guest, storage or host fact to look at.
+fn unverified_because(cause: impl std::fmt::Display) -> Rejected {
+    Rejected::new(
+        "capacity_unverified",
+        format!("Host capacity could not be verified: {cause}. Try again later."),
+        503,
+    )
+}
+
 fn bytes(value: &Value) -> Option<i64> {
     value.as_i64().filter(|value| *value >= 0)?.checked_mul(MIB)
 }
@@ -201,7 +211,8 @@ impl Capacity {
             (seen.memory, reserved(reservations[0])?, self.memory_floor, request.memory_mib, "memory", "host_memory_headroom"),
             (seen.storage, reserved(reservations[1])?, self.storage_floor, request.disk_mib, "disk", "host_storage_headroom"),
         ] {
-            if after - reserve < floor {
+            // A disk grow asks for no memory, so only what is requested is checked.
+            if needed > 0 && after - reserve < floor {
                 let free = (after + needed * MIB - reserve - floor).max(0) / MIB;
                 let held = if reserve > 0 {
                     format!(", after {} MiB of capacity reservations", reserve / MIB)
@@ -362,15 +373,17 @@ pub(crate) fn configured_volumes(
     for row in rows.iter().filter(|row| row["node"] == node) {
         let kind = match row["type"].as_str() {
             Some(kind @ ("qemu" | "lxc")) => kind,
-            _ => return Err(unverified()),
+            _ => return Err(unverified_because(format!("{node} lists a guest of unknown type {}", row["type"]))),
         };
-        let id = api_id(&row["vmid"]).ok_or_else(unverified)?;
+        let id = api_id(&row["vmid"])
+            .ok_or_else(|| unverified_because(format!("{node} lists a guest without a valid ID")))?;
         // A guest Proxmox is still cloning has no settled configuration yet.
         if row["status"] == "unknown" {
             continue;
         }
-        let config = get(&format!("/nodes/{node}/{kind}/{id}/config")).map_err(|_| unverified())?;
-        for (key, value) in config.as_object().ok_or_else(unverified)? {
+        let unreadable = || unverified_because(format!("the configuration of guest {id} on {node} could not be read"));
+        let config = get(&format!("/nodes/{node}/{kind}/{id}/config")).map_err(|_| unreadable())?;
+        for (key, value) in config.as_object().ok_or_else(unreadable)? {
             let disk = ["scsi", "virtio", "sata", "ide", "efidisk", "tpmstate", "rootfs", "mp", "unused"]
                 .iter()
                 .any(|name| key.strip_prefix(name).is_some_and(|tail| tail.bytes().all(|b| b.is_ascii_digit())));
@@ -384,7 +397,11 @@ pub(crate) fn configured_volumes(
             let size = text
                 .split(',')
                 .find_map(|part| part.strip_prefix("size="))
-                .map(|size| disk_size(size).ok_or_else(unverified))
+                .map(|size| {
+                    disk_size(size).ok_or_else(|| {
+                        unverified_because(format!("guest {id} on {node} has disk size {size:?} in an unknown unit"))
+                    })
+                })
                 .transpose()?
                 .unwrap_or(0);
             volumes.push(json!({"volid":volume,"vmid":id,"size":size}));
@@ -406,15 +423,17 @@ impl Capacity {
         let node = format!("/nodes/{}", api.node);
         let facts = api
             .audit(&format!("{node}/status"))
-            .map_err(|_| unverified())?;
+            .map_err(|_| unverified_because(format!("{} did not report its status", api.node)))?;
         let rows = as_list(
             api.audit("/cluster/resources?type=vm")
-                .map_err(|_| unverified())?,
+                .map_err(|_| unverified_because("the guest inventory could not be read"))?,
         )
-        .map_err(|_| unverified())?;
+        .map_err(|_| unverified_because("the guest inventory was not a list"))?;
         let store = api
             .audit(&format!("{node}/storage/{}/status", escape(&self.storage)))
-            .map_err(|_| unverified())?;
+            .map_err(|_| {
+                unverified_because(format!("{} did not report storage {}", api.node, self.storage))
+            })?;
         let volumes = configured_volumes(|route| api.audit(route), &api.node, &rows, &self.storage)?;
         self.measure_pool(&api.node, &facts, rows, &store, &volumes, requested, leases)
     }
@@ -436,38 +455,56 @@ impl Capacity {
             if row["node"] != node {
                 continue;
             }
-            let id = api_id(&row["vmid"]).ok_or_else(unverified)?;
+            let id = api_id(&row["vmid"])
+                .ok_or_else(|| unverified_because(format!("{node} lists a guest without a valid ID")))?;
             // Proxmox reports a guest it is still cloning as "unknown" with a
             // clone lock. A pool guest is counted from its ledger commitment
             // until then; any other unknown guest leaves capacity unverified.
             let cloning = pool.guests.contains(&id)
                 && row["status"] == "unknown"
                 && row["lock"] == "clone";
-            if !(matches!(row["status"].as_str(), Some("running" | "stopped")) || cloning)
-                || guests.insert(id, row).is_some()
-            {
-                return Err(unverified());
+            if !(matches!(row["status"].as_str(), Some("running" | "stopped")) || cloning) {
+                let lock = row["lock"].as_str().map(|lock| format!(" with lock {lock}")).unwrap_or_default();
+                return Err(unverified_because(format!(
+                    "guest {id} on {node} reports status {}{lock}",
+                    row["status"]
+                )));
+            }
+            if guests.insert(id.clone(), row).is_some() {
+                return Err(unverified_because(format!("{node} lists guest {id} twice")));
             }
         }
-        if !self.protected.iter().all(|id| guests.contains_key(id))
-            || leases.keys().any(|id| !pool.guests.contains(id))
-        {
-            return Err(unverified());
+        if let Some(missing) = self.protected.iter().find(|id| !guests.contains_key(*id)) {
+            return Err(unverified_because(format!("protected guest {missing} is missing from {node}")));
+        }
+        if let Some(stray) = leases.keys().find(|id| !pool.guests.contains(*id)) {
+            return Err(unverified_because(format!("lease guest {stray} is outside the host pool")));
         }
         if !matches!(store["type"].as_str(), Some("lvmthin" | "zfspool"))
             || !truthy(&store["active"])
             || !truthy(&store["enabled"])
             || store.get("shared").is_none_or(truthy)
         {
-            return Err(unverified());
+            return Err(unverified_because(format!(
+                "storage {} on {node} is not an active, enabled local thin or ZFS pool",
+                self.storage
+            )));
         }
-        let threads = positive(&facts["cpuinfo"]["cpus"])?;
-        let total = positive(&facts["memory"]["total"])?;
-        let free = positive(&facts["memory"]["available"])?;
-        let pool_size = positive(&store["total"])?;
-        let pool_free = positive(&store["avail"])?;
+        let fact = |value: &Value, name: &str| {
+            value
+                .as_i64()
+                .filter(|value| *value > 0)
+                .ok_or_else(|| unverified_because(format!("{node} reported no positive {name}")))
+        };
+        let threads = fact(&facts["cpuinfo"]["cpus"], "CPU thread count")?;
+        let total = fact(&facts["memory"]["total"], "total memory")?;
+        let free = fact(&facts["memory"]["available"], "available memory")?;
+        let pool_size = fact(&store["total"], "storage size")?;
+        let pool_free = fact(&store["avail"], "free storage")?;
         if free > total || pool_free > pool_size {
-            return Err(unverified());
+            return Err(unverified_because(format!(
+                "{node} reported more free than total memory or storage"
+            )));
         }
 
         let mut vcpus = 0_i64;
@@ -475,23 +512,32 @@ impl Capacity {
         for (id, guest) in &guests {
             let counted = guest["status"] == "running" || self.protected.contains(id);
             let leased = leases.get(id).copied().unwrap_or_default();
+            let size = |name: &str| {
+                guest[name]
+                    .as_i64()
+                    .filter(|value| *value > 0)
+                    .ok_or_else(|| unverified_because(format!("guest {id} on {node} reported no positive {name}")))
+            };
             if pool.guests.contains(id) {
                 let (cpu, mem) = if guest["status"] == "running" {
-                    (positive(&guest["maxcpu"])?, positive(&guest["maxmem"])?)
+                    (size("maxcpu")?, size("maxmem")?)
                 } else {
                     (0, 0)
                 };
                 vcpus += cpu.max(leased.vcpus);
                 memory += mem.max(leased.memory_mib * MIB);
             } else if counted {
-                vcpus += positive(&guest["maxcpu"])?;
+                vcpus += size("maxcpu")?;
                 // A container's memory limit is a cap, not an allocation, so a
                 // running container counts at its use. A VM can claim its whole
                 // maximum, and a stopped guest's later use is unknown.
                 memory += if guest["type"] == "lxc" && guest["status"] == "running" {
-                    guest["mem"].as_i64().filter(|used| *used >= 0).ok_or_else(unverified)?
+                    guest["mem"]
+                        .as_i64()
+                        .filter(|used| *used >= 0)
+                        .ok_or_else(|| unverified_because(format!("container {id} on {node} reported no memory use")))?
                 } else {
-                    positive(&guest["maxmem"])?
+                    size("maxmem")?
                 };
             }
         }
@@ -515,7 +561,7 @@ impl Capacity {
             let size = volume["size"]
                 .as_i64()
                 .filter(|size| *size >= 0)
-                .ok_or_else(unverified)?;
+                .ok_or_else(|| unverified_because(format!("volume {} has no size", volume["volid"])))?;
             let size = if pool.spool_volume.is_some() && volume["volid"] == json!(pool.spool_volume)
             {
                 largest
@@ -541,6 +587,7 @@ impl Capacity {
         }
 
         let cpu_limit = threads * pool.vcpu_percent / 100;
+        // A disk grow asks for no vCPUs, so CPU commitment cannot refuse it.
         if request.vcpus > threads {
             return Err(Rejected::new(
                 "host_cpu",
@@ -551,7 +598,7 @@ impl Capacity {
                 409,
             ));
         }
-        if vcpus + request.vcpus > cpu_limit {
+        if request.vcpus > 0 && vcpus + request.vcpus > cpu_limit {
             return Err(Rejected::new(
                 "host_cpu_headroom",
                 format!(
@@ -857,5 +904,45 @@ mod tests {
         assert_eq!(seen.shape.vcpus, 16);
         assert_eq!(seen.shape.memory_mib, (48 - 4) * 1024);
         assert_eq!(seen.shape.disk_mib, (389 - 48 - 20) * 1024);
+    }
+    #[test]
+    fn a_disk_grow_is_checked_only_against_disk() {
+        let pool = pool_host(None);
+        let (facts, rows, store, volumes) = host();
+        // The lease already over-commits CPU and memory; neither can refuse a disk grow.
+        let leases = BTreeMap::from([(
+            "3100".to_owned(),
+            Commitment { vcpus: 40, memory_mib: 56 * 1024, disk_mib: 100 * 1024 },
+        )]);
+        let seen = pool
+            .measure_pool("node-a", &facts, rows, &store, &volumes, None, &leases)
+            .unwrap();
+        let grow = |gib: i64| Shape { vcpus: 0, memory_mib: 0, disk_mib: gib * 1024 };
+        assert!(pool.admit_request(&seen, grow(20), [0, 0]).is_ok());
+        let error = pool.admit_request(&seen, grow(300), [0, 300 * 1024]).unwrap_err();
+        assert_eq!(error.code(), "host_storage_headroom");
+        assert!(error.reason().ends_with("the request needs 307200 MiB."), "{}", error.reason());
+    }
+
+    #[test]
+    fn an_unverified_measurement_names_its_cause() {
+        let pool = pool_host(None);
+        let (facts, mut rows, store, volumes) = host();
+        rows.push(json!({"node":"node-a","vmid":555,"status":"unknown","lock":"backup"}));
+        let error = pool
+            .measure_pool("node-a", &facts, rows, &store, &volumes, Some(shape(1, 1, 8)), &BTreeMap::new())
+            .unwrap_err();
+        assert_eq!(error.code(), "capacity_unverified");
+        assert!(
+            error.reason().contains("guest 555 on node-a reports status \"unknown\" with lock backup"),
+            "{}",
+            error.reason()
+        );
+        let (facts, mut rows, store, volumes) = host();
+        rows.retain(|row| row["vmid"] != 1942);
+        let error = pool
+            .measure_pool("node-a", &facts, rows, &store, &volumes, Some(shape(1, 1, 8)), &BTreeMap::new())
+            .unwrap_err();
+        assert!(error.reason().contains("protected guest 1942 is missing from node-a"));
     }
 }

@@ -118,6 +118,15 @@ activate() (
         systemctl daemon-reload
     }
 
+    # Stopping only the target returns once the target is down, while the stops it
+    # queued for its PartOf units may still wait on ordering; a start that follows
+    # replaces those pending stops and leaves old binaries running. Name every
+    # member so systemctl waits until each one has stopped.
+    stop_platform() {
+        # shellcheck disable=SC2046  # ConsistsOf is a space-separated unit list.
+        systemctl stop "$target" $(systemctl show --property=ConsistsOf --value "$target")
+    }
+
     scratch=$(mktemp -d "$root/.activation.XXXXXXXX")
     switching=no
     # shellcheck disable=SC2329  # Invoked by the EXIT trap.
@@ -125,7 +134,7 @@ activate() (
         status=$?
         trap - EXIT HUP INT TERM
         if [ "$switching" = yes ]; then
-            if ! systemctl stop "$target"; then
+            if ! stop_platform; then
                 printf '%s\n' 'Could not stop the candidate services for rollback' >&2
             elif [ -n "$previous" ]; then
                 if mv -Tf -- "$scratch/previous" "$root/current" &&
@@ -149,7 +158,7 @@ activate() (
     fi
 
     switching=yes
-    systemctl stop "$target"
+    stop_platform
     mv -Tf -- "$scratch/next" "$root/current"
     install_units "$next"
     systemctl start "$target"

@@ -312,6 +312,7 @@ impl Controller {
             let observation = self
                 .provider
                 .call(json!({"action":"capabilities","slot_id":id}));
+
             match observation {
                 Ok(mut value) if value.is_object() => {
                     value["dependencies"] = json!(names);
@@ -319,6 +320,16 @@ impl Controller {
                         "admission":if busy.contains(id){"reserved"}else{"assess_at_acquire"}}));
                 }
                 Ok(_) | Err(_) => slots.push(json!({"id":id,"admission":"unverified"})),
+            }
+        }
+        // A pool with every guest ID leased still reports, as full.
+        for (id, slot) in &self.slots {
+            if let Some(pool) = &slot.pool
+                && pools.insert(pool.clone())
+            {
+                let leased = self.host_slots(id).len();
+                slots.push(json!({"id":pool,"recipe":slot.recipe,"active_leases":leased,
+                    "admission":"full"}));
             }
         }
         let recipes = self
@@ -329,7 +340,7 @@ impl Controller {
         let mut response = json!({"api_version":1,"recipe":LINUX,"recipes":recipes,"observed_at":now(),"slots":slots,
             "checkpoint_limits":crate::http::checkpoint_limits()});
         if slots.len() == 1 {
-            if slots[0]["capabilities"].is_null() {
+            if slots[0]["admission"] == "unverified" {
                 return Err(Rejected::new(
                     "capacity_unverified",
                     "The slot could not be verified.",
@@ -365,6 +376,19 @@ impl Controller {
             storage += s;
         }
         Ok((memory, storage))
+    }
+
+    /// The configured slot a reservation names. A host pool's name stands for
+    /// the pool, whose reservations are summed across its slots, so it maps to
+    /// the pool's first slot.
+    pub(crate) fn reservation_slot(&self, name: &str) -> String {
+        if self.slots.contains_key(name) {
+            return name.to_owned();
+        }
+        self.slots
+            .iter()
+            .find(|(_, slot)| slot.pool.as_deref() == Some(name))
+            .map_or_else(|| name.to_owned(), |(id, _)| id.clone())
     }
 
     /// The slot itself and, for a host pool, every slot of that pool.
@@ -945,7 +969,9 @@ impl Controller {
     pub fn grow_disk(&mut self, id: &str, owner: &str, command: &Value) -> Result<Value, Rejected> {
         let target = command["disk_mib"]
             .as_i64()
-            .filter(|size| *size >= 1024 && size % 1024 == 0)
+            .filter(|size| {
+                *size >= 1024 && size % 1024 == 0 && *size as u64 <= crate::request::MAX_MIB
+            })
             .filter(|_| command.as_object().is_some_and(|fields| fields.len() == 1))
             .ok_or_else(|| {
                 Rejected::new(

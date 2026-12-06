@@ -939,7 +939,7 @@ impl Linux {
             "task-history" => {
                 let kind = kind.ok_or_else(unknown_action)?;
                 let tasks = if phase == "cloning" {
-                    self.dynamic()?.recent_clone_tasks(api)?
+                    self.dynamic()?.guest_clone_tasks(api)?
                 } else {
                     api.recent_tasks(&api.guest_id, kind)?
                 };
@@ -1085,9 +1085,16 @@ impl Linux {
                 let delta = next.disk_mib - current.disk_mib;
                 if delta > 0 && self.capacity.pool.is_some() {
                     let leases = self.commitments(request, Some(next.disk_mib))?;
+                    // The lease's commitment already holds the larger disk, so the
+                    // grow is checked as a disk-only request of the added size.
                     let measured = self.capacity.observe_pool(api, None, &leases)?;
+                    let grow = Shape {
+                        vcpus: 0,
+                        memory_mib: 0,
+                        disk_mib: delta,
+                    };
                     self.capacity
-                        .admit((measured.memory, measured.storage), reservations(request)?)?;
+                        .admit_request(&measured, grow, reservations(request)?)?;
                 } else if delta > 0 {
                     let [memory, storage] = reservations(request)?;
                     let storage = storage.checked_add(delta).ok_or_else(unavailable)?;

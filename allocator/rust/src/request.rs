@@ -145,6 +145,11 @@ pub(crate) fn dependency(value: &str) -> bool {
             .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
 }
 
+/// Validity bounds, far above any host, that keep capacity arithmetic within
+/// `i64` byte counts. They are not resource caps: admission decides what fits.
+pub(crate) const MAX_MIB: u64 = 1 << 32;
+pub(crate) const MAX_VCPUS: u64 = 1 << 16;
+
 pub fn canonical_requirements(value: &Value) -> Result<String, Rejected> {
     let raw = value.as_object().ok_or_else(|| {
         Rejected::new(
@@ -157,10 +162,14 @@ pub fn canonical_requirements(value: &Value) -> Result<String, Rejected> {
     for (key, entry) in raw {
         match key.as_str() {
             "memory_mib" | "disk_mib" | "vcpus" => {
-                if !entry.as_u64().is_some_and(|value| value > 0) {
+                let limit = if key == "vcpus" { MAX_VCPUS } else { MAX_MIB };
+                if !entry
+                    .as_u64()
+                    .is_some_and(|value| value > 0 && value <= limit)
+                {
                     return Err(Rejected::new(
                         "invalid_requirements",
-                        format!("{key} must be a positive integer."),
+                        format!("{key} must be a positive integer no larger than {limit}."),
                         400,
                     ));
                 }
@@ -204,4 +213,21 @@ pub fn canonical_requirements(value: &Value) -> Result<String, Rejected> {
         }
     }
     Ok(Value::Object(normalized).to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn requirements_beyond_any_host_are_invalid_rather_than_overflowing() {
+        assert!(canonical_requirements(&json!({"memory_mib": MAX_MIB, "vcpus": MAX_VCPUS})).is_ok());
+        for request in [
+            json!({"memory_mib": MAX_MIB + 1}),
+            json!({"disk_mib": u64::MAX}),
+            json!({"vcpus": MAX_VCPUS + 1}),
+        ] {
+            assert_eq!(canonical_requirements(&request).unwrap_err().code(), "invalid_requirements");
+        }
+    }
 }

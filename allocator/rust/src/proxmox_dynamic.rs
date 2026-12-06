@@ -148,6 +148,16 @@ fn storage_unverified() -> Rejected {
     )
 }
 
+/// The host's inventory helper could not run or answer. That is a host-wide
+/// failure, so trying the pool's other guest IDs cannot succeed.
+fn inventory_unavailable() -> Rejected {
+    Rejected::new(
+        "dynamic_inventory_unavailable",
+        "The host's volume inventory helper did not answer.",
+        503,
+    )
+}
+
 fn lease_name(lease: &str) -> Result<String, Rejected> {
     hex(lease, 32)
         .then(|| format!("lease-{lease}"))
@@ -275,14 +285,14 @@ fn network(config: &Value) -> Result<Vec<&str>, Rejected> {
 }
 
 fn command_files(command: &[String]) -> Result<Vec<Value>, Rejected> {
-    let (program, args) = command.split_first().ok_or_else(storage_unverified)?;
+    let (program, args) = command.split_first().ok_or_else(inventory_unavailable)?;
     let mut child = Command::new(program)
         .args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .spawn()
-        .map_err(|_| storage_unverified())?;
+        .map_err(|_| inventory_unavailable())?;
     let stdout = child.stdout.take().expect("piped stdout");
     let read = std::thread::spawn(move || {
         let mut bytes = Vec::new();
@@ -293,22 +303,22 @@ fn command_files(command: &[String]) -> Result<Vec<Value>, Rejected> {
     });
     let result = child.wait_timeout(Duration::from_secs(8));
     if !matches!(&result, Ok(Some(_))) {
-        child.kill().map_err(|_| storage_unverified())?;
-        child.wait().map_err(|_| storage_unverified())?;
-        return Err(storage_unverified());
+        child.kill().map_err(|_| inventory_unavailable())?;
+        child.wait().map_err(|_| inventory_unavailable())?;
+        return Err(inventory_unavailable());
     }
     let status = result
-        .map_err(|_| storage_unverified())?
+        .map_err(|_| inventory_unavailable())?
         .expect("completed command");
     let bytes = read
         .join()
-        .map_err(|_| storage_unverified())?
-        .map_err(|_| storage_unverified())?;
+        .map_err(|_| inventory_unavailable())?
+        .map_err(|_| inventory_unavailable())?;
     if !status.success() || bytes.len() > 64 * 1024 {
-        return Err(storage_unverified());
+        return Err(inventory_unavailable());
     }
-    as_list(serde_json::from_slice(&bytes).map_err(|_| storage_unverified())?)
-        .map_err(|_| storage_unverified())
+    as_list(serde_json::from_slice(&bytes).map_err(|_| inventory_unavailable())?)
+        .map_err(|_| inventory_unavailable())
 }
 
 impl DynamicScope {
@@ -530,7 +540,7 @@ impl DynamicScope {
         let mut command = self
             .inventory_command
             .clone()
-            .ok_or_else(storage_unverified)?;
+            .ok_or_else(inventory_unavailable)?;
         if self.shared_pool {
             // The host helper accepts only the enrolled pool's guest IDs.
             command.push(api.guest_id.clone());
@@ -817,12 +827,47 @@ impl DynamicScope {
     pub fn recent_clone_tasks(&self, api: &Proxmox) -> Result<BTreeSet<String>, Rejected> {
         api.recent_tasks(&self.template_id, TaskKind::Clone)
     }
+
+    /// Clone tasks that created this guest ID. A clone task is filed under the
+    /// template, so when several pool guests clone at once only the task log's
+    /// first line tells them apart.
+    pub fn guest_clone_tasks(&self, api: &Proxmox) -> Result<BTreeSet<String>, Rejected> {
+        let mut found = BTreeSet::new();
+        for task in self.recent_clone_tasks(api)? {
+            let log = api.get(&format!(
+                "/nodes/{}/tasks/{}/log?limit=1",
+                api.node,
+                escape(&task)
+            ))?;
+            if clone_log_creates(&log, &self.template_id, &api.guest_id) {
+                found.insert(task);
+            }
+        }
+        Ok(found)
+    }
+}
+
+fn clone_log_creates(log: &Value, template: &str, guest: &str) -> bool {
+    let expected = format!("creating a clone of VM {template} with ID {guest}");
+    log.as_array()
+        .and_then(|lines| lines.first())
+        .is_some_and(|line| line["t"] == expected.as_str())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn a_clone_task_is_matched_to_its_new_guest_by_its_log() {
+        let log = json!([{"n":1,"t":"creating a clone of VM 3299 with ID 3301"}]);
+        assert!(clone_log_creates(&log, "3299", "3301"));
+        assert!(!clone_log_creates(&log, "3299", "3302"));
+        assert!(!clone_log_creates(&log, "3399", "3301"));
+        assert!(!clone_log_creates(&json!([]), "3299", "3301"));
+        assert!(!clone_log_creates(&json!({"t":"x"}), "3299", "3301"));
+    }
 
     #[test]
     fn admitted_disk_size_rounds_up_without_changing_other_requirements() {

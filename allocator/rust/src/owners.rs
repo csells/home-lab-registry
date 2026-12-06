@@ -263,10 +263,12 @@ impl Controller {
             .ok_or_else(|| {
                 Rejected::new(
                     "invalid_slot_id",
-                    "Provide the configured slot identifier for this reservation.",
+                    "Provide the configured slot or host pool identifier for this reservation.",
                     400,
                 )
             })?;
+        let slot = self.reservation_slot(slot);
+        let slot = slot.as_str();
         let sizes = |key: &str| {
             request[key]
                 .as_i64()
