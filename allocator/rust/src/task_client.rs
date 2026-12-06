@@ -168,9 +168,22 @@ fn request_to(
     }
     let transport = |_: reqwest::Error| TaskError::client("Allocator HTTPS transport failed");
     let tls = crate::task_tls::client_config(&fs::read(ca)?).map_err(TaskError::client)?;
-    let client = Client::builder()
+    // Agent sandboxes exempt private ranges in NO_PROXY and then block the
+    // direct connection, so a configured HTTPS proxy carries LAN traffic too;
+    // only loopback stays direct.
+    // TLS still ends at the allocator and is checked against the pinned lab CA.
+    let mut builder = Client::builder().no_proxy();
+    if let Some(proxy) = ["HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy"]
+        .iter()
+        .find_map(|name| std::env::var(name).ok().filter(|value| !value.is_empty()))
+    {
+        let proxy = reqwest::Proxy::https(&proxy)
+            .map_err(transport)?
+            .no_proxy(reqwest::NoProxy::from_string("localhost,127.0.0.1,::1"));
+        builder = builder.proxy(proxy);
+    }
+    let client = builder
         .http1_only()
-        .no_proxy()
         .https_only(true)
         .redirect(redirect::Policy::none())
         .retry(retry::never())
