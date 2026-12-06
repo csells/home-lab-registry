@@ -532,7 +532,9 @@ impl Controller {
         }
         let details = reasons
             .into_iter()
-            .map(|(id, reason)| format!("{id}: {} — {}", reason.code(), reason.reason()))
+            .map(|(id, reason)| {
+                format!("{id}: {} — {}", reason.code(), reason.reason().trim_end_matches('.'))
+            })
             .collect::<Vec<_>>()
             .join("; ");
         Err(Rejected::new(
