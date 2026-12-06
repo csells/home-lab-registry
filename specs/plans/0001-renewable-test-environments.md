@@ -442,6 +442,12 @@ not to limit them."
   documents the commands.
 - **Legacy slot retired.** `on-demand-grow` was removed after its last lease
   released.
+- **Review fixes and worker removal.** Release `1f3f85a8` (main `49bf1a3`)
+  carries the review fixes below, removes the checkpoint, export, alert and
+  capture workers, and installs leases from `debian13-lease-3`, built from the
+  upstream Debian cloud image. It was staged on a production lease against a
+  dedicated Lynx scope, then activated in production; Linux and Apple leases
+  were acquired, used and released, and the staging scope was retired.
 
 Evidence: a sandboxed bb agent obtained a session, saw every pool, acquired
 8 vCPU/12 GiB/60 GiB and 4 vCPU/8 GiB/40 GiB on two different pool hosts, built a Docker image
@@ -470,16 +476,9 @@ registry records each release, its backups and rollback.
   *(2026-12-06: admission now chooses another host's pool and refuses with each
   host's numbers; a 100 GiB lease was admitted, grown and released. Capture
   capacity no longer applies because release does not capture.)*
-- The expanded checkpoint contract advertises a 512 MiB compressed ceiling
-  and a 2 GiB expanded ceiling. A real Linux lease in staging uploaded and
-  recovered a 224 MiB checkpoint and released after a verified final export.
-  Recovery matched the contents and modes of all 4,911 files. Continue to
-  qualify larger workloads, detect approaching limits during a lease, and
-  avoid repeated full-disk captures for the same deterministic failure.
-- Verify a declared periodic checkpoint interval and the loss bound under
-  sustained load. *(Dropped 2026-12-06 with checkpoints. The agent-initiated
-  incremental checkpoint routes still exist in the code; remove them or
-  confirm they stay.)*
+- Checkpoint size limits, periodic checkpoints and their loss bound were
+  dropped on 2026-12-06 with checkpoints; the routes were removed in release
+  `1f3f85a8`.
 - Interrupt an actual asynchronous reset and verify admission waits for
   verified completion.
 - Test recovery from an older catalog and ledger backup. Define supported
@@ -500,31 +499,43 @@ registry records each release, its backups and rollback.
 From the allocator review of `1345b1b..145c1e2` (full reports kept outside
 the repository with the session evidence):
 
-- A host-wide helper or SSH failure is treated as a per-ID problem, so one
-  acquire retries every ID in the pool under the controller lock
-  (`controller.rs` selection of guest-specific errors).
-- Admission arithmetic is unchecked: an enormous `memory_mib` wraps the ledger
-  commitment negative (`capacity.rs` pool measurement).
-- Clone task history names the template, not the new guest, so recovery of an
-  unrecorded clone is ambiguous when several pool IDs clone at once.
-- One unusual guest yields a bare `capacity_unverified` without its cause, and
-  a disk-grow refusal can cite CPU with "the request asks for 0".
-- Capabilities list a pool by name, but reservations need its `NAME-ID` slot
-  ids; a fully leased pool disappears from capabilities instead of reporting
-  that it is full.
-- Stopping `lab-platform.target` does not stop `lab-allocator` or
-  `lab-checkpoint-worker`, so activation restarts must stop them first.
-- The lease image is derived from the earlier template lineage; rebuild it
-  from an upstream Debian cloud image and the recipe.
+- [x] A host-wide helper or SSH failure was treated as a per-ID problem, so one
+  acquire retried every ID in the pool under the controller lock. It now
+  refuses once with `dynamic_inventory_unavailable`; staging saw one SSH
+  attempt for the whole pool.
+- [x] Admission arithmetic was unchecked. Requests are bounded (`MAX_MIB`,
+  `MAX_VCPUS` in `request.rs`) and an oversized request is refused with the limit.
+- [x] Clone task history named the template, not the new guest. Recovery now
+  matches the clone task log's first line to the guest (`guest_clone_tasks`);
+  staging recovered an unrecorded clone.
+- [x] One unusual guest yielded a bare `capacity_unverified`, and a disk-grow
+  refusal could cite CPU. Unverified refusals name their cause, a grow is
+  checked only against disk, and a reservation alone is checked against the host.
+- [x] Reservations needed `NAME-ID` slot ids and a fully leased pool vanished
+  from capabilities. Reservations accept the pool name, and a full pool is
+  listed with `admission: full`.
+- [x] Stopping `lab-platform.target` did not stop `lab-allocator` or
+  `lab-checkpoint-worker`. Activation now stops the target and every member
+  and waits for each; the target `Wants=` its units, so stopping one unit no
+  longer stops the platform. Release `1f3f85a8` activated in production with no
+  manual pre-stops.
+- [x] The lease image derived from the earlier template lineage. It is rebuilt
+  from the upstream Debian cloud image and the recipe (`2194ffa`) as
+  `debian13-lease-3`, installed on every pool host and used by production leases.
 - [x] Remove the retired `on-demand-grow` remnants on its former host (its
   templates, directory storage, Proxmox pool, users and host account). Removed
   and the registry records retired on 2026-12-06.
-- Remove the checkpoint machinery the no-checkpoint decision left behind: the
-  agent-initiated incremental checkpoint and recovery routes, the final-export
-  worker and its timer, the export-failure alert worker and timer, the
-  `capture_capacity` admission check and the cold-capture tools, and the
-  storage-side `lease-store-*` roles and empty lease checkpoint repository.
-- Verify the helper's permission restore during a real image reinstall.
+- [x] Remove the checkpoint machinery the no-checkpoint decision left behind
+  (`9869240`, `8bda496`; release `1f3f85a8`). Production no longer runs the
+  checkpoint, export or alert units. Their accounts, credentials, host
+  capture accounts, storage roles and repository files are removed, with
+  root-only archives kept as rollback material for the previous release.
+  An empty folder of the former repository remains on Drive because the
+  backup grant cannot remove a child it did not create; the owner deletes it.
+- [x] Verify the helper's permission restore during a real image reinstall.
+  The `debian13-lease-3` install restored the pool grants on all three hosts
+  (before and after ACL listings in the session evidence), and the helper now
+  refuses to replace a template while an old volume is held (`5d35f7d`).
 - [x] `cargo fmt --check` failed in CI for `lab-cold-capture.rs`, `lab-lease.rs`
   and `main.rs`. Formatted in `4bdf336`; Tests passed on `7d0be57`.
 - [x] Badger admitted no memory because other tasks' staging VMs held about

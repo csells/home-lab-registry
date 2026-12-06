@@ -81,10 +81,11 @@ evidence. Disabled historical plans retain their archives.
 
 Remaining source work covers reusable setup and image tooling packaging
 and individual review for integrations outside the verified component scope.
-The [Rust Tart worker](../../allocator/rust/src/tart_worker.rs) and
-[stopped-workspace capture](../../allocator/rust/src/bin/lab-tart-capture.rs)
-have prepared-host and production checkpoint and replacement evidence for
-one recipe.
+The [Rust Tart worker](../../allocator/rust/src/tart_worker.rs) and the
+former [stopped-workspace capture](https://github.com/csells/home-lab-registry/blob/7d0be57/allocator/rust/src/bin/lab-tart-capture.rs)
+had prepared-host and production checkpoint and replacement evidence for
+one recipe. Capture was removed with checkpoints on 2026-12-06; the worker was
+rebuilt from that change and exercised with a production Apple lease.
 The running Tart worker executable matched a reviewed build and source
 revision. The installed Mac service-management helper matched the tracked
 private source byte for byte. The private Tart setup file has a retained

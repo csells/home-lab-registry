@@ -84,8 +84,8 @@ guest, disk and temporary task credentials were verified removed. The frozen
 ledger comparison also passed for current, issues, released and all views.
 
 The timestamp fix writes an exact PAX modification time in
-[the workspace writer](../../../allocator/rust/workspace/src/unix.rs). The
-[file and directory regression](../../../allocator/rust/tests/workspace_contract.rs)
+[the workspace writer](https://github.com/csells/home-lab-registry/blob/7d0be57/allocator/rust/workspace/src/unix.rs). The
+[file and directory regression](https://github.com/csells/home-lab-registry/blob/7d0be57/allocator/rust/tests/workspace_contract.rs)
 failed before the patch and passed afterward. Both writers and both readers
 preserved the timestamp in all four pairings. The separate disposable Linux
 build exercised the real archive and restore tools. All 49 enabled allocator

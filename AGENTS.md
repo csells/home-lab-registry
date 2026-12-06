@@ -36,9 +36,9 @@ Exercise actual browser interactions for UI changes and real lifecycle/failure r
 for controllers. Present working staging; merge/promote service changes only after
 explicit approval of that candidate. Promotion includes production verification,
 preserved evidence/rollback artifacts, and cleanup of exactly owned staging resources.
-Stage and promote the registry, dashboard, allocator and local lease workers
-as one [platform release](deploy/README.md). Use the same bundle in both
-environments. Documentation-only commits do not deploy or promote services.
+Stage and promote the registry, dashboard and allocator as one
+[platform release](deploy/README.md), and rebuild the Apple host's Tart worker
+from the same commit. Use the same bundle in both environments. Documentation-only commits do not deploy or promote services.
 
 Third-party installation/migration follows its authorized backup, validation and
 rollback plan; preserve already granted authority and explicit cutover requirements.

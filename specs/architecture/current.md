@@ -212,10 +212,13 @@ configured share of hardware threads. A refusal names each host's free and
 requested amounts. This replaced, on 2026-12-06, single-guest dynamic slots
 capped by a configured maximum, which refused requests while hosts sat idle.
 
-Every pool clones one versioned lease image: Debian with the guest agent, the
-canonical workspace, the disk-growth helper, Docker with buildx and
-passwordless sudo for the task user. The image is built once from the recipe,
-kept beside the allocator and installed on each host's pool template by
+Every pool clones one versioned lease image: the upstream Debian cloud image
+plus the guest agent, the task account and its private workspace, SSH that
+reads only the allocator-written task key, the disk-growth helper, Docker with
+buildx and passwordless sudo for the task user. Host keys and machine identity
+are generated on each lease's first boot. The image is built once from the
+recipe (`build-image.sh` checks the upstream image's SHA-512), kept beside the
+allocator and installed on each host's pool template by
 `lab-allocator --install-images` through that host's pinned helper identity,
 which checks its SHA-256 and keeps the template's ID, hardware UUID, bridge and
 permissions. A pool refuses to clone from a template carrying another image.
@@ -223,6 +226,9 @@ permissions. A pool refuses to clone from a template carrying another image.
 Leases are disposable staging VMs. Release and expiry after grace stop the
 guest and delete it, or roll a fixed slot back to its clean snapshot, without
 capturing anything; this replaced checkpoint-gated reclamation on 2026-12-06.
+The checkpoint, export, alert and capture workers and their routes were
+removed in release `1f3f85a8`; the ledger schema is unchanged, and rows left in
+export phases are discarded.
 The controller records intent before provider mutation. Exact guest and
 storage identity, provider task history and an independent ledger witness
 fence cleanup and replacement. Missing and stale witnesses were rejected until
@@ -240,7 +246,7 @@ Managed Tart completed simulator and Metal work. Native host admission and
 cold recovery have their own qualification. The operator deferred Windows and
 physical-device qualification.
 
-[Ledger](../../allocator/rust/src/ledger.rs) · [Admission](../../allocator/rust/src/capacity.rs) · [Proxmox placement](../../allocator/rust/src/proxmox_dynamic.rs) · [Lease images](../../allocator/rust/src/images.rs) · [Host helper](../../allocator/export_pool_disk.pl) · [Recipe](../../allocator/recipes/debian13-amd64/guest-tools.sh) · [Lifecycle](../../allocator/rust/src/lifecycle.rs) · [Tart worker](../../allocator/rust/src/tart_worker.rs)
+[Ledger](../../allocator/rust/src/ledger.rs) · [Admission](../../allocator/rust/src/capacity.rs) · [Proxmox placement](../../allocator/rust/src/proxmox_dynamic.rs) · [Lease images](../../allocator/rust/src/images.rs) · [Host helper](../../allocator/export_pool_disk.pl) · [Recipe](../../allocator/recipes/debian13-amd64/lease-base.sh) · [Lifecycle](../../allocator/rust/src/lifecycle.rs) · [Tart worker](../../allocator/rust/src/tart_worker.rs)
 
 [Allocator acceptance](../plans/0001-renewable-test-environments.md)
 
@@ -261,11 +267,16 @@ after promotion.
 
 ## Registry platform releases
 
-The registry, dashboard, allocator and local lease workers share one
-checksummed release directory. In staging and production, the units start
-under `lab-platform.target` and resolve their executables and assets through the
-same release pointer. A failed authenticated check restores the previous unit
-definitions and release pointer. The catalog database and independently
+The registry, dashboard and allocator share one checksummed release
+directory. In staging and production, the units start under
+`lab-platform.target` and resolve their executables and assets through the
+same release pointer. The target `Wants=` each unit, so one unit can stop or
+restart without stopping the others. Activation stops the target and every
+member and waits for each before switching, so no old process survives. Each
+release is verified against its own manifest, so an earlier release that
+shipped since-retired artifacts stays a rollback target. A failed
+authenticated check restores the previous unit definitions and release
+pointer. The catalog database and independently
 witnessed lease ledger keep their own state, recovery and authorization.
 
 The [deployment procedure](../../deploy/README.md) uses the same release in

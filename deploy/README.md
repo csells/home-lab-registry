@@ -3,7 +3,9 @@
 The registry, dashboard and allocator ship as one Linux release. Run the same
 release on a disposable VM before activating it in production. The catalog and
 lease ledger have separate service accounts, persistent state and credentials.
-The allocator's enrolled providers and workers can run on other machines.
+The allocator's enrolled providers and workers can run on other machines. The
+Apple host's Tart worker is built from the same commit and installed there
+separately.
 
 ## Assemble the release
 

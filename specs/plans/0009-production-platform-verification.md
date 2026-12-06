@@ -47,22 +47,41 @@ registry records the exact release, rollback and encrypted restore evidence.
 
 ## Production operations found 2026-12-06
 
-- `lab-lease-alert.service` fails on every run with "Alert recipient did not
-  accept delivery". Find the cause, or retire the worker with the checkpoint
-  machinery (plan 0001).
+- [x] `lab-lease-alert.service` failed on every run with "Alert recipient did
+  not accept delivery". The worker was retired with the checkpoint machinery
+  in release `1f3f85a8` (2026-12-06); its sender mailbox keeps the delivered
+  alerts.
 - [x] The Apple slot reported unverified: nothing listened on the local Tart
   worker tunnel, and the voice relay to the same Mac restarted continuously.
   Both still targeted the Mac's former LAN address. They now target its current
   address, the relay is stable, and capabilities report the Apple slot
   available (2026-12-06; the registry's allocator and voice records hold the
   change and backups).
-- Stopping `lab-platform.target` stops the registry and dashboard but not the
-  allocator or checkpoint worker, so activation keeps stale binaries unless
-  those units are stopped first. Make the target stop every platform unit and
-  verify a plain activation.
+- [x] Stopping `lab-platform.target` stopped the registry and dashboard but
+  not the allocator or checkpoint worker, so activation kept stale binaries.
+  Activation now stops every member and waits for each. A plain activation of
+  `1f3f85a8` ran all three units from the new bundle (2026-12-06). The first
+  attempt refused, before stopping anything, to verify the previous release,
+  which ships the retired workers; verification now checks each release
+  against its own manifest (`49bf1a3`).
+- [x] Stopping one platform unit stopped the whole platform: the target
+  `Requires=` its units, and stopping `lab-allocator` alone took the registry
+  and dashboard down for three minutes on 2026-12-06. The target now `Wants=`
+  them. The registry records the incident.
+- [x] The registry backup's export still collected the retired workers'
+  directories and would have failed the nightly backup after their removal.
+  It no longer lists them, and a post-change backup holds the new release,
+  ledger and witness (2026-12-06).
 - Prune superseded release directories and dated rollback material on the
   registry VM and pool hosts once their releases are verified, keeping the
-  previous release.
+  previous release. Six superseded release directories, the collector
+  rollback copy and `/var/lib/lab-platform-rollback` remain on the registry
+  VM, and dated rollout material remains under `/root` on VM110 and the pool
+  hosts; several registry records still name them as history.
+- Production configures no reservation credential (`reservation_tokens` is
+  empty), so capacity reservations are unavailable there. Staging verified
+  them by pool name. Issue an operator reservation credential when a workflow
+  needs one.
 
 ## Deferred verification
 
