@@ -562,14 +562,14 @@ mod tests {
 
     const GIB: i64 = 1024 * MIB;
 
-    fn bumble(spool: Option<&str>) -> Capacity {
+    fn pool_host(spool: Option<&str>) -> Capacity {
         let mut pool = Capacity {
             storage: "local-lvm".into(),
             memory_floor: 4 * GIB,
             storage_floor: 20 * GIB,
             other_memory: 0,
             protected: BTreeSet::from(["1942".to_owned()]),
-            node: "pve-amd".into(),
+            node: "node-a".into(),
             pool: None,
         };
         pool.enable_pool(
@@ -583,9 +583,9 @@ mod tests {
     fn host() -> (Value, Vec<Value>, Value, Vec<Value>) {
         let facts = json!({"cpuinfo":{"cpus":16},"memory":{"total":62 * GIB,"available":48 * GIB}});
         let rows = vec![
-            json!({"node":"pve-amd","vmid":1942,"status":"running","maxcpu":2,"maxmem":4 * GIB}),
-            json!({"node":"pve-amd","vmid":102,"status":"running","maxcpu":4,"maxmem":4 * GIB}),
-            json!({"node":"pve-amd","vmid":9000,"status":"stopped","maxcpu":2,"maxmem":2 * GIB}),
+            json!({"node":"node-a","vmid":1942,"status":"running","maxcpu":2,"maxmem":4 * GIB}),
+            json!({"node":"node-a","vmid":102,"status":"running","maxcpu":4,"maxmem":4 * GIB}),
+            json!({"node":"node-a","vmid":9000,"status":"stopped","maxcpu":2,"maxmem":2 * GIB}),
             json!({"node":"other","vmid":1,"status":"running","maxcpu":64,"maxmem":512 * GIB}),
         ];
         let store = json!({"type":"lvmthin","active":1,"enabled":1,"shared":0,
@@ -607,10 +607,10 @@ mod tests {
 
     #[test]
     fn a_host_pool_admits_a_large_lease_from_live_headroom() {
-        let pool = bumble(None);
+        let pool = pool_host(None);
         let (facts, rows, store, volumes) = host();
         let seen = pool
-            .measure_pool("pve-amd", &facts, rows, &store, &volumes, Some(shape(8, 16, 60)), &BTreeMap::new())
+            .measure_pool("node-a", &facts, rows, &store, &volumes, Some(shape(8, 16, 60)), &BTreeMap::new())
             .unwrap();
         // Memory: min(48, 62 - 8 committed) - 16 = 32 GiB; storage: min(379, 389 - 48) - 60.
         assert_eq!(seen.memory, 32 * GIB);
@@ -620,41 +620,41 @@ mod tests {
         assert_eq!(error.code(), "host_memory_headroom");
         assert_eq!(
             error.reason(),
-            "pve-amd has 14336 MiB of memory free for leases, after 30720 MiB of capacity reservations, keeping 4096 MiB in reserve; the request needs 16384 MiB."
+            "node-a has 14336 MiB of memory free for leases, after 30720 MiB of capacity reservations, keeping 4096 MiB in reserve; the request needs 16384 MiB."
         );
     }
 
     #[test]
     fn ledger_commitments_count_even_before_the_host_reports_the_guest() {
-        let pool = bumble(None);
+        let pool = pool_host(None);
         let (facts, rows, store, volumes) = host();
         let leases = BTreeMap::from([(
             "3100".to_owned(),
             Commitment { vcpus: 8, memory_mib: 40 * 1024, disk_mib: 200 * 1024 },
         )]);
         let seen = pool
-            .measure_pool("pve-amd", &facts, rows, &store, &volumes, Some(shape(8, 16, 60)), &leases)
+            .measure_pool("node-a", &facts, rows, &store, &volumes, Some(shape(8, 16, 60)), &leases)
             .unwrap();
         // 62 GiB less 4 + 4 + 40 committed leaves 14, short of the 16 requested.
         assert_eq!(seen.memory, -2 * GIB);
         let error = pool.admit_request(&seen, shape(8, 16, 60), [0, 0]).unwrap_err();
         assert_eq!(error.code(), "host_memory_headroom");
-        assert!(error.reason().starts_with("pve-amd has 10240 MiB of memory free"), "{}", error.reason());
+        assert!(error.reason().starts_with("node-a has 10240 MiB of memory free"), "{}", error.reason());
         assert_eq!(seen.storage, (389 - 48 - 200 - 60) * GIB);
     }
 
     #[test]
     fn a_running_pool_guest_counts_once_at_its_larger_size() {
-        let pool = bumble(None);
+        let pool = pool_host(None);
         let (facts, mut rows, store, mut volumes) = host();
-        rows.push(json!({"node":"pve-amd","vmid":3101,"status":"running","maxcpu":4,"maxmem":8 * GIB}));
+        rows.push(json!({"node":"node-a","vmid":3101,"status":"running","maxcpu":4,"maxmem":8 * GIB}));
         volumes.push(json!({"volid":"local-lvm:vm-3101-disk-0","vmid":"3101","size":40 * GIB}));
         let leases = BTreeMap::from([(
             "3101".to_owned(),
             Commitment { vcpus: 4, memory_mib: 8 * 1024, disk_mib: 32 * 1024 },
         )]);
         let seen = pool
-            .measure_pool("pve-amd", &facts, rows, &store, &volumes, Some(shape(1, 1, 8)), &leases)
+            .measure_pool("node-a", &facts, rows, &store, &volumes, Some(shape(1, 1, 8)), &leases)
             .unwrap();
         // 62 GiB less 4 + 4 + 8 committed leaves 46; the request takes 1.
         assert_eq!(seen.memory, 45 * GIB);
@@ -663,20 +663,20 @@ mod tests {
 
     #[test]
     fn a_pool_guest_being_cloned_counts_from_the_ledger() {
-        let pool = bumble(None);
+        let pool = pool_host(None);
         let (facts, mut rows, store, volumes) = host();
-        rows.push(json!({"node":"pve-amd","vmid":3102,"status":"unknown","lock":"clone"}));
+        rows.push(json!({"node":"node-a","vmid":3102,"status":"unknown","lock":"clone"}));
         let leases = BTreeMap::from([(
             "3102".to_owned(),
             Commitment { vcpus: 4, memory_mib: 8 * 1024, disk_mib: 16 * 1024 },
         )]);
         let seen = pool
-            .measure_pool("pve-amd", &facts, rows.clone(), &store, &volumes, Some(shape(1, 1, 8)), &leases)
+            .measure_pool("node-a", &facts, rows.clone(), &store, &volumes, Some(shape(1, 1, 8)), &leases)
             .unwrap();
         assert_eq!(seen.memory, (62 - 16 - 1) * GIB);
-        rows.push(json!({"node":"pve-amd","vmid":555,"status":"unknown","lock":"clone"}));
+        rows.push(json!({"node":"node-a","vmid":555,"status":"unknown","lock":"clone"}));
         assert_eq!(
-            pool.measure_pool("pve-amd", &facts, rows, &store, &volumes, None, &leases)
+            pool.measure_pool("node-a", &facts, rows, &store, &volumes, None, &leases)
                 .unwrap_err()
                 .code(),
             "capacity_unverified"
@@ -685,10 +685,10 @@ mod tests {
 
     #[test]
     fn cpu_refusals_name_the_hardware_limit() {
-        let pool = bumble(None);
+        let pool = pool_host(None);
         let (facts, rows, store, volumes) = host();
         let error = pool
-            .measure_pool("pve-amd", &facts, rows.clone(), &store, &volumes, Some(shape(20, 1, 8)), &BTreeMap::new())
+            .measure_pool("node-a", &facts, rows.clone(), &store, &volumes, Some(shape(20, 1, 8)), &BTreeMap::new())
             .unwrap_err();
         assert_eq!(error.code(), "host_cpu");
         assert!(error.reason().contains("16 hardware threads"));
@@ -697,7 +697,7 @@ mod tests {
             Commitment { vcpus: 16, memory_mib: 1024, disk_mib: 8192 },
         )]);
         let error = pool
-            .measure_pool("pve-amd", &facts, rows, &store, &volumes, Some(shape(16, 1, 8)), &leases)
+            .measure_pool("node-a", &facts, rows, &store, &volumes, Some(shape(16, 1, 8)), &leases)
             .unwrap_err();
         // 32 committable = 16 threads at 200%; 2 + 4 + 16 are committed.
         assert_eq!(error.code(), "host_cpu_headroom");
@@ -706,7 +706,7 @@ mod tests {
 
     #[test]
     fn a_shared_capture_spool_claims_only_the_largest_lease_disk() {
-        let pool = bumble(Some("local-lvm:vm-3099-disk-1"));
+        let pool = pool_host(Some("local-lvm:vm-3099-disk-1"));
         let (facts, rows, store, mut volumes) = host();
         volumes.push(json!({"volid":"local-lvm:vm-3099-disk-1","vmid":"3099","size":300 * GIB}));
         let leases = BTreeMap::from([(
@@ -714,7 +714,7 @@ mod tests {
             Commitment { vcpus: 1, memory_mib: 1024, disk_mib: 100 * 1024 },
         )]);
         let seen = pool
-            .measure_pool("pve-amd", &facts, rows, &store, &volumes, Some(shape(1, 1, 60)), &leases)
+            .measure_pool("node-a", &facts, rows, &store, &volumes, Some(shape(1, 1, 60)), &leases)
             .unwrap();
         // The spool holds one capture: the 100 GiB lease, not its 300 GiB size.
         assert_eq!(seen.storage, (389 - 48 - 100 - 100 - 60) * GIB);
@@ -722,10 +722,10 @@ mod tests {
 
     #[test]
     fn capabilities_report_the_live_shape_instead_of_a_fixed_cap() {
-        let pool = bumble(None);
+        let pool = pool_host(None);
         let (facts, rows, store, volumes) = host();
         let seen = pool
-            .measure_pool("pve-amd", &facts, rows, &store, &volumes, None, &BTreeMap::new())
+            .measure_pool("node-a", &facts, rows, &store, &volumes, None, &BTreeMap::new())
             .unwrap();
         assert_eq!(seen.shape.vcpus, 16);
         assert_eq!(seen.shape.memory_mib, (48 - 4) * 1024);

@@ -805,7 +805,7 @@ mod tests {
             "endpoint":"https://example.invalid", "ca_file":"/cert","verifier_token_file":"/token",
             "lock_file":"/lock","restic_command":["storage"],
             "slots":{"primary":{"guest_id":"9761","capture_command":["fixed"]}},
-            "pools":{"bumble":{"guest_ids":{"first":3100,"last":3115},"capture_command":["pool-capture","/cfg"]}}
+            "pools":{"lab":{"guest_ids":{"first":3100,"last":3115},"capture_command":["pool-capture","/cfg"]}}
         })).unwrap();
         let job = |slot: &str, guest: &str| ExportJob {
             lease_id: "a".repeat(32),
@@ -816,15 +816,15 @@ mod tests {
             workspace_source: None,
             storage_challenge: "c".repeat(32),
         };
-        let pooled = job("bumble-3101", "3101");
+        let pooled = job("lab-3101", "3101");
         let slot = capture_slot(&settings, &pooled).unwrap();
         assert!(slot.dynamic_capture);
         let command = capture_command(&slot, &pooled).unwrap();
         assert_eq!(command.get_program(), "pool-capture");
         assert_eq!(command.get_args().nth(1).unwrap(), "3101");
         // A slot name and guest that disagree, or a guest outside the range, are refused.
-        assert!(capture_slot(&settings, &job("bumble-3101", "3102")).is_err());
-        assert!(capture_slot(&settings, &job("bumble-3116", "3116")).is_err());
+        assert!(capture_slot(&settings, &job("lab-3101", "3102")).is_err());
+        assert!(capture_slot(&settings, &job("lab-3116", "3116")).is_err());
         assert!(capture_slot(&settings, &job("other-3101", "3101")).is_err());
         assert_eq!(settings.capture_seconds_per_gib, 20);
     }
