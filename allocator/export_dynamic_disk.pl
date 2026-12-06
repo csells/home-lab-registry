@@ -69,6 +69,8 @@ PVE::QemuConfig->lock_config($id, sub {
     # The PVE lock stays held until gzip has closed the pinned read-only handle.
     my $input_fd = dup2(fileno($input), 0);
     die "Cannot bind owned disk to capture input\n" unless defined($input_fd) && $input_fd == 0;
-    system('/usr/bin/timeout', '--kill-after=5s', '180', '/usr/bin/gzip', '-1', '-c') == 0
+    # Allow time in proportion to the disk, matching the capture worker.
+    my $seconds = 180 + ($disk_mib / 1024) * 20;
+    system('/usr/bin/timeout', '--kill-after=5s', $seconds, '/usr/bin/gzip', '-1', '-c') == 0
         or die "Incomplete disk export\n";
 });

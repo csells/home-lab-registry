@@ -29,6 +29,8 @@ PVE::QemuConfig->lock_config($id, sub {
     die "Volume exceeds capture budget\n" unless $size =~ /^\d+$/ && $size > 0 && $size <= $max_bytes;
     # Keep the PVE lock in the parent for the entire read. No guest filesystem
     # is mounted and the guest cannot start or reset through PVE during export.
-    system('/usr/bin/timeout', '--kill-after=5s', '180', '/usr/bin/gzip', '-1', '-c', '--', $disk) == 0
+    # Allow time in proportion to the disk, matching the capture worker.
+    my $seconds = 180 + int(($size + 1073741823) / 1073741824) * 20;
+    system('/usr/bin/timeout', '--kill-after=5s', $seconds, '/usr/bin/gzip', '-1', '-c', '--', $disk) == 0
         or die "Incomplete disk export\n";
 });

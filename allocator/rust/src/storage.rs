@@ -420,7 +420,7 @@ struct ExporterSettings {
 }
 
 fn default_seconds_per_gib() -> u64 {
-    10
+    20
 }
 
 #[derive(Deserialize)]

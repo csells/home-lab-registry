@@ -55,7 +55,30 @@ struct Settings {
 }
 
 fn default_seconds_per_gib() -> u64 {
-    10
+    20
+}
+
+const SPOOL_PREFIX: &str = "lease-capture-";
+
+/// Removes disk images left by captures that were killed before cleanup.
+/// The exporter holds the shared worker lock for the whole capture, so no
+/// other capture can own an image in the spool when this one starts.
+fn sweep_spool(spool: &Path) -> io::Result<u32> {
+    let mut removed = 0;
+    for entry in fs::read_dir(spool)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        let kind = entry.file_type()?;
+        let ours = name.starts_with(SPOOL_PREFIX)
+            // Releases before the prefix used tempfile's default name.
+            || (name.starts_with(".tmp") && entry.path().join("slot.raw").is_file());
+        if ours && kind.is_dir() && !kind.is_symlink() {
+            fs::remove_dir_all(entry.path())?;
+            removed += 1;
+        }
+    }
+    Ok(removed)
 }
 
 /// The stream budget grows with the disk so a large disk is not cut off.
@@ -410,7 +433,13 @@ fn capture(settings: &Settings, lease: &str, image: &Path) -> io::Result<()> {
 fn run(args: Options) -> Result<(), Box<dyn std::error::Error>> {
     let mut settings: Settings = serde_json::from_reader(File::open(&args.configuration)?)?;
     settings.scope(&args)?;
-    let directory = tempfile::tempdir_in(&settings.spool_dir)?;
+    let swept = sweep_spool(&settings.spool_dir)?;
+    if swept > 0 {
+        eprintln!("Removed {swept} stale capture image(s) from the spool.");
+    }
+    let directory = tempfile::Builder::new()
+        .prefix(SPOOL_PREFIX)
+        .tempdir_in(&settings.spool_dir)?;
     let image = directory.path().join("slot.raw");
     {
         let mut output = OpenOptions::new()
@@ -446,6 +475,23 @@ mod tests {
         assert_eq!(disk_owner("local-lvm:vm-3101-disk-0"), Some("3101"));
         assert_eq!(disk_owner("scope:9730/vm-9731-disk-0.raw"), None);
         assert_eq!(source_seconds(60 * 1024 * MIB, 10), 780);
+    }
+
+    #[test]
+    fn a_new_capture_removes_only_abandoned_capture_images() {
+        let spool = tempfile::tempdir().unwrap();
+        let root = spool.path();
+        for dir in ["lease-capture-a", ".tmpOld", ".tmpOther", ".guestfs-992", "libguestfsX"] {
+            fs::create_dir(root.join(dir)).unwrap();
+        }
+        fs::write(root.join(".tmpOld/slot.raw"), b"x").unwrap();
+        fs::write(root.join(".guestfs-992/root"), b"x").unwrap();
+        assert_eq!(sweep_spool(root).unwrap(), 2);
+        assert!(!root.join("lease-capture-a").exists());
+        assert!(!root.join(".tmpOld").exists());
+        for kept in [".tmpOther", ".guestfs-992", "libguestfsX"] {
+            assert!(root.join(kept).exists(), "{kept}");
+        }
         for name in [
             "zfs:9730/vm-9730-disk-0",
             "pool:../../../x",

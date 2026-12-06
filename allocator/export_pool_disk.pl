@@ -57,7 +57,8 @@ die "Invalid capture lease identity\n" unless $verb eq 'read-dynamic' && @reques
 my ($id) = $volume =~ /^\Q$store\E:vm-([0-9]+)-disk-[0-9]+$/;
 die "Volume outside the enrolled pool\n" unless pooled($id);
 my $bytes = $disk_mib * 1048576;
-my $seconds = 180 + ($disk_mib / 1024) * 10;
+# The worker allows 20 seconds per GiB; the stream must finish inside that.
+my $seconds = 180 + ($disk_mib / 1024) * 20;
 
 PVE::QemuConfig->lock_config($id, sub {
     my $conf = PVE::QemuConfig->load_config($id);
