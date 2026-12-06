@@ -34,10 +34,10 @@ impl LeasePhase {
 pub enum ReclaimAction {
     Wait,
     Inspect,
-    StopForExport,
-    ReverifyExport,
-    CleanupVerified,
-    DiscardLegacyWorkspace,
+    /// Stop the guest if needed and remove it: delete a dynamic or Apple
+    /// guest, roll a fixed slot back to its clean snapshot. Leases are
+    /// disposable staging guests, so nothing is captured first.
+    Discard,
 }
 
 pub struct Lifecycle<'a> {
@@ -85,18 +85,10 @@ impl Lifecycle<'_> {
                 if now >= self.deadline + grace
                     && ![self.owner_hold, self.reviewer_hold].contains(&Some("running")) =>
             {
-                ReclaimAction::StopForExport
+                ReclaimAction::Discard
             }
-            LeasePhase::AwaitingExport if !self.held() => match self.checkpoint {
-                Some(checkpoint)
-                    if checkpoint["restore_verified"] == true
-                        && checkpoint["storage_managed"] == true =>
-                {
-                    ReclaimAction::CleanupVerified
-                }
-                Some(_) => ReclaimAction::ReverifyExport,
-                None => ReclaimAction::Wait,
-            },
+            // Leases released before captures were dropped finish their removal.
+            LeasePhase::AwaitingExport if !self.held() => ReclaimAction::Discard,
             _ => ReclaimAction::Wait,
         }
     }
@@ -125,37 +117,17 @@ impl Lifecycle<'_> {
                 ));
             }
         }
-        if self.reclaim_on_expiry {
-            if request
-                .get("preserve_checkpoint")
-                .is_some_and(|value| value != true)
-                || request
-                    .get("discard_disposable_data")
-                    .is_some_and(|value| !matches!(value, Value::Null | Value::Bool(false)))
-            {
-                return Err(Rejected::new(
-                    "final_export_required",
-                    "Enrolled leases require verified export before reset.",
-                    409,
-                ));
-            }
-            if self.held() {
-                return Err(Rejected::new(
-                    "lease_held",
-                    "Clear the review hold before releasing the guest.",
-                    409,
-                ));
-            }
-            Ok(ReclaimAction::StopForExport)
-        } else if request["discard_disposable_data"] == true {
-            Ok(ReclaimAction::DiscardLegacyWorkspace)
-        } else {
-            Err(Rejected::new(
-                "release_requires_disposition",
-                "Confirm discard of the pilot workspace after saving any required data.",
-                400,
-            ))
+        // Older clients still send preserve_checkpoint or discard_disposable_data;
+        // every release removes the guest without a capture.
+        let _ = request;
+        if self.held() {
+            return Err(Rejected::new(
+                "lease_held",
+                "Clear the review hold before releasing the guest.",
+                409,
+            ));
         }
+        Ok(ReclaimAction::Discard)
     }
 }
 

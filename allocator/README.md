@@ -242,19 +242,27 @@ version and the currently qualified recipes. Requests still need to fit the
 live capacity and task's authorization.
 
 
-## Checkpoint-gated reclamation
+## Reclamation
 
-Set `reclamation.verifier_token_file` to a separate private bearer credential.
-The default `reclamation.grace_seconds` is 7200. Every new lease requires the verifier and uses automatic reclamation.
-Previous leases retain their original policy. A new lease remains renewable during grace. After grace the controller stops the guest
-and holds its disk while the exporter obtains and verifies a checkpoint. Early
-`release <id> --preserve-checkpoint` starts the same process. An opted-in
-lease cannot be reset through the discard option.
+Leases are disposable staging guests: their work belongs in Git or the task's
+own outputs, so the allocator never captures them. `release <id>` and expiry
+after grace both stop the guest and remove it with no checkpoint: a dynamic or
+Apple guest is deleted and a fixed slot rolls back to its clean snapshot. Older
+clients may still send `--preserve-checkpoint` or `--discard-disposable-data`;
+both mean the same release. A lease that was waiting for an export when this
+policy shipped is removed the same way.
+
+Set `reclamation.verifier_token_file` to a separate private bearer credential;
+it enables automatic reclamation, which every new lease uses. The default
+`reclamation.grace_seconds` is 7200, and a lease remains renewable during grace.
 
 The owner can set `hold <id> --mode disk --reason <reason>` or explicitly
 preserve the running guest with `--mode running`. A disk hold permits shutdown
 and prevents reset even after backup. Use `hold <id> --mode clear` to remove
 the hold.
+
+The final-export routes below remain for leases recorded before this policy;
+release no longer creates export work.
 
 The separate verifier uses `GET /v1/final-export` to discover pending work and
 `GET /v1/final-export/{id}` to inspect the exact lease, guest and challenge. It uses `POST` on that route with

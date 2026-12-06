@@ -889,13 +889,10 @@ impl Controller {
                     lease(tx,id,Some(owner))
                 })?;
             }
-            LeasePhase::Stopping => {
+            LeasePhase::Stopping | LeasePhase::ExportStopping => {
                 self.stopped(&row)?;
-                row = self.dispatch(&row, "resetting")?;
-            }
-            LeasePhase::ExportStopping => {
-                self.stopped(&row)?;
-                row = self.request_export(&row)?;
+                let next = self.cleanup_phase(&row)?;
+                row = self.dispatch(&row, next)?;
             }
             LeasePhase::Resetting | LeasePhase::Deleting => {
                 self.call(&row, "verify-after-cleanup")?;
@@ -1008,18 +1005,6 @@ impl Controller {
         Ok(())
     }
 
-    pub(crate) fn request_export(&mut self, row: &Value) -> Result<Value, Rejected> {
-        self.ledger.verify()?;
-        let source = self.call(row, "export-source")?;
-        let id = text(row, "id")?;
-        let challenge = uuid::Uuid::new_v4().simple().to_string();
-        self.ledger.mutate(|tx|{
-            tx.execute("UPDATE lease SET phase='awaiting-export',upstream=NULL,prior_tasks=NULL,address=NULL,
-                export_challenge=?,storage_challenge=?,export_requested_at=?,export_start_tasks=?,export_last_attempt_at=NULL WHERE id=?",
-                params![challenge,challenge,now(),source["start_tasks"].to_string(),id])?;
-            lease(tx,id,None)
-        })
-    }
 
     fn finish_release(&mut self, row: &Value, rollback: Option<&str>) -> Result<Value, Rejected> {
         let id = text(row, "id")?;
@@ -1191,13 +1176,13 @@ impl Controller {
             query["include_address"] = json!(false);
             if self.provider.call(query)?["status"] == "stopped" {
                 // A proven terminal start may exit before the task ever receives SSH.
-                // Keep the usual hold and export policy while reclaiming that exact clone.
+                // Keep the usual hold policy while removing that exact clone.
                 let policy = Lifecycle {
                     phase: LeasePhase::Ready,
                     ..lifecycle
                 };
                 policy.release(data)?;
-                let updated = self.request_export(&row)?;
+                let updated = self.discard(&row)?;
                 return self.public(&updated, None);
             }
         }
@@ -1205,29 +1190,39 @@ impl Controller {
         if action == ReclaimAction::Inspect {
             return self.inspect(id, owner);
         }
-        let updated = self.stop(&row, action == ReclaimAction::StopForExport)?;
+        let updated = self.discard(&row)?;
         self.public(&updated, None)
     }
 
-    fn stop(&mut self, row: &Value, export: bool) -> Result<Value, Rejected> {
-        let mut input = provider_shape(row, "guest-observation")?;
-        input["include_address"] = json!(false);
-        let observed = self.provider.call(input)?;
-        if observed["status"] == "stopped" {
-            if export {
-                self.request_export(row)
-            } else {
-                self.dispatch(row, "resetting")
-            }
+    /// How a stopped guest is removed: a fixed slot rolls back to its clean
+    /// snapshot; a dynamic or Apple guest is deleted.
+    fn cleanup_phase(&self, row: &Value) -> Result<&'static str, Rejected> {
+        Ok(if self.slot(row)?.kind == ProviderKind::Fixed {
+            "resetting"
         } else {
-            self.dispatch(
-                row,
-                if export {
-                    "export-stopping"
-                } else {
-                    "stopping"
-                },
-            )
+            "deleting"
+        })
+    }
+
+    /// Removes a lease's guest without capturing it. Leases are disposable
+    /// staging guests; their work belongs in Git or the task's own outputs.
+    fn discard(&mut self, row: &Value) -> Result<Value, Rejected> {
+        let id = text(row, "id")?;
+        if row["export_disposition"].is_null() {
+            let decision = json!({"mode":"discard","reason":"Leases are released without a capture.","at":now()}).to_string();
+            self.ledger.mutate(|tx| {
+                tx.execute("UPDATE lease SET export_disposition=? WHERE id=?", params![decision, id])?;
+                Ok(())
+            })?;
+        }
+        let row = lease(self.database(), id, None)?;
+        let mut input = provider_shape(&row, "guest-observation")?;
+        input["include_address"] = json!(false);
+        if self.provider.call(input)?["status"] == "stopped" {
+            let next = self.cleanup_phase(&row)?;
+            self.dispatch(&row, next)
+        } else {
+            self.dispatch(&row, "stopping")
         }
     }
 
@@ -1263,26 +1258,10 @@ impl Controller {
             ReclaimAction::Inspect => {
                 self.inspect(id, text(row, "owner")?)?;
             }
-            ReclaimAction::StopForExport => {
-                self.stop(row, true)?;
+            ReclaimAction::Discard => {
+                self.discard(row)?;
             }
-            ReclaimAction::ReverifyExport => {
-                self.ledger.mutate(|tx| {
-                    tx.execute("UPDATE lease SET checkpoint=NULL WHERE id=?", [id])?;
-                    Ok(())
-                })?;
-            }
-            ReclaimAction::CleanupVerified => {
-                self.check_source(row)?;
-                let kind = &self.slot(row)?.kind;
-                let next = if *kind == ProviderKind::Fixed {
-                    "resetting"
-                } else {
-                    "deleting"
-                };
-                self.dispatch(row, next)?;
-            }
-            ReclaimAction::Wait | ReclaimAction::DiscardLegacyWorkspace => {}
+            ReclaimAction::Wait => {}
         }
         Ok(())
     }
