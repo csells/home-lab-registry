@@ -454,7 +454,7 @@ impl Capacity {
         {
             return Err(unverified());
         }
-        if store["type"] != "lvmthin"
+        if !matches!(store["type"].as_str(), Some("lvmthin" | "zfspool"))
             || !truthy(&store["active"])
             || !truthy(&store["enabled"])
             || store.get("shared").is_none_or(truthy)
@@ -801,6 +801,24 @@ mod tests {
         assert_eq!(total, (8 + 384 + 24) * GIB + 4 * MIB);
         assert_eq!(disk_size("1T"), Some(1024 * GIB));
         assert_eq!(disk_size("8"), None);
+    }
+
+    #[test]
+    fn a_zfs_pool_is_measured_like_a_thin_pool_and_other_storage_is_refused() {
+        let pool = pool_host(None);
+        let (facts, rows, mut store, volumes) = host();
+        store["type"] = json!("zfspool");
+        let seen = pool
+            .measure_pool("node-a", &facts, rows.clone(), &store, &volumes, Some(shape(8, 16, 60)), &BTreeMap::new())
+            .unwrap();
+        assert_eq!(seen.storage, 281 * GIB);
+        store["type"] = json!("dir");
+        assert_eq!(
+            pool.measure_pool("node-a", &facts, rows, &store, &volumes, None, &BTreeMap::new())
+                .unwrap_err()
+                .code(),
+            "capacity_unverified"
+        );
     }
 
     #[test]

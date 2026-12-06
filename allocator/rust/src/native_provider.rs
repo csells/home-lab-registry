@@ -100,7 +100,7 @@ impl CaptureCapacity {
             &rows,
             &self.storage,
         )?;
-        if status["type"] != "lvmthin" || !truthy(&status["active"]) {
+        if !matches!(status["type"].as_str(), Some("lvmthin" | "zfspool")) || !truthy(&status["active"]) {
             return Err(unverified());
         }
         let total = status["total"].as_i64().ok_or_else(unverified)?;

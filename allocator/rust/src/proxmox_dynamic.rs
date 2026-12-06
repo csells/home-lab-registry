@@ -67,6 +67,9 @@ pub(crate) struct DynamicScope {
     /// An operator limit for this scope. A host pool normally has none and
     /// admits any shape its live headroom allows.
     pub maximum: Option<Shape>,
+    /// Proxmox storage type of the lease disks: `dir`, or a block pool
+    /// (`lvmthin`, `zfspool`) whose volumes are named `STORE:vm-ID-disk-N`.
+    storage_type: &'static str,
     thin: bool,
     /// Several leases share the Proxmox pool; each owns only its guest ID.
     pub shared_pool: bool,
@@ -295,12 +298,14 @@ impl DynamicScope {
             Value::Null => None,
             value => Some(serde_json::from_value(value.clone()).map_err(|_| invalid())?),
         };
-        let thin = match &settings["storage_type"] {
-            Value::Null => false,
-            value if value == "dir" => false,
-            value if value == "lvmthin" => true,
+        let storage_type = match settings["storage_type"].as_str() {
+            None if settings["storage_type"].is_null() => "dir",
+            Some("dir") => "dir",
+            Some("lvmthin") => "lvmthin",
+            Some("zfspool") => "zfspool",
             _ => return Err(invalid()),
         };
+        let thin = storage_type != "dir";
         let positive = default.vcpus > 0 && default.memory_mib > 0 && default.disk_mib > 0;
         if !identifier(storage)
             || !identifier(&template_name)
@@ -347,6 +352,7 @@ impl DynamicScope {
             template_volume,
             default,
             maximum,
+            storage_type,
             thin,
             shared_pool: false,
             inventory_command,
@@ -375,7 +381,7 @@ impl DynamicScope {
         // Legacy single-guest scopes keep their recorded binding unchanged.
         match self.maximum {
             Some(maximum) => binding.push(json!(maximum)),
-            None => binding.push(json!({"storage_type":"lvmthin","shared_pool":self.shared_pool})),
+            None => binding.push(json!({"storage_type":self.storage_type,"shared_pool":self.shared_pool})),
         }
         if let Some(pool) = &self.pool {
             binding.push(json!(pool));
@@ -460,7 +466,7 @@ impl DynamicScope {
 
     pub fn preflight_storage(&self, status: &Value) -> Result<(), Rejected> {
         if self.qualification.is_some()
-            && (status["type"] != if self.thin { "lvmthin" } else { "dir" }
+            && (status["type"] != self.storage_type
                 || !status["content"]
                     .as_str()
                     .is_some_and(|value| value.split(',').any(|item| item == "images")))

@@ -25,7 +25,7 @@ die "Invalid pool scope\n" unless defined $store && $mode =~ /^(inventory|read)$
 
 my $scfg = PVE::Storage::config();
 my $spec = PVE::Storage::storage_config($scfg, $store);
-die "Storage scope changed\n" unless $spec->{type} eq 'lvmthin' && !$spec->{shared};
+die "Storage scope changed\n" unless ($spec->{type} eq 'lvmthin' || $spec->{type} eq 'zfspool') && !$spec->{shared};
 
 sub pooled {
     my ($id) = @_;

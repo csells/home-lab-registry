@@ -708,9 +708,9 @@ ID. A pool-only allocator omits the top-level `proxmox` slot and sets
 `controller_vm`.
 
 - `dynamic` names the pool's clean template on the host's thin pool, sets
-  `storage_type` to `lvmthin` and omits `maximum`. Every lease of the pool
+  `storage_type` to `lvmthin` or `zfspool` and omits `maximum`. Every lease of the pool
   shares its Proxmox `pool`; each owns only its guest ID.
-- `capacity.storage` is the thin pool. Admission counts the larger of what the
+- `capacity.storage` is the thin pool (LVM thin or ZFS). Admission counts the larger of what the
   host reports and what the ledger has committed for every pool guest, so a
   lease that is still cloning, stopped or growing keeps its share. Memory is
   the smaller of available memory and total memory less committed guests.
