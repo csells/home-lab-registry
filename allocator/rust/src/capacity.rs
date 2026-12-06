@@ -348,7 +348,13 @@ impl Capacity {
                 continue;
             }
             let id = api_id(&row["vmid"]).ok_or_else(unverified)?;
-            if !matches!(row["status"].as_str(), Some("running" | "stopped"))
+            // Proxmox reports a guest it is still cloning as "unknown" with a
+            // clone lock. A pool guest is counted from its ledger commitment
+            // until then; any other unknown guest leaves capacity unverified.
+            let cloning = pool.guests.contains(&id)
+                && row["status"] == "unknown"
+                && row["lock"] == "clone";
+            if !(matches!(row["status"].as_str(), Some("running" | "stopped")) || cloning)
                 || guests.insert(id, row).is_some()
             {
                 return Err(unverified());
@@ -614,6 +620,28 @@ mod tests {
         // 62 GiB less 4 + 4 + 8 committed leaves 46; the request takes 1.
         assert_eq!(seen.memory, 45 * GIB);
         assert_eq!(seen.storage, (389 - 48 - 40 - 8) * GIB);
+    }
+
+    #[test]
+    fn a_pool_guest_being_cloned_counts_from_the_ledger() {
+        let pool = bumble(None);
+        let (facts, mut rows, store, volumes) = host();
+        rows.push(json!({"node":"pve-amd","vmid":3102,"status":"unknown","lock":"clone"}));
+        let leases = BTreeMap::from([(
+            "3102".to_owned(),
+            Commitment { vcpus: 4, memory_mib: 8 * 1024, disk_mib: 16 * 1024 },
+        )]);
+        let seen = pool
+            .measure_pool("pve-amd", &facts, rows.clone(), &store, &volumes, Some(shape(1, 1, 8)), &leases)
+            .unwrap();
+        assert_eq!(seen.memory, (62 - 16 - 1) * GIB);
+        rows.push(json!({"node":"pve-amd","vmid":555,"status":"unknown","lock":"clone"}));
+        assert_eq!(
+            pool.measure_pool("pve-amd", &facts, rows, &store, &volumes, None, &leases)
+                .unwrap_err()
+                .code(),
+            "capacity_unverified"
+        );
     }
 
     #[test]
