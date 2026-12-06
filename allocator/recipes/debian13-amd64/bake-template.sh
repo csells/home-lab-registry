@@ -1,7 +1,8 @@
 #!/bin/sh
-# bake-template.sh BLOCK_DEVICE -- apply guest-tools.sh offline to a stopped
-# template's boot disk (partition 1, ext4) on its Proxmox host. Run as root
-# while no clone of the template is in progress.
+# bake-template.sh DEVICE_OR_IMAGE -- apply lease-base.sh and guest-tools.sh
+# offline to a Debian cloud disk (partition 1, ext4): a raw image file or a
+# stopped template's boot disk on its Proxmox host. Run as root, and for a
+# template only while no clone of it is in progress.
 set -eu
 dev=$1
 here=$(dirname "$0")
@@ -29,8 +30,11 @@ for m in dev dev/pts proc sys; do mount --bind "/$m" "$root/$m"; done
 cp /etc/resolv.conf "$root/etc/resolv.conf.bake"
 mv "$root/etc/resolv.conf" "$root/etc/resolv.conf.keep" 2>/dev/null || :
 cp "$root/etc/resolv.conf.bake" "$root/etc/resolv.conf"
-cp "$here/guest-tools.sh" "$root/root/guest-tools.sh"
-chroot "$root" /bin/sh /root/guest-tools.sh
-rm -f "$root/root/guest-tools.sh" "$root/etc/resolv.conf" "$root/etc/resolv.conf.bake"
+rm -rf "$root/root/lease-recipe"
+cp -R "$here" "$root/root/lease-recipe"
+chroot "$root" /bin/sh /root/lease-recipe/lease-base.sh
+chroot "$root" /bin/sh /root/lease-recipe/guest-tools.sh
+rm -rf "$root/root/lease-recipe"
+rm -f "$root/etc/resolv.conf" "$root/etc/resolv.conf.bake"
 mv "$root/etc/resolv.conf.keep" "$root/etc/resolv.conf" 2>/dev/null || :
 sync

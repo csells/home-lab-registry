@@ -87,17 +87,32 @@ if ($mode eq 'image') {
             push @grants, [$kind, $entry->{ugid}, $entry->{roleid}, $entry->{propagate} ? 1 : 0];
         }
     }
-    $run->('qm', 'destroy', $template, '--purge', '1') if -e $existing;
-    $run->('qm', 'create', $template, '--name', $template_name, '--memory', '512', '--cores', '1',
-        '--cpu', 'host', '--agent', 'enabled=1', '--ostype', 'l26', '--scsihw', 'virtio-scsi-pci',
-        '--net0', "virtio,bridge=$bridge", '--ipconfig0', 'ip=dhcp', '--serial0', 'socket',
-        '--vga', 'serial0', '--smbios1', "uuid=$template_uuid",
-        '--description', "lease-image $version sha256=$sha");
-    $run->('qm', 'disk', 'import', $template, "$work/image.raw", $store, '--format', 'raw');
-    $run->('qm', 'set', $template, '--scsi0', "$store:vm-$template-disk-0,discard=on,ssd=1",
-        '--boot', 'order=scsi0', '--ide2', "$store:cloudinit");
-    $run->('qm', 'template', $template);
-    $run->('pveum', 'acl', 'modify', "/vms/$template", $_->[0], $_->[1], '--roles', $_->[2], '--propagate', $_->[3]) for @grants;
+    my $restore = sub {
+        system('pveum', 'acl', 'modify', "/vms/$template", $_->[0], $_->[1], '--roles', $_->[2],
+            '--propagate', $_->[3]) == 0 or die "Cannot restore template permission $_->[1]\n" for @grants;
+    };
+    my $rebuilt = eval {
+        $run->('qm', 'destroy', $template, '--purge', '1') if -e $existing;
+        $run->('qm', 'create', $template, '--name', $template_name, '--memory', '512', '--cores', '1',
+            '--cpu', 'host', '--agent', 'enabled=1', '--ostype', 'l26', '--scsihw', 'virtio-scsi-pci',
+            '--net0', "virtio,bridge=$bridge", '--ipconfig0', 'ip=dhcp', '--serial0', 'socket',
+            '--vga', 'serial0', '--smbios1', "uuid=$template_uuid",
+            '--description', "lease-image $version sha256=$sha");
+        $run->('qm', 'disk', 'import', $template, "$work/image.raw", $store, '--format', 'raw');
+        # Attach the volume the import created; a leftover volume of the old
+        # template (for example one still held open) shifts its name.
+        my $imported = PVE::QemuConfig->load_config($template)->{unused0} // '';
+        die "The imported image volume was not found\n" unless $imported =~ /^\Q$store\E:vm-$template-disk-[0-9]+$/;
+        $run->('qm', 'set', $template, '--scsi0', "$imported,discard=on,ssd=1",
+            '--boot', 'order=scsi0', '--ide2', "$store:cloudinit");
+        $run->('qm', 'template', $template);
+        1;
+    };
+    my $error = $@;
+    # Proxmox drops a guest's permissions when it is destroyed; put them back
+    # even when the rebuild failed, so a retry and the pool keep their grants.
+    $restore->();
+    die $error unless $rebuilt;
     print encode_json({ installed => $version, changed => JSON::PP::true }), "\n";
     exit 0;
 }
