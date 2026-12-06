@@ -9,17 +9,26 @@
 #   read-dynamic LEASE UUID GENERATION VOLUME DISK_MIB
 #       Streams the stopped guest's whole boot volume as gzip, holding the
 #       Proxmox config lock until the stream closes.
+#   install-image SHA256 VERSION   (mode "image", pinned TEMPLATE NAME UUID BRIDGE)
+#       Reads the zstd-compressed lease image on stdin, checks its SHA-256 and
+#       rebuilds the pool template in place with the pinned ID, name, hardware
+#       UUID and bridge, so every pool clones the same versioned image.
 use strict;
 use warnings;
 use Fcntl qw(O_RDONLY SEEK_END);
 use POSIX qw(dup2);
 use JSON::PP qw(encode_json);
+use Digest::SHA;
+use File::Temp qw(tempdir);
 use PVE::QemuConfig;
 use PVE::QemuServer;
 use PVE::Storage;
+use PVE::INotify;
 
 my ($mode, $first, $last, $store, @request) = @ARGV;
-die "Invalid pool scope\n" unless defined $store && $mode =~ /^(inventory|read)$/ &&
+my ($template, $template_name, $template_uuid, $bridge);
+($template, $template_name, $template_uuid, $bridge) = splice(@request, 0, 4) if ($mode // '') eq 'image';
+die "Invalid pool scope\n" unless defined $store && $mode =~ /^(inventory|read|image)$/ &&
     $first =~ /^[1-9][0-9]{2,8}$/ && $last =~ /^[1-9][0-9]{2,8}$/ && $first <= $last &&
     $last - $first < 64 && $store =~ /^[A-Za-z0-9-]+$/;
 
@@ -33,6 +42,52 @@ sub pooled {
 }
 
 my $verb = shift(@request) // '';
+if ($mode eq 'image') {
+    my $guid = qr/[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}/;
+    my ($sha, $version) = @request;
+    die "Invalid image request\n" unless $verb eq 'install-image' && @request == 2 &&
+        defined $template && $template =~ /^[1-9][0-9]{2,8}$/ && !pooled($template) &&
+        $template_name =~ /^[a-z][a-z0-9-]{0,62}$/ && $template_uuid =~ /^$guid$/ &&
+        $bridge =~ /^vmbr[0-9]{1,4}$/ && $sha =~ /^[a-f0-9]{64}$/ && $version =~ /^[a-z0-9][a-z0-9.-]{0,63}$/;
+    my $node = PVE::INotify::nodename();
+    # A clone in flight reads the template; leave it alone until clones finish.
+    for my $id ($first .. $last) {
+        my $path = "/etc/pve/nodes/$node/qemu-server/$id.conf";
+        next unless -e $path;
+        open(my $conf, '<', $path) or die "Cannot read guest $id\n";
+        die "A pool clone is in progress; retry later\n" if grep { /^lock:\s*clone/ } <$conf>;
+    }
+    my $existing = "/etc/pve/nodes/$node/qemu-server/$template.conf";
+    if (-e $existing) {
+        my $conf = PVE::QemuConfig->load_config($template);
+        die "Template ID holds another guest\n" unless $conf->{template} && ($conf->{name} // '') eq $template_name;
+        if (($conf->{description} // '') =~ /(?:^|\s)sha256=\Q$sha\E(?:\s|$)/) {
+            print encode_json({ installed => $version, changed => JSON::PP::false }), "\n";
+            exit 0;
+        }
+    }
+    my $work = tempdir('lease-image-XXXXXX', DIR => '/var/tmp', CLEANUP => 1);
+    open(my $out, '>', "$work/image.raw.zst") or die "Cannot stage the image\n";
+    binmode(STDIN); binmode($out);
+    my $digest = Digest::SHA->new(256);
+    while (read(STDIN, my $chunk, 1 << 20)) { $digest->add($chunk); print {$out} $chunk or die "Cannot stage the image\n"; }
+    close($out) or die "Cannot stage the image\n";
+    die "Image SHA-256 mismatch\n" unless $digest->hexdigest eq $sha;
+    system('/usr/bin/zstd', '-q', '-d', '--sparse', "$work/image.raw.zst", '-o', "$work/image.raw") == 0 or die "Cannot decompress the image\n";
+    my $run = sub { system(@_) == 0 or die "Template rebuild failed: $_[0] $_[1]\n" };
+    $run->('qm', 'destroy', $template, '--purge', '1') if -e $existing;
+    $run->('qm', 'create', $template, '--name', $template_name, '--memory', '512', '--cores', '1',
+        '--cpu', 'host', '--agent', 'enabled=1', '--ostype', 'l26', '--scsihw', 'virtio-scsi-pci',
+        '--net0', "virtio,bridge=$bridge", '--ipconfig0', 'ip=dhcp', '--serial0', 'socket',
+        '--vga', 'serial0', '--smbios1', "uuid=$template_uuid",
+        '--description', "lease-image $version sha256=$sha");
+    $run->('qm', 'disk', 'import', $template, "$work/image.raw", $store, '--format', 'raw');
+    $run->('qm', 'set', $template, '--scsi0', "$store:vm-$template-disk-0,discard=on,ssd=1",
+        '--boot', 'order=scsi0', '--ide2', "$store:cloudinit");
+    $run->('qm', 'template', $template);
+    print encode_json({ installed => $version, changed => JSON::PP::true }), "\n";
+    exit 0;
+}
 if ($mode eq 'inventory') {
     my ($id) = @request;
     die "Invalid inventory request\n" unless $verb eq 'inventory' && @request == 1 && pooled($id);

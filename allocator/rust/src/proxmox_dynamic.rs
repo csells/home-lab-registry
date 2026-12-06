@@ -55,6 +55,37 @@ impl Shape {
     }
 }
 
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct LeaseImage {
+    pub version: String,
+    pub sha256: String,
+    pub file: std::path::PathBuf,
+}
+
+impl LeaseImage {
+    fn open(value: &Value) -> Result<Option<Self>, Rejected> {
+        if value.is_null() {
+            return Ok(None);
+        }
+        let version = value["version"].as_str().filter(|v| identifier(v)).ok_or_else(invalid)?;
+        let sha256 = value["sha256"].as_str().filter(|v| hex(v, 64)).ok_or_else(invalid)?;
+        let file = value["file"]
+            .as_str()
+            .filter(|path| path.starts_with('/'))
+            .ok_or_else(invalid)?;
+        Ok(Some(Self {
+            version: version.to_owned(),
+            sha256: sha256.to_owned(),
+            file: file.into(),
+        }))
+    }
+
+    /// The marker an installed template carries in its description.
+    pub fn marker(&self) -> String {
+        format!("sha256={}", self.sha256)
+    }
+}
+
 #[derive(Clone)]
 pub(crate) struct DynamicScope {
     pub storage: String,
@@ -74,6 +105,9 @@ pub(crate) struct DynamicScope {
     /// Several leases share the Proxmox pool; each owns only its guest ID.
     pub shared_pool: bool,
     inventory_command: Option<Vec<String>>,
+    /// The versioned lease image the host's template must carry. The image is
+    /// built once and installed on every host by `lab-allocator --install-images`.
+    pub image: Option<LeaseImage>,
     qualification: Option<Value>,
     pub online_disk_growth: bool,
 }
@@ -356,6 +390,7 @@ impl DynamicScope {
             thin,
             shared_pool: false,
             inventory_command,
+            image: LeaseImage::open(&settings["image"])?,
             qualification,
             online_disk_growth: settings
                 .get("online_disk_growth")
@@ -448,6 +483,17 @@ impl DynamicScope {
             return Err(template_changed(
                 "The enrolled clean DHCP template could not be verified.",
             ));
+        }
+        if let Some(image) = &self.image {
+            let installed = config["description"]
+                .as_str()
+                .is_some_and(|text| text.split_whitespace().any(|word| word == image.marker()));
+            if !installed {
+                return Err(template_changed(&format!(
+                    "This host's lease template is not image {}; run lab-allocator --install-images.",
+                    image.version
+                )));
+            }
         }
         if let Some(qualification) = &self.qualification {
             let mut clean = config.clone();
