@@ -11,8 +11,7 @@ use std::{
 use clap::Parser;
 use lab_allocator::{
     bounded_command,
-    task_client::{TaskClient, store_task_token},
-    task_resume::discover,
+    task_client::{TaskClient, discover, store_task_token},
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -22,7 +21,7 @@ const TOKEN: &str = "task.token";
 const MANIFEST: &str = "session.json";
 
 #[derive(Parser)]
-#[command(about = "Prepare the scoped access files for a fresh or resumed task.")]
+#[command(about = "Prepare the scoped access files for a task.")]
 struct Options {
     configuration: PathBuf,
     task: String,

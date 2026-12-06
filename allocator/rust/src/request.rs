@@ -2,7 +2,7 @@ use std::collections::BTreeSet;
 
 use serde_json::{Value, json};
 
-use crate::{Rejected, lifecycle::duration, protocol::{APPLE, LINUX, public_key}, tokens::hex};
+use crate::{Rejected, lifecycle::duration, protocol::{APPLE, LINUX, public_key}};
 
 #[derive(Clone, Debug)]
 pub struct AcquireRequest {
@@ -13,8 +13,6 @@ pub struct AcquireRequest {
     pub requirements: Value,
     pub requirements_explicit: bool,
     pub recipe: Option<String>,
-    pub resume_from: Option<String>,
-    pub checkpoint_id: Option<String>,
     pub reclaim: bool,
     pub reclaim_explicit: bool,
 }
@@ -67,35 +65,15 @@ impl AcquireRequest {
                 ));
             }
         };
-        let resume_from = match &data["resume_from"] {
-            Value::Null => None,
-            Value::String(value) if hex(value, 32) => Some(value.clone()),
-            _ => {
-                return Err(Rejected::new(
-                    "invalid_source",
-                    "Provide the predecessor lease ID.",
-                    400,
-                ));
-            }
-        };
-        if !data["checkpoint_id"].is_null() && resume_from.is_none() {
+        // Older clients could ask to restore a predecessor's checkpoint. Leases
+        // are disposable, so refuse rather than hand back an empty guest.
+        if !data["resume_from"].is_null() || !data["checkpoint_id"].is_null() {
             return Err(Rejected::new(
-                "invalid_source",
-                "Select a predecessor lease for this checkpoint.",
-                400,
+                "resume_unavailable",
+                "Leases are disposable and keep no checkpoints. Acquire a fresh lease.",
+                422,
             ));
         }
-        let checkpoint_id = match &data["checkpoint_id"] {
-            Value::Null => None,
-            Value::String(value) if hex(value, 32) => Some(value.clone()),
-            _ => {
-                return Err(Rejected::new(
-                    "invalid_checkpoint",
-                    "A checkpoint ID must be 32 lowercase hex characters.",
-                    400,
-                ));
-            }
-        };
         Ok(Self {
             task,
             request_key,
@@ -103,8 +81,6 @@ impl AcquireRequest {
             ssh_key,
             requirements,
             recipe,
-            resume_from,
-            checkpoint_id,
             reclaim,
             requirements_explicit: data.get("requirements").is_some(),
             reclaim_explicit: data.get("reclaim_on_expiry").is_some(),
@@ -131,7 +107,7 @@ impl AcquireRequest {
         }
         Err(Rejected::new(
             "reclamation_required",
-            "Every new lease uses checkpoint-gated reclamation.",
+            "Every new lease is reclaimed when it expires.",
             422,
         ))
     }

@@ -1,7 +1,7 @@
 use rusqlite::{Connection, OptionalExtension, Row, params, types::ValueRef};
 use serde_json::{Map, Value, json};
 
-use crate::{LeasePhase, Rejected, review::recoverable, tokens::hex};
+use crate::{LeasePhase, Rejected, tokens::hex};
 
 pub(crate) fn sqlite_json(row: &Row<'_>) -> rusqlite::Result<Value> {
     let mut result = Map::new();
@@ -69,63 +69,4 @@ pub(crate) fn lease(db: &Connection, id: &str, owner: Option<&str>) -> Result<Va
 
 pub(crate) fn phase(row: &Value) -> Result<LeasePhase, Rejected> {
     serde_json::from_value(row["phase"].clone()).map_err(|_| invalid_data())
-}
-
-pub(crate) fn selected_receipt(
-    db: &Connection,
-    row: &Value,
-    checkpoint: Option<&str>,
-) -> Result<Value, Rejected> {
-    match checkpoint {
-        None => stored(&row["checkpoint"]),
-        Some(checkpoint) if hex(checkpoint, 32) => {
-            let Some(raw) = db
-                .query_row(
-                    "SELECT receipt FROM incremental_checkpoint WHERE lease_id=? AND id=?",
-                    params![text(row, "id")?, checkpoint],
-                    |row| row.get::<_, Option<String>>(0),
-                )
-                .optional()?
-            else {
-                return Err(no_checkpoint());
-            };
-            stored(&json!(raw))
-        }
-        _ => Err(Rejected::new(
-            "invalid_checkpoint",
-            "A checkpoint ID must be 32 lowercase hex characters.",
-            400,
-        )),
-    }
-}
-
-pub(crate) fn no_checkpoint() -> Rejected {
-    Rejected::new(
-        "checkpoint_unavailable",
-        "No retained checkpoint is available for this lease.",
-        404,
-    )
-}
-
-pub(crate) fn available_receipt(
-    db: &Connection,
-    row: &Value,
-    checkpoint: Option<&str>,
-    now: f64,
-    ticket_held: bool,
-) -> Result<Value, Rejected> {
-    let receipt = selected_receipt(db, row, checkpoint)?;
-    let id = text(row, "id")?;
-    let phase = text(row, "phase")?;
-    let available = recoverable(db, id, checkpoint, phase, now, &receipt)?;
-    let held = ticket_held
-        && receipt["storage_managed"] == true
-        && (checkpoint.is_some() || phase == "released")
-        && receipt["purge_claim"].is_null()
-        && receipt["purged_at"].is_null();
-    if available || held {
-        Ok(receipt)
-    } else {
-        Err(no_checkpoint())
-    }
 }

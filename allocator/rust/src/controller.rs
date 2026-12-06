@@ -9,17 +9,12 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::{
-    AcquireRequest, CheckpointStore, GuestScope, LeasePhase, Ledger, Lifecycle, Provider,
-    ProviderKind, ReclaimAction, Rejected, Slot, TaskCredentials, lease_inventory,
+    AcquireRequest, GuestScope, LeasePhase, Ledger, Lifecycle, Provider, ProviderKind,
+    ReclaimAction, Rejected, Slot, TaskCredentials, lease_inventory,
     protocol::LINUX,
     provider::unavailable,
-    rows::{
-        available_receipt, invalid_data, lease, no_checkpoint, phase, sqlite_json, stored, text,
-    },
+    rows::{invalid_data, lease, phase, sqlite_json, stored, text},
 };
-
-pub(crate) const RETENTION: f64 = 30.0 * 86400.0;
-pub(crate) const EXPORT_REVIEW: f64 = 86400.0;
 
 type Generation = Box<dyn FnMut() -> Result<String, Rejected> + Send>;
 
@@ -28,12 +23,7 @@ pub struct Controller {
     provider: Provider,
     slots: BTreeMap<String, Slot>,
     dependencies: Value,
-    pub(crate) reclaim: bool,
     pub(crate) grace: f64,
-    pub(crate) upload: Option<String>,
-    pub(crate) recovery: Option<String>,
-    pub(crate) alerts: bool,
-    pub(crate) purge: bool,
     pub(crate) task_ttl: u64,
     pub(crate) principals: BTreeSet<String>,
 }
@@ -63,26 +53,13 @@ fn conflict() -> Rejected {
 }
 
 fn replay_matches(request: &AcquireRequest, row: &Value) -> Result<(), Rejected> {
-    let point = stored(&row["resume_point"])?;
-    if point["lease"] != json!(request.resume_from)
-        || point["requested_checkpoint"] != json!(request.checkpoint_id)
-    {
-        return Err(Rejected::new(
-            "request_key_conflict",
-            "This request key identifies another recovery source.",
-            409,
-        ));
-    }
-    let requirements = if request.resume_from.is_some() && !request.requirements_explicit {
-        &point["requirements"]
-    } else {
-        &request.requirements
-    };
-    if request
-        .recipe
-        .as_deref()
-        .is_some_and(|recipe| row["recipe"] != recipe)
-        || &stored(&row["requirements"])? != requirements
+    // A key that once resumed a predecessor identifies that recovery, not this request.
+    if !row["resume_point"].is_null()
+        || request
+            .recipe
+            .as_deref()
+            .is_some_and(|recipe| row["recipe"] != recipe)
+        || stored(&row["requirements"])? != request.requirements
         || row["task"] != request.task
         || row["initial_seconds"] != request.seconds
         || row["ssh_key"] != request.ssh_key
@@ -142,10 +119,6 @@ impl Controller {
         let database = path("database")?;
         let witness = path("ledger_witness")?;
         let policy = &private["reclamation"];
-        let recovery = private["recovery"]["endpoint"].as_str().map(str::to_owned);
-        let reclaim = policy["verifier_token_file"].is_string();
-        let purge = policy["purge_expired_checkpoints"] == true;
-        let alerts = policy["alert_token_file"].is_string();
         let grace = policy
             .get("grace_seconds")
             .map_or(Some(7200), Value::as_u64)
@@ -157,15 +130,6 @@ impl Controller {
                     503,
                 )
             })?;
-        if (purge || alerts) && !reclaim
-            || recovery.is_some() != private["recovery"]["worker_token_file"].is_string()
-        {
-            return Err(Rejected::new(
-                "configuration_invalid",
-                "Allocator recovery credentials are incomplete.",
-                503,
-            ));
-        }
         let task_ttl = private
             .get("task_credential_max_seconds")
             .map_or(Some(86400), Value::as_u64)
@@ -180,9 +144,6 @@ impl Controller {
         let principals = private["client_tokens"]
             .as_object()
             .map_or_else(BTreeSet::new, |map| map.keys().cloned().collect());
-        let upload = recovery
-            .clone()
-            .filter(|_| private["recovery"]["accept_uploads"] == true);
         let dependencies = private
             .get("dependency_bindings")
             .cloned()
@@ -213,12 +174,7 @@ impl Controller {
             ledger,
             provider,
             slots,
-            reclaim,
             grace: grace as f64,
-            upload,
-            recovery,
-            alerts,
-            purge,
             task_ttl,
             principals,
             dependencies,
@@ -326,8 +282,7 @@ impl Controller {
             .values()
             .map(|slot| &slot.recipe)
             .collect::<BTreeSet<_>>();
-        let mut response = json!({"api_version":1,"recipe":LINUX,"recipes":recipes,"observed_at":now(),"slots":slots,
-            "checkpoint_limits":crate::http::checkpoint_limits()});
+        let mut response = json!({"api_version":1,"recipe":LINUX,"recipes":recipes,"observed_at":now(),"slots":slots});
         if slots.len() == 1 {
             if slots[0]["capabilities"].is_null() {
                 return Err(Rejected::new(
@@ -411,38 +366,8 @@ impl Controller {
         Ok(Value::Object(leases))
     }
 
-    /// Disks of every active lease, for the capture spool's claim.
-    fn active_disks(&self) -> Result<Vec<i64>, Rejected> {
-        let mut query = self.database().prepare(
-            "SELECT requirements,allocated_disk_mib,pending_disk_mib FROM lease WHERE phase!='released'",
-        )?;
-        let rows = query
-            .query_map([], |row| {
-                Ok((
-                    row.get::<_, String>(0)?,
-                    row.get::<_, Option<i64>>(1)?,
-                    row.get::<_, Option<i64>>(2)?,
-                ))
-            })?
-            .collect::<Result<Vec<_>, _>>()?;
-        Ok(rows
-            .into_iter()
-            .map(|(requirements, allocated, pending)| {
-                let requested = serde_json::from_str::<Value>(&requirements)
-                    .ok()
-                    .and_then(|value| value["disk_mib"].as_i64());
-                [requested, allocated, pending]
-                    .into_iter()
-                    .flatten()
-                    .max()
-                    .unwrap_or_default()
-            })
-            .collect())
-    }
-
     fn select(&self, recipe: &str, requirements: &Value) -> Result<(String, Prepared), Rejected> {
         let busy = self.busy()?;
-        let active_disks = self.active_disks()?;
         let mut choices = Vec::new();
         let mut reasons = BTreeMap::new();
         // One measurement answers for a whole host pool; its other guest IDs
@@ -491,7 +416,7 @@ impl Controller {
                 .call(
                     json!({"action":"prepare","slot_id":id,"requirements":requirements,
                 "clean_rollback":previous,"reservations":self.totals(id)?,
-                "host_leases":self.host_leases(id)?,"active_disks":active_disks}),
+                "host_leases":self.host_leases(id)?}),
                 )
                 .and_then(|prepared| {
                     serde_json::from_value::<Prepared>(prepared).map_err(|_| unavailable())
@@ -545,7 +470,7 @@ impl Controller {
     }
 
     pub fn acquire(&mut self, data: &Value, owner: &str) -> Result<Value, Rejected> {
-        let request = AcquireRequest::parse(data, self.reclaim)?;
+        let request = AcquireRequest::parse(data, true)?;
         let key = request.key(owner);
         let existed = self
             .database()
@@ -560,17 +485,8 @@ impl Controller {
             return self.inspect(text(&row, "id")?, owner);
         }
         request.validate_new()?;
-        let point = match request.resume_from.as_deref() {
-            Some(source) => Some(self.matching_point(source, owner, &request)?),
-            None => None,
-        };
-        let required = point
-            .as_ref()
-            .map_or(&request.requirements, |point| &point["requirements"]);
-        let recipe = point
-            .as_ref()
-            .and_then(|point| point["recipe"].as_str())
-            .unwrap_or_else(|| request.preferred_recipe());
+        let required = &request.requirements;
+        let recipe = request.preferred_recipe();
         self.ledger.verify()?;
         let (slot, prepared) = self.select(recipe, required)?;
         let assigned = uuid::Uuid::new_v4().simple().to_string();
@@ -578,96 +494,14 @@ impl Controller {
         let prior = serde_json::to_string(&prepared.prior_tasks).map_err(|_| invalid_data())?;
         self.ledger.mutate(|tx|{
             tx.execute("INSERT INTO lease (id,request_key,task,initial_seconds,phase,deadline,prior_tasks,owner,ssh_key,
-                reclaim_on_expiry,requirements,resume_point,generation,slot_id,recipe) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                reclaim_on_expiry,requirements,generation,slot_id,recipe) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 params![assigned,key,request.task,request.seconds as i64,prepared.phase,requested_at+request.seconds as f64,
-                    prior,owner,request.ssh_key,1,required.to_string(),point.as_ref().map(Value::to_string),
-                    prepared.generation,slot,recipe])?;
-            if let Some(point)=&point{
-                tx.execute("INSERT INTO restore_hold VALUES (?,?,?)",
-                    params![assigned,text(point,"lease")?,point["checkpoint_id"].as_str()])?;
-            }
+                    prior,owner,request.ssh_key,1,required.to_string(),prepared.generation,slot,recipe])?;
             Ok(())
         })?;
         let row = lease(self.database(), &assigned, Some(owner))?;
         let row = self.dispatch_recorded(&row)?;
         self.public(&row, None)
-    }
-
-    fn matching_point(
-        &self,
-        source: &str,
-        owner: &str,
-        request: &AcquireRequest,
-    ) -> Result<Value, Rejected> {
-        let source_row = lease(self.database(), source, Some(owner))?;
-        if source_row["ssh_key"] == request.ssh_key {
-            return Err(Rejected::new(
-                "new_ssh_key_required",
-                "Generate a fresh SSH key for the replacement.",
-                400,
-            ));
-        }
-        if phase(&source_row)? != LeasePhase::Released {
-            return Err(Rejected::new(
-                "source_active",
-                "Reconnect to the existing lease until reclamation finishes.",
-                409,
-            ));
-        }
-        let requirements = allocation_requirements(&source_row)?;
-        if request.requirements_explicit && request.requirements != requirements {
-            return Err(Rejected::new(
-                "not_matching",
-                "A matching replacement uses the predecessor requirements.",
-                422,
-            ));
-        }
-        if request
-            .recipe
-            .as_deref()
-            .is_some_and(|recipe| source_row["recipe"] != recipe)
-        {
-            return Err(Rejected::new(
-                "not_matching",
-                "A matching replacement uses the predecessor recipe.",
-                422,
-            ));
-        }
-        let candidates = if let Some(key) = &request.checkpoint_id {
-            vec![Some(key.clone())]
-        } else {
-            let mut query = self.database().prepare(
-                "SELECT id FROM incremental_checkpoint WHERE lease_id=? AND receipt IS NOT NULL
-                ORDER BY created_at DESC",
-            )?;
-            let keys = query
-                .query_map([source], |row| row.get::<_, String>(0))?
-                .collect::<Result<Vec<_>, _>>()?;
-            std::iter::once(None)
-                .chain(keys.into_iter().map(Some))
-                .collect()
-        };
-        for candidate in &candidates {
-            match available_receipt(
-                self.database(),
-                &source_row,
-                candidate.as_deref(),
-                now(),
-                false,
-            ) {
-                Ok(receipt) => {
-                    return Ok(
-                        json!({"lease":source,"requested_checkpoint":request.checkpoint_id,
-                    "checkpoint_id":candidate,"sha256":receipt["sha256"],"verified_at":receipt["verified_at"],
-                    "scope":"declared workspace","capture":if candidate.is_some(){"incremental"}else{"final"},
-                    "recipe":source_row["recipe"],"requirements":requirements}),
-                    );
-                }
-                Err(error) if error.code() == "checkpoint_unavailable" => continue,
-                Err(error) => return Err(error),
-            }
-        }
-        Err(no_checkpoint())
     }
 
     pub(crate) fn provider_call(&self, query: Value) -> Result<Value, Rejected> {
@@ -690,8 +524,8 @@ impl Controller {
             "dispatch"
         };
         let mut input = provider_shape(row, action)?;
-        let disposition = stored(&row["export_disposition"])?;
-        input["discard"] = json!(disposition["mode"] == "discard");
+        // Every removal discards the guest; an Apple worker deletes only on this word.
+        input["discard"] = json!(true);
         let result = self.provider.call(input)?;
         let task = result
             .as_str()
@@ -1008,19 +842,9 @@ impl Controller {
 
     fn finish_release(&mut self, row: &Value, rollback: Option<&str>) -> Result<Value, Rejected> {
         let id = text(row, "id")?;
-        let released = now();
-        let retention = released + RETENTION;
-        let mut receipt = stored(&row["checkpoint"])?;
-        if receipt.is_object() {
-            receipt["retain_through"] = json!(retention);
-        }
-        let receipt = (!receipt.is_null()).then(|| receipt.to_string());
         self.ledger.mutate(|tx|{
             tx.execute("UPDATE lease SET phase='released',clean_rollback=?,upstream=NULL,address=NULL,prior_tasks=NULL,
-                checkpoint=?,released_at=? WHERE id=?",params![rollback,receipt,released,id])?;
-            tx.execute("UPDATE incremental_checkpoint SET receipt=json_set(receipt,'$.retain_through',?) WHERE lease_id=? AND receipt IS NOT NULL",
-                params![retention,id])?;
-            tx.execute("DELETE FROM restore_hold WHERE replacement=?",[id])?;
+                released_at=? WHERE id=?",params![rollback,now(),id])?;
             lease(tx,id,None)
         })
     }
@@ -1060,18 +884,12 @@ impl Controller {
 
     pub fn list(&self, owner: &str) -> Result<Value, Rejected> {
         let mut statement = self.database().prepare(
-            "SELECT id,task,phase,deadline,recipe,released_at,resume_point,checkpoint
+            "SELECT id,task,phase,deadline,recipe,released_at
             FROM lease WHERE owner=? ORDER BY phase='released',rowid DESC LIMIT 50",
         )?;
-        let records = statement.query_map([owner], sqlite_json)?;
-        let mut output = Vec::new();
-        for row in records {
-            let row = row?;
-            let point = stored(&row["resume_point"])?;
-            let checkpoint = stored(&row["checkpoint"])?;
-            output.push(json!({"id":row["id"],"task":row["task"],"phase":row["phase"],"deadline":row["deadline"],"recipe":row["recipe"],
-                "released_at":row["released_at"],"predecessor":point["lease"],"final_checkpoint":checkpoint.is_object()&&checkpoint["purged_at"].is_null()}));
-        }
+        let output = statement
+            .query_map([owner], sqlite_json)?
+            .collect::<Result<Vec<_>, _>>()?;
         Ok(json!({"leases":output}))
     }
 
@@ -1081,9 +899,17 @@ impl Controller {
             "prior_tasks",
             "ssh_key",
             "request_key",
+            // Columns of the retired checkpoint and export design; older rows hold them.
+            "resume_point",
+            "restore_completed_at",
             "export_challenge",
             "storage_challenge",
             "export_start_tasks",
+            "export_requested_at",
+            "export_last_attempt_at",
+            "export_failed_at",
+            "export_error",
+            "export_disposition",
             "export_reconciliation",
             "checkpoint",
             "dynamic_guest",
@@ -1114,25 +940,7 @@ impl Controller {
         }
         result["requirements"] = requirements;
         result["status"] = json!(status);
-        result["resume_point"] = stored(&row["resume_point"])?;
         let id = text(row, "id")?;
-        let incremental = CheckpointStore::new(&mut self.ledger).list(id)?;
-        if incremental.as_array().is_some_and(|rows| !rows.is_empty()) {
-            result["incremental_checkpoints"] = incremental;
-        }
-        let mut receipt = stored(&row["checkpoint"])?;
-        if let Some(value) = receipt.as_object_mut() {
-            value.remove("purge_claim");
-            result["checkpoint"] = receipt;
-        }
-        let disposition = stored(&row["export_disposition"])?;
-        if !disposition.is_null() {
-            result["export_disposition"] = disposition;
-        }
-        if let Some(failed) = row["export_failed_at"].as_f64() {
-            result["export_needs_decision"] =
-                json!(row["export_disposition"].is_null() && now() >= failed + EXPORT_REVIEW);
-        }
         if let Some(address) = row["address"].as_str().filter(|_| status != "released") {
             let slot = self.slot(row)?;
             let alias = slot.name.clone().unwrap_or_else(|| format!("lease-{id}"));
@@ -1152,9 +960,7 @@ impl Controller {
 
     pub fn renew(&mut self, id: &str, owner: &str, request: &Value) -> Result<Value, Rejected> {
         let row = lease(self.database(), id, Some(owner))?;
-        let checkpoint = stored(&row["checkpoint"])?;
-        let next =
-            life(&row, &checkpoint)?.renew(request["seconds"].as_u64().unwrap_or(0), now())?;
+        let next = life(&row)?.renew(request["seconds"].as_u64().unwrap_or(0), now())?;
         self.ledger.mutate(|tx| {
             tx.execute("UPDATE lease SET deadline=? WHERE id=?", params![next, id])?;
             Ok(())
@@ -1164,8 +970,7 @@ impl Controller {
 
     pub fn release(&mut self, id: &str, owner: &str, data: &Value) -> Result<Value, Rejected> {
         let row = lease(self.database(), id, Some(owner))?;
-        let checkpoint = stored(&row["checkpoint"])?;
-        let lifecycle = life(&row, &checkpoint)?;
+        let lifecycle = life(&row)?;
         if lifecycle.phase == LeasePhase::Starting
             && lifecycle.reclaim_on_expiry
             && self.slot(&row)?.kind == ProviderKind::Tart
@@ -1208,6 +1013,7 @@ impl Controller {
     /// staging guests; their work belongs in Git or the task's own outputs.
     fn discard(&mut self, row: &Value) -> Result<Value, Rejected> {
         let id = text(row, "id")?;
+        // The recorded decision lets a rolled-back release finish the same removal.
         if row["export_disposition"].is_null() {
             let decision = json!({"mode":"discard","reason":"Leases are released without a capture.","at":now()}).to_string();
             self.ledger.mutate(|tx| {
@@ -1227,9 +1033,6 @@ impl Controller {
     }
 
     pub fn advance(&mut self) -> Result<(), Rejected> {
-        if !self.reclaim {
-            return Ok(());
-        }
         let records = {
             let mut query = self
                 .database()
@@ -1252,9 +1055,8 @@ impl Controller {
     }
 
     fn advance_one(&mut self, row: &Value) -> Result<(), Rejected> {
-        let checkpoint = stored(&row["checkpoint"])?;
         let id = text(row, "id")?;
-        match life(row, &checkpoint)?.advance(now(), self.grace) {
+        match life(row)?.advance(now(), self.grace) {
             ReclaimAction::Inspect => {
                 self.inspect(id, text(row, "owner")?)?;
             }
@@ -1265,23 +1067,15 @@ impl Controller {
         }
         Ok(())
     }
-
-    pub(crate) fn check_source(&mut self, row: &Value) -> Result<Value, Rejected> {
-        self.ledger.verify()?;
-        let mut input = provider_shape(row, "export-source")?;
-        input["start_tasks"] = stored(&row["export_start_tasks"])?;
-        self.provider.call(input)
-    }
 }
 
-fn life<'a>(row: &'a Value, checkpoint: &'a Value) -> Result<Lifecycle<'a>, Rejected> {
+fn life(row: &Value) -> Result<Lifecycle<'_>, Rejected> {
     Ok(Lifecycle {
         phase: phase(row)?,
         reclaim_on_expiry: enrolled(row),
         deadline: row["deadline"].as_f64().ok_or_else(invalid_data)?,
         owner_hold: row["hold_mode"].as_str(),
         reviewer_hold: row["reviewer_hold"].as_str(),
-        checkpoint: (!checkpoint.is_null()).then_some(checkpoint),
     })
 }
 
@@ -1364,7 +1158,7 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn retries_are_bound_to_exact_task_inputs_and_recovery_identity() {
+    fn retries_are_bound_to_exact_task_inputs() {
         let mut request = AcquireRequest {
             task: "same".into(),
             request_key: "key".into(),
@@ -1373,8 +1167,6 @@ mod tests {
             requirements: json!({"memory_mib":8192}),
             requirements_explicit: true,
             recipe: None,
-            resume_from: None,
-            checkpoint_id: None,
             reclaim: true,
             reclaim_explicit: false,
         };
@@ -1387,9 +1179,10 @@ mod tests {
             "request_key_conflict"
         );
         request.seconds = 900;
-        request.resume_from = Some("a".repeat(32));
+        let mut resumed = row.clone();
+        resumed["resume_point"] = json!("{}");
         assert_eq!(
-            replay_matches(&request, &row).unwrap_err().code(),
+            replay_matches(&request, &resumed).unwrap_err().code(),
             "request_key_conflict"
         );
     }

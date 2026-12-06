@@ -1,7 +1,7 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs::{self, File, OpenOptions},
-    io::{self, Seek, Write},
+    io::{self, Read, Seek, Write},
     net::Ipv4Addr,
     os::unix::{
         fs::{DirBuilderExt, MetadataExt},
@@ -16,7 +16,7 @@ use std::{
 
 use axum::{
     Router,
-    body::{Body, to_bytes},
+    body::to_bytes,
     extract::{Request, State},
     http::{StatusCode, header},
     response::{IntoResponse, Response},
@@ -26,7 +26,6 @@ use ipnet::Ipv4Net;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use subtle::ConstantTimeEq;
-use tokio_util::io::ReaderStream;
 
 use crate::{
     Rejected,
@@ -34,8 +33,7 @@ use crate::{
     process::bounded,
     proxmox_dynamic::Shape,
     protocol::public_key,
-    tokens::{hash, hex, valid_token},
-    workspace::{MAX_ARCHIVE, archive_workspace, digest_to},
+    tokens::{hash, hash_bytes, hex, valid_token},
 };
 
 const SHARE: &str = "/Volumes/My Shared Files/workspace";
@@ -58,7 +56,6 @@ struct Settings {
     storage_floor_mib: i64,
     guest_user: String,
     control_token_file: PathBuf,
-    capture_token_file: PathBuf,
     port: u16,
 }
 
@@ -109,8 +106,7 @@ struct Row {
     lease: String,
     operations: BTreeMap<Operation, Outcome>,
     generation: Option<String>,
-    #[serde(default)]
-    captured: bool,
+    /// The allocator's word that the guest is removed without a capture.
     #[serde(default)]
     discard: bool,
     #[serde(default)]
@@ -223,7 +219,6 @@ fn settings_valid(settings: &Settings) -> io::Result<()> {
 struct Worker {
     settings: Settings,
     control: String,
-    capture: String,
     inflight: Mutex<BTreeSet<String>>,
 }
 
@@ -243,16 +238,9 @@ impl Worker {
             }
         };
         let control = token(&settings.control_token_file)?;
-        let capture = token(&settings.capture_token_file)?;
-        if control.as_bytes().ct_eq(capture.as_bytes()).into() {
-            return Err(io::Error::other(
-                "Capture and control require distinct worker roles.",
-            ));
-        }
         Ok(Arc::new(Self {
             settings,
             control,
-            capture,
             inflight: Mutex::default(),
         }))
     }
@@ -422,12 +410,13 @@ impl Worker {
         {
             return Err(template());
         }
-        let config =
-            File::open(self.vm(&settings.template).join("config.json")).map_err(|_| template())?;
-        if digest_to(config, io::sink(), 1024 * 1024)
-            .map_err(|_| template())?
-            .0
-            != settings.template_config_sha256
+        const MAX_CONFIG: u64 = 1024 * 1024;
+        let mut config = Vec::new();
+        File::open(self.vm(&settings.template).join("config.json"))
+            .and_then(|file| file.take(MAX_CONFIG + 1).read_to_end(&mut config))
+            .map_err(|_| template())?;
+        if config.len() as u64 > MAX_CONFIG
+            || hash_bytes(&config) != settings.template_config_sha256
         {
             return Err(template());
         }
@@ -542,7 +531,6 @@ impl Worker {
                 lease: lease.to_owned(),
                 operations: BTreeMap::new(),
                 generation: None,
-                captured: false,
                 discard: false,
                 deleted: false,
             }
@@ -620,7 +608,7 @@ impl Worker {
                 }
             }
             Operation::Delete => {
-                if !(row.captured || row.discard)
+                if !row.discard
                     || !self.guests()?.get(name).is_some_and(|guest| !guest.running)
                 {
                     return Err(Rejected::new(
@@ -822,40 +810,6 @@ impl Worker {
         }
         Ok(())
     }
-
-    fn capture(&self, data: &Value) -> Result<(File, u64), Rejected> {
-        let lease = data["lease"].as_str().ok_or_else(invalid_action)?;
-        let generation = data["generation"].as_str().ok_or_else(identity_changed)?;
-        let name = lease_name(lease)?;
-        let mut row = self.owned(lease, Some(generation))?;
-        if row.operations.get(&Operation::Start) != Some(&Outcome::Done)
-            || !self
-                .guests()?
-                .get(&name)
-                .is_some_and(|guest| !guest.running)
-            || row.operations.get(&Operation::Delete) == Some(&Outcome::Pending)
-        {
-            return Err(Rejected::new(
-                "apple_guest_running",
-                "Stop the exact owned clone before archive capture.",
-                409,
-            ));
-        }
-        let mut output = tempfile::tempfile_in(&self.settings.state).map_err(|_| unverified())?;
-        archive_workspace(&self.workspace(&name).join("project"), &mut output)
-            .map_err(|_| unverified())?;
-        let size = output.stream_position().map_err(|_| unverified())?;
-        if size == 0 || size > MAX_ARCHIVE {
-            return Err(unverified());
-        }
-        output.rewind().map_err(|_| unverified())?;
-        if self.generation(lease)? != generation {
-            return Err(identity_changed());
-        }
-        row.captured = true;
-        self.save(&row).map_err(|_| unverified())?;
-        Ok((output, size))
-    }
 }
 
 pub fn available_bytes(path: &Path) -> io::Result<i64> {
@@ -879,11 +833,6 @@ fn problem(error: Rejected) -> Response {
         axum::Json(json!({"code":error.code(),"reason":error.reason()})),
     )
         .into_response()
-}
-
-enum WorkerResult {
-    Report(Value),
-    Capture(File, u64),
 }
 
 async fn handle(State(worker): State<Arc<Worker>>, request: Request) -> Response {
@@ -914,42 +863,20 @@ async fn handle(State(worker): State<Arc<Worker>>, request: Request) -> Response
     let Some(action) = data["action"].as_str().map(str::to_owned) else {
         return problem(unverified());
     };
-    let capture = action == "capture";
-    let expected = if capture {
-        &worker.capture
-    } else {
-        &worker.control
-    };
     let supplied = headers
         .get(header::AUTHORIZATION)
         .map_or(&[] as &[u8], |value| value.as_bytes());
-    if !bool::from(expected.as_bytes().ct_eq(supplied)) {
+    if !bool::from(worker.control.as_bytes().ct_eq(supplied)) {
         return problem(Rejected::new("unauthorized", "Worker role refused.", 401));
     }
     let result = tokio::task::spawn_blocking(move || {
         let mut inflight = worker.inflight.lock().map_err(|_| unverified())?;
-        if capture {
-            worker
-                .capture(&data)
-                .map(|(file, size)| WorkerResult::Capture(file, size))
-        } else {
-            let value = worker.request(&mut inflight, &data, &action)?;
-            Ok(WorkerResult::Report(
-                json!({"worker":worker.settings.identity,"value":value}),
-            ))
-        }
+        let value = worker.request(&mut inflight, &data, &action)?;
+        Ok(json!({"worker":worker.settings.identity,"value":value}))
     })
     .await;
     match result {
-        Ok(Ok(WorkerResult::Report(value))) => axum::Json(value).into_response(),
-        Ok(Ok(WorkerResult::Capture(file, size))) => (
-            [
-                (header::CONTENT_TYPE, "application/gzip".to_owned()),
-                (header::CONTENT_LENGTH, size.to_string()),
-            ],
-            Body::from_stream(ReaderStream::new(tokio::fs::File::from_std(file))),
-        )
-            .into_response(),
+        Ok(Ok(value)) => axum::Json(value).into_response(),
         Ok(Err(error)) => problem(error),
         Err(_) => problem(unverified()),
     }
@@ -973,57 +900,5 @@ pub async fn run(config: &Path, preflight: bool) -> Result<(), Box<dyn std::erro
         Router::new().route("/", post(handle)).with_state(worker),
     )
     .await?;
-    Ok(())
-}
-
-pub fn fetch_capture(
-    config: &Value,
-    lease: &str,
-    generation: &str,
-    output: impl Write,
-) -> io::Result<()> {
-    use reqwest::{blocking::Client, redirect, retry};
-    let refused = || io::Error::other("Invalid exact workspace identity or worker route.");
-    let endpoint = config["url"]
-        .as_str()
-        .and_then(|value| crate::tart::tunnel(value).ok())
-        .ok_or_else(refused)?;
-    let secret = fs::read_to_string(config["token_file"].as_str().ok_or_else(refused)?)?;
-    let secret = secret.trim();
-    if !hex(lease, 32) || !hex(generation, 64) || !valid_token(secret, 43, 128) {
-        return Err(refused());
-    }
-    let failed = || io::Error::other("The stopped Tart workspace could not be captured.");
-    let client = Client::builder()
-        .no_proxy()
-        .redirect(redirect::Policy::none())
-        .retry(retry::never())
-        .timeout(Duration::from_secs(90))
-        .build()
-        .map_err(|_| failed())?;
-    let response = client
-        .post(endpoint)
-        .bearer_auth(secret)
-        .header(header::CONTENT_TYPE, "application/json")
-        .body(json!({"action":"capture","lease":lease,"generation":generation}).to_string())
-        .send()
-        .map_err(|_| failed())?
-        .error_for_status()
-        .map_err(|_| failed())?;
-    let length = response
-        .content_length()
-        .filter(|bytes| (1..=MAX_ARCHIVE).contains(bytes))
-        .ok_or_else(failed)?;
-    if response
-        .headers()
-        .get(header::CONTENT_TYPE)
-        .is_none_or(|value| value != "application/gzip")
-    {
-        return Err(failed());
-    }
-    let (_, size) = digest_to(response, output, length)?;
-    if size != length {
-        return Err(io::Error::other("Tart workspace stream ended early."));
-    }
     Ok(())
 }

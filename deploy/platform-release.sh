@@ -5,7 +5,7 @@ set -eu
 root=/opt/lab-platform-releases
 target=lab-platform.target
 units="$target lab-registry.service lab-dashboard.service lab-allocator.service"
-binaries='lab-registry lab-dashboard lab-allocator lab-checkpoint-worker lab-lease-exporter lab-lease-alert lab-restore-workspace lab-cold-capture lab-tart-capture'
+binaries='lab-registry lab-dashboard lab-allocator'
 assets='index.html app.css leases.css resource-graph.css dashboard-react.js vendor/elk-worker.min.js'
 
 fail() {

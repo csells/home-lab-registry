@@ -360,29 +360,6 @@ impl ControllerVm {
     }
 }
 
-/// A read-only Proxmox view of one node, used to measure storage that is not a lease host.
-#[derive(Clone)]
-pub(crate) struct AuditApi {
-    api: PinnedApi,
-    pub node: String,
-    token: header::HeaderValue,
-}
-
-impl AuditApi {
-    pub fn open(config: &Value) -> Result<Self, Rejected> {
-        let (_, token) = credential(config_text(config, "token_file")?)?;
-        Ok(Self {
-            api: PinnedApi::open(config)?,
-            node: node(config)?,
-            token,
-        })
-    }
-
-    pub fn get(&self, route: &str) -> Result<Value, Rejected> {
-        PinnedApi::accepted(self.api.request(Method::GET, route, None, &self.token)?)
-    }
-}
-
 #[derive(Clone)]
 pub(crate) struct Proxmox {
     api: PinnedApi,

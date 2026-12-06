@@ -10,18 +10,11 @@ default = ["server"]
 server = ["reqwest/native-tls"]
 
 [dependencies]
-lab-http-transport = { path = "../../crates/http-transport" }
-lab-workspace = { path = "workspace" }
 clap = { version = "4", features = ["derive"] }
 
-tar = "0.4"
-flate2 = "1"
 libc = "0.2"
 libloading = "0.9"
-http-body-util = "0.1"
-shlex = "2"
 ipnet = { version = "2", features = ["serde"] }
-tokio-util = { version = "0.7", features = ["io"] }
 
 wait-timeout = "0.2"
 

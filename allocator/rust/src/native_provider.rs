@@ -8,12 +8,12 @@ use serde_json::{Value, json};
 
 use crate::{
     ProviderKind, Rejected, Slot,
-    capacity::{Capacity, Commitment, MIB, Observation, Pool},
+    capacity::{Capacity, Commitment, Observation, Pool},
     protocol::{APPLE, LINUX, public_key},
     provider::unavailable,
     proxmox::{
-        AuditApi, ControllerVm, CudaDevice, GuestPin, Proxmox, TaskKind, api_id, as_list,
-        config_text, escape, task_matches, truthy, uuid_field,
+        ControllerVm, CudaDevice, GuestPin, Proxmox, TaskKind, api_id,
+        config_text, escape, task_matches, uuid_field,
     },
     proxmox_dynamic::{DynamicScope, Shape, legacy_json},
     request::canonical_requirements,
@@ -25,113 +25,6 @@ pub(crate) struct NativeProvider {
     slots: BTreeMap<String, ProviderSlot>,
     controller: ControllerBinding,
     dependencies: Value,
-    capture: Option<CaptureCapacity>,
-}
-
-/// Where stopped Linux disks are spooled before their workspace is archived.
-/// Captures run one at a time, so the spool must hold the largest lease disk.
-struct CaptureCapacity {
-    spool_dir: Option<std::path::PathBuf>,
-    api: AuditApi,
-    storage: String,
-    spool_volume: String,
-    floor: i64,
-}
-
-impl CaptureCapacity {
-    fn open(config: &Value) -> Result<Self, Rejected> {
-        let api = AuditApi::open(&config["proxmox"])?;
-        let storage = config_text(config, "storage")?.to_owned();
-        let spool_volume = config_text(config, "spool_volume")?.to_owned();
-        let floor = config["minimum_storage_mib"]
-            .as_i64()
-            .filter(|value| *value >= 0)
-            .and_then(|value| value.checked_mul(MIB))
-            .ok_or_else(invalid)?;
-        let spool_dir = match &config["spool_dir"] {
-            Value::Null => None,
-            Value::String(path) if path.starts_with('/') => Some(path.into()),
-            _ => return Err(invalid()),
-        };
-        if !spool_volume.starts_with(&format!("{storage}:")) {
-            return Err(invalid());
-        }
-        Ok(Self {
-            spool_dir,
-            api,
-            storage,
-            spool_volume,
-            floor,
-        })
-    }
-
-    fn covers(&self, node: &str, storage: &str) -> bool {
-        self.api.node == node && self.storage == storage
-    }
-
-    /// Verifies room to capture `disk_mib` while every active lease keeps
-    /// its own capture claim to the spool.
-    fn admit(&self, disk_mib: i64, active: &[i64]) -> Result<(), Rejected> {
-        let refuse = |detail: String| Rejected::new("capture_capacity", detail, 409);
-        let unverified = || {
-            Rejected::new(
-                "capacity_unverified",
-                "Capture spool capacity could not be verified. Try again later.",
-                503,
-            )
-        };
-        let needed = disk_mib.checked_mul(MIB).ok_or_else(unverified)?;
-        if let Some(dir) = &self.spool_dir {
-            let free = crate::available_disk(dir).map_err(|_| unverified())?;
-            if free < needed {
-                return Err(refuse(format!(
-                    "The capture spool has {} MiB free; a {disk_mib} MiB disk needs that much to be captured.",
-                    free.max(0) / MIB
-                )));
-            }
-        }
-        let node = format!("/nodes/{}/storage/{}", self.api.node, escape(&self.storage));
-        let status = self.api.get(&format!("{node}/status")).map_err(|_| unverified())?;
-        let rows = as_list(self.api.get("/cluster/resources?type=vm").map_err(|_| unverified())?)
-            .map_err(|_| unverified())?;
-        let volumes = crate::capacity::configured_volumes(
-            |route| self.api.get(route),
-            &self.api.node,
-            &rows,
-            &self.storage,
-        )?;
-        if !matches!(status["type"].as_str(), Some("lvmthin" | "zfspool")) || !truthy(&status["active"]) {
-            return Err(unverified());
-        }
-        let total = status["total"].as_i64().ok_or_else(unverified)?;
-        let free = status["avail"].as_i64().ok_or_else(unverified)?;
-        let largest = active
-            .iter()
-            .copied()
-            .chain(std::iter::once(disk_mib))
-            .max()
-            .unwrap_or_default()
-            * MIB;
-        let mut committed = 0_i64;
-        for volume in &volumes {
-            committed += if volume["volid"] == self.spool_volume.as_str() {
-                largest
-            } else {
-                volume["size"].as_i64().filter(|size| *size >= 0).ok_or_else(unverified)?
-            };
-        }
-        let spare = free.min(total - committed + largest) - largest;
-        if spare < self.floor {
-            return Err(refuse(format!(
-                "Capturing a {disk_mib} MiB disk would leave {} MiB on {}:{}; it keeps {} MiB in reserve.",
-                spare.max(0) / MIB,
-                self.api.node,
-                self.storage,
-                self.floor / MIB
-            )));
-        }
-        Ok(())
-    }
 }
 
 enum ControllerBinding {
@@ -373,10 +266,6 @@ impl NativeProvider {
             (None, Some(id)) => ControllerBinding::Primary(api_id(id).ok_or_else(invalid)?),
             _ => return Err(invalid()),
         };
-        let capture = config
-            .get("capture_capacity")
-            .map(CaptureCapacity::open)
-            .transpose()?;
         Ok(Self {
             slots,
             controller,
@@ -384,7 +273,6 @@ impl NativeProvider {
                 .get("dependency_bindings")
                 .cloned()
                 .unwrap_or_else(|| json!({})),
-            capture,
         })
     }
 
@@ -423,35 +311,9 @@ impl NativeProvider {
                             409,
                         )
                     })?;
-                if action == "prepare" {
-                    self.admit_capture(slot, &request)?;
-                }
                 slot.call(action, &request, &self.dependencies)
             }
         }
-    }
-}
-
-impl NativeProvider {
-    /// A Linux lease needs spool room for a final capture of its whole disk.
-    fn admit_capture(&self, slot: &ProviderSlot, request: &Value) -> Result<(), Rejected> {
-        let (Some(capture), Worker::Linux(host)) = (&self.capture, &slot.worker) else {
-            return Ok(());
-        };
-        let disk = match host.request_shape(&request["requirements"])? {
-            Some(shape) => shape.disk_mib,
-            None => return Ok(()),
-        };
-        let pooled_here = host.capacity.pool.as_ref().is_some_and(|pool| pool.spool_volume.is_some());
-        if pooled_here && capture.covers(&host.api.node, &host.capacity.storage) {
-            // The host pool's own measurement already holds the spool claim.
-            return Ok(());
-        }
-        let active = request["active_disks"]
-            .as_array()
-            .map(|disks| disks.iter().filter_map(Value::as_i64).collect::<Vec<_>>())
-            .unwrap_or_default();
-        capture.admit(disk, &active)
     }
 }
 
@@ -681,8 +543,7 @@ impl ProviderSlot {
             | "shape"
             | "verify-shape"
             | "prepare-active-grow"
-            | "finish-active-grow"
-            | "export-source" => {
+            | "finish-active-grow" => {
                 let lease = lease(request)?;
                 match &self.worker {
                     Worker::Linux(host) => {
@@ -1112,49 +973,6 @@ impl Linux {
                 }
                 Ok(json!(false))
             }
-            "export-source" => {
-                if api.status(&pin)? != "stopped" {
-                    return Err(export_changed(
-                        "The guest is not stopped. Preserve its disk for review.",
-                    ));
-                }
-                let tasks = api.audit_tasks(&api.guest_id, TaskKind::Start, "50")?;
-                let mut starts = tasks
-                    .iter()
-                    .map(|row| row["upid"].as_str().ok_or_else(unavailable))
-                    .collect::<Result<Vec<_>, _>>()?;
-                starts.sort_unstable();
-                let mut result = if let Some(extra) = request["additional_start"].as_str() {
-                    let matched = tasks.iter().filter(|row| row["upid"] == extra);
-                    let exact_success = matched.count() == 1
-                        && tasks
-                            .iter()
-                            .any(|row| row["upid"] == extra && row["status"] == "OK");
-                    let remaining = starts
-                        .iter()
-                        .copied()
-                        .filter(|task| *task != extra)
-                        .collect::<Vec<_>>();
-                    if !exact_success || request["start_tasks"] != json!(remaining) {
-                        return Err(export_changed(
-                            "The stopped guest history does not match the one reconciled start. Preserve its disk for review.",
-                        ));
-                    }
-                    Ok(json!({"start_tasks":starts}))
-                } else {
-                    export_source(request, json!(starts))
-                }?;
-                if let LinuxMode::Dynamic(scope) = &self.mode {
-                    let shape = scope.default.for_request(&request["requirements"])?;
-                    result["dynamic_source"] = json!([
-                        pin.uuid,
-                        request["generation"],
-                        pin.volume,
-                        shape.disk_mib.to_string()
-                    ]);
-                }
-                Ok(result)
-            }
             _ => Err(unknown_action()),
         }
     }
@@ -1166,22 +984,6 @@ fn unexpected_stop() -> Rejected {
         "The stopped state required for cleanup is unverified.",
         409,
     )
-}
-
-fn export_changed(reason: &str) -> Rejected {
-    Rejected::new("export_source_changed", reason, 409)
-}
-
-fn export_source(request: &Value, tasks: Value) -> Result<Value, Rejected> {
-    if request
-        .get("start_tasks")
-        .is_some_and(|previous| previous != &tasks)
-    {
-        return Err(export_changed(
-            "The guest start history changed. Preserve its disk for review.",
-        ));
-    }
-    Ok(json!({"start_tasks":tasks}))
 }
 
 fn apple(tart: &Tart, action: &str, id: &str, request: &Value) -> Result<Value, Rejected> {
@@ -1274,16 +1076,6 @@ fn apple(tart: &Tart, action: &str, id: &str, request: &Value) -> Result<Value, 
             let key = public_key(&request["ssh_key"])?;
             tart.guest("guest-key", id, generation, json!({"key":key}))?;
             Ok(json!(host_key))
-        }
-        "export-source" => {
-            if tart.guest("status", id, generation, json!({}))? != "stopped" {
-                return Err(export_changed(
-                    "The guest is not stopped. Preserve its workspace for review.",
-                ));
-            }
-            let mut result = export_source(request, json!(tart.tasks("starting", Some(id))?))?;
-            result["workspace_source"] = json!(generation);
-            Ok(result)
         }
         _ => Err(unknown_action()),
     }
