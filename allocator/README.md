@@ -462,6 +462,15 @@ available bytes from the capture worker before enabling a larger disk shape
 or adding another export worker. Host storage free space and the worker's
 mounted spool capacity are separate limits.
 
+Captures run one at a time under the exporter's worker lock, so each capture
+first removes disk images that an earlier, killed capture left in the spool.
+The stopped-disk stream may take 180 seconds plus `seconds_per_gib` (default
+20) per GiB of disk; the exporter's `capture_seconds_per_gib` extends its own
+command timeout the same way. Give the exporter unit a start timeout longer
+than the largest disk's capture. For host pools, put the spool on a
+thin-provisioned volume mounted with `discard` and set `capture_capacity` so
+admission checks it (see [Host pools](#host-pools)).
+
 The reader checks stream completion and size before opening the explicit raw
 image read-only in a network-disabled appliance. The supported recipe has one
 x86-64 Linux root GPT partition with ext4. The reader checks the protected
@@ -686,6 +695,62 @@ operator reservations, use `reserve-capacity --slot SLOT`; requests without
 The exporter uses the lease's recorded slot to select the capture command.
 Only a verified retained checkpoint permits reset. A blocked slot continues to
 own its lease while an independent host can admit work or finish cleanup.
+
+### Host pools
+
+A host pool admits several on-demand Debian leases on one Proxmox node at once,
+each sized by the request and admitted against the host's live headroom. There
+is no per-slot shape limit. Configure `host_pools.NAME` with `guest_ids`
+(`first` and `last`, at most 64 IDs reserved for the pool), `guest_user`,
+`proxmox` (without `guest_id`), `capacity` and `dynamic`. The controller expands
+the pool into one slot per guest ID, named `NAME-ID`, and tries the lowest free
+ID. A pool-only allocator omits the top-level `proxmox` slot and sets
+`controller_vm`.
+
+- `dynamic` names the pool's clean template on the host's thin pool, sets
+  `storage_type` to `lvmthin` and omits `maximum`. Every lease of the pool
+  shares its Proxmox `pool`; each owns only its guest ID.
+- `capacity.storage` is the thin pool. Admission counts the larger of what the
+  host reports and what the ledger has committed for every pool guest, so a
+  lease that is still cloning, stopped or growing keeps its share. Memory is
+  the smaller of available memory and total memory less committed guests.
+  Storage is the smaller of the pool's free data and its size less every
+  volume's provisioned size, so thin overcommit cannot exhaust the pool. A
+  lease waiting for export or deletion keeps only its disk.
+- `capacity.vcpu_commit_percent` (100–1600) bounds committed vCPUs as a
+  percentage of the host's hardware threads. One lease cannot exceed the
+  thread count.
+- `capacity.capture_spool_volume` names a capture spool on the same thin pool.
+  It holds one capture at a time, so admission counts it as the largest lease
+  disk rather than its virtual size.
+- The top-level `capture_capacity` (`proxmox` audit access, `storage`,
+  `spool_volume`, `minimum_storage_mib` and optional local `spool_dir`) checks
+  room to capture each new disk. Admission skips it when the pool's own
+  measurement already holds the spool claim.
+
+Refusals name the limit with numbers, for example `host_cpu`,
+`host_cpu_headroom`, `host_memory_headroom`, `host_storage_headroom`,
+`capture_capacity` or `pool_guest_ids_exhausted`. A configured `maximum` on a
+single-guest scope returns `slot_shape_limit` before headroom is measured.
+
+On the host, install `export_pool_disk.pl` beside `lease-pool-ssh` and give one
+system account an `authorized_keys` entry per key, restricted to the
+controller's address with
+`command="/opt/POOL/lease-pool-ssh FIRST LAST STORAGE"`. Permit sudo for
+`export_pool_disk.pl inventory FIRST LAST STORAGE *` and
+`export_pool_disk.pl read FIRST LAST STORAGE *`. The helper lists only the
+named pool guest's volumes from LVM and streams only a stopped pool guest's
+exact boot volume under its Proxmox lock. Set the pool's `inventory_command`
+to the SSH command ending in `inventory`; the controller appends the guest ID.
+In the exporter, add `pools.NAME` with the same `guest_ids` and a
+`capture_command` whose cold-capture configuration sets `guest_ids`,
+`dynamic_source: true` and a `disk_bytes` and `max_spool_bytes` above the
+largest disk the host can hold.
+
+Grant the mutation token the pool roles used for on-demand clones, with
+`Datastore.AllocateSpace` on the thin pool and `VM.Clone` on the template. The
+audit token needs `Sys.Audit` on the node, `VM.Audit` on `/vms` and
+`Datastore.Audit` on the thin pool, so it can list every volume.
 
 ### On-demand Debian clones
 
