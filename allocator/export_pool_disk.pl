@@ -75,6 +75,18 @@ if ($mode eq 'image') {
     die "Image SHA-256 mismatch\n" unless $digest->hexdigest eq $sha;
     system('/usr/bin/zstd', '-q', '-d', '--sparse', "$work/image.raw.zst", '-o', "$work/image.raw") == 0 or die "Cannot decompress the image\n";
     my $run = sub { system(@_) == 0 or die "Template rebuild failed: $_[0] $_[1]\n" };
+    # Destroying a guest drops its ACL entries, including the allocator's clone
+    # grant; record them and restore them on the rebuilt template.
+    my @grants;
+    if (-e $existing) {
+        my $acl = `pvesh get /access/acl --output-format json`;
+        die "Cannot read template permissions\n" if $?;
+        for my $entry (@{ JSON::PP::decode_json($acl) }) {
+            next unless ($entry->{path} // '') eq "/vms/$template";
+            my $kind = { user => '--users', token => '--tokens', group => '--groups' }->{$entry->{type}} or next;
+            push @grants, [$kind, $entry->{ugid}, $entry->{roleid}, $entry->{propagate} ? 1 : 0];
+        }
+    }
     $run->('qm', 'destroy', $template, '--purge', '1') if -e $existing;
     $run->('qm', 'create', $template, '--name', $template_name, '--memory', '512', '--cores', '1',
         '--cpu', 'host', '--agent', 'enabled=1', '--ostype', 'l26', '--scsihw', 'virtio-scsi-pci',
@@ -85,6 +97,7 @@ if ($mode eq 'image') {
     $run->('qm', 'set', $template, '--scsi0', "$store:vm-$template-disk-0,discard=on,ssd=1",
         '--boot', 'order=scsi0', '--ide2', "$store:cloudinit");
     $run->('qm', 'template', $template);
+    $run->('pveum', 'acl', 'modify', "/vms/$template", $_->[0], $_->[1], '--roles', $_->[2], '--propagate', $_->[3]) for @grants;
     print encode_json({ installed => $version, changed => JSON::PP::true }), "\n";
     exit 0;
 }
