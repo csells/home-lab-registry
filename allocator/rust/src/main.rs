@@ -29,7 +29,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let options = Options::parse();
     if options.install_images {
         let results = tokio::task::spawn_blocking(move || {
-            lab_allocator::images::install_images(&options.configuration).map_err(|error| error.to_string())
+            lab_allocator::images::install_images(&options.configuration)
+                .map_err(|error| error.to_string())
         })
         .await??;
         for line in results {

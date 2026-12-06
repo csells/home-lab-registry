@@ -481,7 +481,13 @@ mod tests {
     fn a_new_capture_removes_only_abandoned_capture_images() {
         let spool = tempfile::tempdir().unwrap();
         let root = spool.path();
-        for dir in ["lease-capture-a", ".tmpOld", ".tmpOther", ".guestfs-992", "libguestfsX"] {
+        for dir in [
+            "lease-capture-a",
+            ".tmpOld",
+            ".tmpOther",
+            ".guestfs-992",
+            "libguestfsX",
+        ] {
             fs::create_dir(root.join(dir)).unwrap();
         }
         fs::write(root.join(".tmpOld/slot.raw"), b"x").unwrap();

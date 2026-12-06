@@ -359,17 +359,12 @@ fn execute(args: Args) -> Result<Value, TaskError> {
             lease,
             discard_disposable_data,
             ..
-        } => scoped(
-            client,
-            &lease,
-            "/release",
-            {
-                // Every release removes the guest without a capture; the flags
-                // remain accepted so existing scripts keep working.
-                let _ = discard_disposable_data;
-                json!({})
-            },
-        ),
+        } => scoped(client, &lease, "/release", {
+            // Every release removes the guest without a capture; the flags
+            // remain accepted so existing scripts keep working.
+            let _ = discard_disposable_data;
+            json!({})
+        }),
         Operation::AssignReviewer { lease, reviewer } => {
             scoped(client, &lease, "/reviewer", json!({"reviewer":reviewer}))
         }
