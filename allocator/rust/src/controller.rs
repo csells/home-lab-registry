@@ -195,7 +195,10 @@ impl Controller {
         let slots = provider.slots()?;
         let unbound = collect_unbound(ledger.connection(), &slots)?;
         for (id, slot) in unbound {
-            if id != "primary" || slot.kind != ProviderKind::Fixed {
+            // A host pool checks each guest ID is free before every clone and
+            // skips an occupied one, so a guest someone else placed in its
+            // range must not stop the allocator from starting.
+            if (id != "primary" || slot.kind != ProviderKind::Fixed) && slot.pool.is_none() {
                 provider.call(json!({"action":"enrollment-check","slot_id":id}))?;
             }
             ledger.mutate(|tx| {
@@ -1484,8 +1487,10 @@ fn administer_ledger(config: &Path, operation: LedgerAdministration<'_>) -> Resu
         }
         LedgerAdministration::Enroll => {
             let key = key()?;
-            for id in slots.keys() {
-                provider.call(json!({"action":"enrollment-check","slot_id":id}))?;
+            for (id, slot) in &slots {
+                if slot.pool.is_none() {
+                    provider.call(json!({"action":"enrollment-check","slot_id":id}))?;
+                }
             }
             Ledger::enroll_for_handoff(
                 database,
