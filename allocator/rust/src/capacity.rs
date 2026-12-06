@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use crate::{
     Rejected,
@@ -17,8 +17,31 @@ pub(crate) struct Capacity {
     storage_floor: i64,
     other_memory: i64,
     protected: BTreeSet<String>,
+    pub node: String,
+    pub pool: Option<HostPool>,
 }
 
+/// Admission settings for a host that runs several on-demand leases at once.
+pub(crate) struct HostPool {
+    /// Every guest ID the pool may assign. Their resources are counted from
+    /// the ledger and the live host, whichever is larger.
+    pub guests: BTreeSet<String>,
+    /// Total vCPUs the host may commit, as a percentage of its hardware threads.
+    vcpu_percent: i64,
+    /// A thin capture spool on the same storage. It holds one capture at a
+    /// time, so it is counted as the largest lease disk, not its virtual size.
+    pub spool_volume: Option<String>,
+}
+
+/// Resources a lease holds on its host, from the ledger.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub(crate) struct Commitment {
+    pub vcpus: i64,
+    pub memory_mib: i64,
+    pub disk_mib: i64,
+}
+
+#[derive(Debug)]
 pub(crate) struct Observation {
     pub shape: Shape,
     pub memory: i64,
@@ -69,7 +92,42 @@ impl Capacity {
             storage_floor: bytes(&config["minimum_storage_mib"]).ok_or_else(invalid)?,
             other_memory: bytes(&config["other_reserved_memory_mib"]).ok_or_else(invalid)?,
             protected,
+            node: String::new(),
+            pool: None,
         })
+    }
+
+    /// Enables multi-lease admission for the guest IDs of one host pool.
+    pub fn enable_pool(&mut self, config: &Value, guests: BTreeSet<String>) -> Result<(), Rejected> {
+        let invalid = || {
+            Rejected::new(
+                "provider_configuration_invalid",
+                "Configure the host pool's vCPU commitment and capture spool.",
+                503,
+            )
+        };
+        let vcpu_percent = config["vcpu_commit_percent"]
+            .as_i64()
+            .filter(|value| (100..=1600).contains(value))
+            .ok_or_else(invalid)?;
+        let spool_volume = match &config["capture_spool_volume"] {
+            Value::Null => None,
+            Value::String(volume)
+                if volume.strip_prefix(&format!("{}:", self.storage)).is_some_and(identifier) =>
+            {
+                Some(volume.clone())
+            }
+            _ => return Err(invalid()),
+        };
+        if guests.is_empty() || guests.iter().any(|id| self.protected.contains(id)) {
+            return Err(invalid());
+        }
+        self.pool = Some(HostPool {
+            guests,
+            vcpu_percent,
+            spool_volume,
+        });
+        Ok(())
     }
 
     fn calculate(
@@ -118,8 +176,9 @@ impl Capacity {
                 return Err(Rejected::new(
                     code,
                     format!(
-                        "This request would leave {} MiB of host {label} headroom; {} MiB is required.",
+                        "This request would leave {} MiB of {label} headroom on {}; the host keeps {} MiB in reserve.",
                         available.max(0) / MIB,
+                        if self.node.is_empty() { "the host" } else { &self.node },
                         minimum / MIB
                     ),
                     409,
@@ -177,7 +236,8 @@ impl Capacity {
                     }
                 }
                 scope.preflight_storage(&store)?;
-                (scope.maximum, requested.unwrap_or(scope.default))
+                let admission = requested.unwrap_or(scope.default);
+                (scope.maximum.unwrap_or(admission), admission)
             }
             Pool::Fixed(pin) => {
                 let slot = slot.ok_or_else(unverified)?;
@@ -240,6 +300,184 @@ impl Capacity {
     }
 }
 
+impl Capacity {
+    /// Measures a multi-lease host. Pool guests count as the larger of what the
+    /// host reports and what the ledger has committed to their leases, so a
+    /// lease that is still cloning or stopped keeps its share.
+    pub fn observe_pool(
+        &self,
+        api: &Proxmox,
+        requested: Option<Shape>,
+        leases: &BTreeMap<String, Commitment>,
+    ) -> Result<Observation, Rejected> {
+        let node = format!("/nodes/{}", api.node);
+        let facts = api
+            .audit(&format!("{node}/status"))
+            .map_err(|_| unverified())?;
+        let rows = as_list(
+            api.audit("/cluster/resources?type=vm")
+                .map_err(|_| unverified())?,
+        )
+        .map_err(|_| unverified())?;
+        let store = api
+            .audit(&format!("{node}/storage/{}/status", escape(&self.storage)))
+            .map_err(|_| unverified())?;
+        let volumes = as_list(
+            api.audit(&format!("{node}/storage/{}/content", escape(&self.storage)))
+                .map_err(|_| unverified())?,
+        )
+        .map_err(|_| unverified())?;
+        self.measure_pool(&api.node, &facts, rows, &store, &volumes, requested, leases)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn measure_pool(
+        &self,
+        node: &str,
+        facts: &Value,
+        rows: Vec<Value>,
+        store: &Value,
+        volumes: &[Value],
+        requested: Option<Shape>,
+        leases: &BTreeMap<String, Commitment>,
+    ) -> Result<Observation, Rejected> {
+        let pool = self.pool.as_ref().ok_or_else(unverified)?;
+        let mut guests = BTreeMap::new();
+        for row in rows {
+            if row["node"] != node {
+                continue;
+            }
+            let id = api_id(&row["vmid"]).ok_or_else(unverified)?;
+            if !matches!(row["status"].as_str(), Some("running" | "stopped"))
+                || guests.insert(id, row).is_some()
+            {
+                return Err(unverified());
+            }
+        }
+        if !self.protected.iter().all(|id| guests.contains_key(id))
+            || leases.keys().any(|id| !pool.guests.contains(id))
+        {
+            return Err(unverified());
+        }
+        if store["type"] != "lvmthin"
+            || !truthy(&store["active"])
+            || !truthy(&store["enabled"])
+            || store.get("shared").is_none_or(truthy)
+        {
+            return Err(unverified());
+        }
+        let threads = positive(&facts["cpuinfo"]["cpus"])?;
+        let total = positive(&facts["memory"]["total"])?;
+        let free = positive(&facts["memory"]["available"])?;
+        let pool_size = positive(&store["total"])?;
+        let pool_free = positive(&store["avail"])?;
+        if free > total || pool_free > pool_size {
+            return Err(unverified());
+        }
+
+        let mut vcpus = 0_i64;
+        let mut memory = 0_i64;
+        for (id, guest) in &guests {
+            let counted = guest["status"] == "running" || self.protected.contains(id);
+            let leased = leases.get(id).copied().unwrap_or_default();
+            if pool.guests.contains(id) {
+                let (cpu, mem) = if guest["status"] == "running" {
+                    (positive(&guest["maxcpu"])?, positive(&guest["maxmem"])?)
+                } else {
+                    (0, 0)
+                };
+                vcpus += cpu.max(leased.vcpus);
+                memory += mem.max(leased.memory_mib * MIB);
+            } else if counted {
+                vcpus += positive(&guest["maxcpu"])?;
+                memory += positive(&guest["maxmem"])?;
+            }
+        }
+        for (id, leased) in leases {
+            if !guests.contains_key(id) {
+                vcpus += leased.vcpus;
+                memory += leased.memory_mib * MIB;
+            }
+        }
+
+        let request = requested.unwrap_or_default();
+        let largest = leases
+            .values()
+            .map(|lease| lease.disk_mib)
+            .chain(std::iter::once(request.disk_mib))
+            .max()
+            .unwrap_or_default()
+            * MIB;
+        let mut provisioned = BTreeMap::<Option<String>, i64>::new();
+        for volume in volumes {
+            let size = volume["size"]
+                .as_i64()
+                .filter(|size| *size >= 0)
+                .ok_or_else(unverified)?;
+            let size = if pool.spool_volume.is_some() && volume["volid"] == json!(pool.spool_volume)
+            {
+                largest
+            } else {
+                size
+            };
+            let owner = api_id(&volume["vmid"]);
+            *provisioned.entry(owner).or_default() += size;
+        }
+        let mut committed = 0_i64;
+        for (owner, size) in &provisioned {
+            committed += match owner {
+                Some(id) if pool.guests.contains(id) => {
+                    (*size).max(leases.get(id).map_or(0, |lease| lease.disk_mib * MIB))
+                }
+                _ => *size,
+            };
+        }
+        for (id, leased) in leases {
+            if !provisioned.contains_key(&Some(id.clone())) {
+                committed += leased.disk_mib * MIB;
+            }
+        }
+
+        let cpu_limit = threads * pool.vcpu_percent / 100;
+        if request.vcpus > threads {
+            return Err(Rejected::new(
+                "host_cpu",
+                format!(
+                    "{node} has {threads} hardware threads; the request asks for {} vCPUs.",
+                    request.vcpus
+                ),
+                409,
+            ));
+        }
+        if vcpus + request.vcpus > cpu_limit {
+            return Err(Rejected::new(
+                "host_cpu_headroom",
+                format!(
+                    "{node} has {} of {cpu_limit} committable vCPUs free; the request asks for {}.",
+                    (cpu_limit - vcpus).max(0),
+                    request.vcpus
+                ),
+                409,
+            ));
+        }
+        let memory_headroom = free.min(total - memory) - self.other_memory - request.memory_mib * MIB;
+        let storage_headroom = pool_free.min(pool_size - committed) - request.disk_mib * MIB;
+        let shape = match requested {
+            Some(shape) => shape,
+            None => Shape {
+                vcpus: threads.min(cpu_limit - vcpus).max(0),
+                memory_mib: ((memory_headroom - self.memory_floor) / MIB).max(0),
+                disk_mib: ((storage_headroom - self.storage_floor) / MIB / 1024 * 1024).max(0),
+            },
+        };
+        Ok(Observation {
+            shape,
+            memory: memory_headroom,
+            storage: storage_headroom,
+        })
+    }
+}
+
 pub(crate) enum Pool<'a> {
     Fixed(&'a GuestPin),
     Dynamic(&'a DynamicScope),
@@ -257,6 +495,8 @@ mod tests {
             storage_floor: 50 * MIB,
             other_memory: 50 * MIB,
             protected: BTreeSet::new(),
+            node: String::new(),
+            pool: None,
         };
         let available = pool
             .calculate(
@@ -278,5 +518,150 @@ mod tests {
             pool.admit(available, [250, 101]).unwrap_err().code(),
             "host_storage_headroom"
         );
+    }
+
+    const GIB: i64 = 1024 * MIB;
+
+    fn bumble(spool: Option<&str>) -> Capacity {
+        let mut pool = Capacity {
+            storage: "local-lvm".into(),
+            memory_floor: 4 * GIB,
+            storage_floor: 20 * GIB,
+            other_memory: 0,
+            protected: BTreeSet::from(["1942".to_owned()]),
+            node: "pve-amd".into(),
+            pool: None,
+        };
+        pool.enable_pool(
+            &json!({"vcpu_commit_percent":200,"capture_spool_volume":spool}),
+            (3100..3104).map(|id| id.to_string()).collect(),
+        )
+        .unwrap();
+        pool
+    }
+
+    fn host() -> (Value, Vec<Value>, Value, Vec<Value>) {
+        let facts = json!({"cpuinfo":{"cpus":16},"memory":{"total":62 * GIB,"available":48 * GIB}});
+        let rows = vec![
+            json!({"node":"pve-amd","vmid":1942,"status":"running","maxcpu":2,"maxmem":4 * GIB}),
+            json!({"node":"pve-amd","vmid":102,"status":"running","maxcpu":4,"maxmem":4 * GIB}),
+            json!({"node":"pve-amd","vmid":9000,"status":"stopped","maxcpu":2,"maxmem":2 * GIB}),
+            json!({"node":"other","vmid":1,"status":"running","maxcpu":64,"maxmem":512 * GIB}),
+        ];
+        let store = json!({"type":"lvmthin","active":1,"enabled":1,"shared":0,
+            "total":389 * GIB,"avail":379 * GIB});
+        let volumes = vec![
+            json!({"volid":"local-lvm:vm-1942-disk-0","vmid":"1942","size":24 * GIB}),
+            json!({"volid":"local-lvm:base-9000-disk-0","vmid":"9000","size":24 * GIB}),
+        ];
+        (facts, rows, store, volumes)
+    }
+
+    fn shape(vcpus: i64, memory_gib: i64, disk_gib: i64) -> Shape {
+        Shape {
+            vcpus,
+            memory_mib: memory_gib * 1024,
+            disk_mib: disk_gib * 1024,
+        }
+    }
+
+    #[test]
+    fn a_host_pool_admits_a_large_lease_from_live_headroom() {
+        let pool = bumble(None);
+        let (facts, rows, store, volumes) = host();
+        let seen = pool
+            .measure_pool("pve-amd", &facts, rows, &store, &volumes, Some(shape(8, 16, 60)), &BTreeMap::new())
+            .unwrap();
+        // Memory: min(48, 62 - 8 committed) - 16 = 32 GiB; storage: min(379, 389 - 48) - 60.
+        assert_eq!(seen.memory, 32 * GIB);
+        assert_eq!(seen.storage, 281 * GIB);
+        assert!(pool.admit((seen.memory, seen.storage), [0, 0]).is_ok());
+    }
+
+    #[test]
+    fn ledger_commitments_count_even_before_the_host_reports_the_guest() {
+        let pool = bumble(None);
+        let (facts, rows, store, volumes) = host();
+        let leases = BTreeMap::from([(
+            "3100".to_owned(),
+            Commitment { vcpus: 8, memory_mib: 40 * 1024, disk_mib: 200 * 1024 },
+        )]);
+        let seen = pool
+            .measure_pool("pve-amd", &facts, rows, &store, &volumes, Some(shape(8, 16, 60)), &leases)
+            .unwrap();
+        // 62 GiB less 4 + 4 + 40 committed leaves 14, short of the 16 requested.
+        assert_eq!(seen.memory, -2 * GIB);
+        assert_eq!(
+            pool.admit((seen.memory, seen.storage), [0, 0]).unwrap_err().code(),
+            "host_memory_headroom"
+        );
+        assert_eq!(seen.storage, (389 - 48 - 200 - 60) * GIB);
+    }
+
+    #[test]
+    fn a_running_pool_guest_counts_once_at_its_larger_size() {
+        let pool = bumble(None);
+        let (facts, mut rows, store, mut volumes) = host();
+        rows.push(json!({"node":"pve-amd","vmid":3101,"status":"running","maxcpu":4,"maxmem":8 * GIB}));
+        volumes.push(json!({"volid":"local-lvm:vm-3101-disk-0","vmid":"3101","size":40 * GIB}));
+        let leases = BTreeMap::from([(
+            "3101".to_owned(),
+            Commitment { vcpus: 4, memory_mib: 8 * 1024, disk_mib: 32 * 1024 },
+        )]);
+        let seen = pool
+            .measure_pool("pve-amd", &facts, rows, &store, &volumes, Some(shape(1, 1, 8)), &leases)
+            .unwrap();
+        // 62 GiB less 4 + 4 + 8 committed leaves 46; the request takes 1.
+        assert_eq!(seen.memory, 45 * GIB);
+        assert_eq!(seen.storage, (389 - 48 - 40 - 8) * GIB);
+    }
+
+    #[test]
+    fn cpu_refusals_name_the_hardware_limit() {
+        let pool = bumble(None);
+        let (facts, rows, store, volumes) = host();
+        let error = pool
+            .measure_pool("pve-amd", &facts, rows.clone(), &store, &volumes, Some(shape(20, 1, 8)), &BTreeMap::new())
+            .unwrap_err();
+        assert_eq!(error.code(), "host_cpu");
+        assert!(error.reason().contains("16 hardware threads"));
+        let leases = BTreeMap::from([(
+            "3100".to_owned(),
+            Commitment { vcpus: 16, memory_mib: 1024, disk_mib: 8192 },
+        )]);
+        let error = pool
+            .measure_pool("pve-amd", &facts, rows, &store, &volumes, Some(shape(16, 1, 8)), &leases)
+            .unwrap_err();
+        // 32 committable = 16 threads at 200%; 2 + 4 + 16 are committed.
+        assert_eq!(error.code(), "host_cpu_headroom");
+        assert!(error.reason().contains("10 of 32"));
+    }
+
+    #[test]
+    fn a_shared_capture_spool_claims_only_the_largest_lease_disk() {
+        let pool = bumble(Some("local-lvm:vm-3099-disk-1"));
+        let (facts, rows, store, mut volumes) = host();
+        volumes.push(json!({"volid":"local-lvm:vm-3099-disk-1","vmid":"3099","size":300 * GIB}));
+        let leases = BTreeMap::from([(
+            "3100".to_owned(),
+            Commitment { vcpus: 1, memory_mib: 1024, disk_mib: 100 * 1024 },
+        )]);
+        let seen = pool
+            .measure_pool("pve-amd", &facts, rows, &store, &volumes, Some(shape(1, 1, 60)), &leases)
+            .unwrap();
+        // The spool holds one capture: the 100 GiB lease, not its 300 GiB size.
+        assert_eq!(seen.storage, (389 - 48 - 100 - 100 - 60) * GIB);
+    }
+
+    #[test]
+    fn capabilities_report_the_live_shape_instead_of_a_fixed_cap() {
+        let pool = bumble(None);
+        let (facts, rows, store, volumes) = host();
+        let seen = pool
+            .measure_pool("pve-amd", &facts, rows, &store, &volumes, None, &BTreeMap::new())
+            .unwrap();
+        assert_eq!(seen.shape.vcpus, 16);
+        assert_eq!(seen.shape.memory_mib, (48 - 4) * 1024);
+        assert_eq!(seen.shape.disk_mib, (389 - 48 - 20) * 1024);
     }
 }

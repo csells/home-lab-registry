@@ -20,7 +20,7 @@ use crate::{
     tokens::{hash, hex},
 };
 
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Shape {
     pub vcpus: i64,
@@ -64,7 +64,12 @@ pub(crate) struct DynamicScope {
     template_uuid: String,
     template_volume: String,
     pub default: Shape,
-    pub maximum: Shape,
+    /// An operator limit for this scope. A host pool normally has none and
+    /// admits any shape its live headroom allows.
+    pub maximum: Option<Shape>,
+    thin: bool,
+    /// Several leases share the Proxmox pool; each owns only its guest ID.
+    pub shared_pool: bool,
     inventory_command: Option<Vec<String>>,
     qualification: Option<Value>,
     pub online_disk_growth: bool,
@@ -286,14 +291,24 @@ impl DynamicScope {
         let template_volume = config_text(settings, "template_volume")?.to_owned();
         let default: Shape =
             serde_json::from_value(settings["default"].clone()).map_err(|_| invalid())?;
-        let maximum: Shape =
-            serde_json::from_value(settings["maximum"].clone()).map_err(|_| invalid())?;
+        let maximum: Option<Shape> = match &settings["maximum"] {
+            Value::Null => None,
+            value => Some(serde_json::from_value(value.clone()).map_err(|_| invalid())?),
+        };
+        let thin = match &settings["storage_type"] {
+            Value::Null => false,
+            value if value == "dir" => false,
+            value if value == "lvmthin" => true,
+            _ => return Err(invalid()),
+        };
+        let positive = default.vcpus > 0 && default.memory_mib > 0 && default.disk_mib > 0;
         if !identifier(storage)
             || !identifier(&template_name)
             || !template_volume.starts_with(&format!("{storage}:"))
-            || !default.fits(maximum)
+            || !positive
+            || maximum.is_some_and(|maximum| !default.fits(maximum) || maximum.disk_mib % 1024 != 0)
             || default.disk_mib % 1024 != 0
-            || maximum.disk_mib % 1024 != 0
+            || (thin && maximum.is_some())
         {
             return Err(invalid());
         }
@@ -332,6 +347,8 @@ impl DynamicScope {
             template_volume,
             default,
             maximum,
+            thin,
+            shared_pool: false,
             inventory_command,
             qualification,
             online_disk_growth: settings
@@ -354,8 +371,12 @@ impl DynamicScope {
             json!(self.template_uuid),
             json!(self.template_volume),
             json!(self.default),
-            json!(self.maximum),
         ];
+        // Legacy single-guest scopes keep their recorded binding unchanged.
+        match self.maximum {
+            Some(maximum) => binding.push(json!(maximum)),
+            None => binding.push(json!({"storage_type":"lvmthin","shared_pool":self.shared_pool})),
+        }
         if let Some(pool) = &self.pool {
             binding.push(json!(pool));
         }
@@ -363,6 +384,42 @@ impl DynamicScope {
             binding.push(qualification.clone());
         }
         binding
+    }
+
+    /// Rejects a shape beyond an operator-configured limit before measuring headroom.
+    pub fn within_limit(&self, shape: Shape) -> Result<Shape, Rejected> {
+        match self.maximum {
+            Some(maximum) if !shape.fits(maximum) => Err(Rejected::new(
+                "slot_shape_limit",
+                format!(
+                    "This slot is limited to {} vCPUs, {} MiB memory and {} MiB disk; the request needs {} vCPUs, {} MiB and {} MiB.",
+                    maximum.vcpus,
+                    maximum.memory_mib,
+                    maximum.disk_mib,
+                    shape.vcpus,
+                    shape.memory_mib,
+                    shape.disk_mib
+                ),
+                409,
+            )),
+            _ => Ok(shape),
+        }
+    }
+
+    fn volume_prefix(&self, guest: &str) -> String {
+        if self.thin {
+            format!("{}:vm-{guest}-disk-", self.storage)
+        } else {
+            format!("{}:{guest}/vm-{guest}-disk-", self.storage)
+        }
+    }
+
+    fn cloud_init_volume(&self, guest: &str) -> String {
+        if self.thin {
+            format!("{}:vm-{guest}-cloudinit", self.storage)
+        } else {
+            format!("{}:{guest}/vm-{guest}-cloudinit.raw", self.storage)
+        }
     }
 
     fn template_route(&self, api: &Proxmox) -> String {
@@ -403,7 +460,7 @@ impl DynamicScope {
 
     pub fn preflight_storage(&self, status: &Value) -> Result<(), Rejected> {
         if self.qualification.is_some()
-            && (status["type"] != "dir"
+            && (status["type"] != if self.thin { "lvmthin" } else { "dir" }
                 || !status["content"]
                     .as_str()
                     .is_some_and(|value| value.split(',').any(|item| item == "images")))
@@ -417,12 +474,16 @@ impl DynamicScope {
         Ok(())
     }
 
-    fn storage_files(&self) -> Result<BTreeSet<String>, Rejected> {
-        let files = command_files(
-            self.inventory_command
-                .as_deref()
-                .ok_or_else(storage_unverified)?,
-        )?;
+    fn storage_files(&self, api: &Proxmox) -> Result<BTreeSet<String>, Rejected> {
+        let mut command = self
+            .inventory_command
+            .clone()
+            .ok_or_else(storage_unverified)?;
+        if self.shared_pool {
+            // The host helper accepts only the enrolled pool's guest IDs.
+            command.push(api.guest_id.clone());
+        }
+        let files = command_files(&command)?;
         if files.len() > 8 {
             return Err(storage_unverified());
         }
@@ -452,12 +513,22 @@ impl DynamicScope {
         if inventory
             .iter()
             .any(|row| api_id(&row["vmid"]).is_some_and(|id| id == api.guest_id))
-            || !self.storage_files()?.is_empty()
+            || !self.storage_files(api)?.is_empty()
         {
             return Err(held());
         }
         if let Some(pool) = &self.pool {
-            if api.get(&format!("/pools/{}", escape(pool)))?["members"] != json!([]) {
+            let members = api.get(&format!("/pools/{}", escape(pool)))?["members"].clone();
+            let occupied = if self.shared_pool {
+                members
+                    .as_array()
+                    .ok_or_else(unavailable)?
+                    .iter()
+                    .any(|member| api_id(&member["vmid"]).is_some_and(|id| id == api.guest_id))
+            } else {
+                members != json!([])
+            };
+            if occupied {
                 return Err(held());
             }
         }
@@ -491,14 +562,9 @@ impl DynamicScope {
     fn attached_volume(&self, api: &Proxmox, config: &Value) -> Result<String, Rejected> {
         let mut boot = Vec::new();
         let mut cloud_init = None;
-        let owned_prefix = format!(
-            "{}:{}/vm-{}-disk-",
-            self.storage, api.guest_id, api.guest_id
-        );
-        let expected_cloud = format!(
-            "{}:{}/vm-{}-cloudinit.raw",
-            self.storage, api.guest_id, api.guest_id
-        );
+        let owned_prefix = self.volume_prefix(&api.guest_id);
+        let expected_cloud = self.cloud_init_volume(&api.guest_id);
+        let suffix = if self.thin { "" } else { ".raw" };
         for (key, value) in config.as_object().ok_or_else(unavailable)? {
             if !numbered(
                 key,
@@ -518,7 +584,7 @@ impl DynamicScope {
             }
             let valid = volume
                 .strip_prefix(&owned_prefix)
-                .and_then(|tail| tail.strip_suffix(".raw"))
+                .and_then(|tail| tail.strip_suffix(suffix))
                 .is_some_and(|suffix| {
                     !suffix.is_empty() && suffix.bytes().all(|byte| byte.is_ascii_digit())
                 });
@@ -534,7 +600,7 @@ impl DynamicScope {
                 "The dynamic recipe requires one enrolled boot volume.",
             ));
         };
-        let mut owned = self.storage_files()?;
+        let mut owned = self.storage_files(api)?;
         if let Some(cloud_init) = cloud_init {
             owned.remove(cloud_init);
         }
@@ -549,14 +615,23 @@ impl DynamicScope {
     pub fn describe(&self, api: &Proxmox, lease: &str) -> Result<Value, Rejected> {
         if let Some(pool) = &self.pool {
             let reply = api.get(&format!("/pools/{}", escape(pool)))?;
-            let exact = reply["members"]
-                .as_array()
-                .filter(|members| members.len() == 1)
-                .is_some_and(|members| {
-                    members[0]["type"] == "qemu"
-                        && members[0]["node"] == api.node
-                        && api_id(&members[0]["vmid"]).is_some_and(|id| id == api.guest_id)
-                });
+            let owned = |member: &Value| {
+                member["type"] == "qemu"
+                    && member["node"] == api.node
+                    && api_id(&member["vmid"]).is_some_and(|id| id == api.guest_id)
+            };
+            let exact = reply["members"].as_array().is_some_and(|members| {
+                if self.shared_pool {
+                    members
+                        .iter()
+                        .filter(|member| api_id(&member["vmid"]).is_some_and(|id| id == api.guest_id))
+                        .count()
+                        == 1
+                        && members.iter().any(owned)
+                } else {
+                    members.len() == 1 && owned(&members[0])
+                }
+            });
             if !exact {
                 return Err(identity_changed(
                     "The allocation pool does not contain exactly the owned clone.",

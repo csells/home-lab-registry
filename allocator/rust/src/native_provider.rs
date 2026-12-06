@@ -8,12 +8,12 @@ use serde_json::{Value, json};
 
 use crate::{
     ProviderKind, Rejected, Slot,
-    capacity::{Capacity, Observation, Pool},
+    capacity::{Capacity, Commitment, MIB, Observation, Pool},
     protocol::{APPLE, LINUX, public_key},
     provider::unavailable,
     proxmox::{
-        ControllerVm, CudaDevice, GuestPin, Proxmox, TaskKind, api_id, config_text, escape,
-        task_matches, uuid_field,
+        AuditApi, ControllerVm, CudaDevice, GuestPin, Proxmox, TaskKind, api_id, as_list,
+        config_text, escape, task_matches, truthy, uuid_field,
     },
     proxmox_dynamic::{DynamicScope, Shape, legacy_json},
     request::canonical_requirements,
@@ -25,6 +25,107 @@ pub(crate) struct NativeProvider {
     slots: BTreeMap<String, ProviderSlot>,
     controller: ControllerBinding,
     dependencies: Value,
+    capture: Option<CaptureCapacity>,
+}
+
+/// Where stopped Linux disks are spooled before their workspace is archived.
+/// Captures run one at a time, so the spool must hold the largest lease disk.
+struct CaptureCapacity {
+    spool_dir: Option<std::path::PathBuf>,
+    api: AuditApi,
+    storage: String,
+    spool_volume: String,
+    floor: i64,
+}
+
+impl CaptureCapacity {
+    fn open(config: &Value) -> Result<Self, Rejected> {
+        let api = AuditApi::open(&config["proxmox"])?;
+        let storage = config_text(config, "storage")?.to_owned();
+        let spool_volume = config_text(config, "spool_volume")?.to_owned();
+        let floor = config["minimum_storage_mib"]
+            .as_i64()
+            .filter(|value| *value >= 0)
+            .and_then(|value| value.checked_mul(MIB))
+            .ok_or_else(invalid)?;
+        let spool_dir = match &config["spool_dir"] {
+            Value::Null => None,
+            Value::String(path) if path.starts_with('/') => Some(path.into()),
+            _ => return Err(invalid()),
+        };
+        if !spool_volume.starts_with(&format!("{storage}:")) {
+            return Err(invalid());
+        }
+        Ok(Self {
+            spool_dir,
+            api,
+            storage,
+            spool_volume,
+            floor,
+        })
+    }
+
+    fn covers(&self, node: &str, storage: &str) -> bool {
+        self.api.node == node && self.storage == storage
+    }
+
+    /// Verifies room to capture `disk_mib` while every active lease keeps
+    /// its own capture claim to the spool.
+    fn admit(&self, disk_mib: i64, active: &[i64]) -> Result<(), Rejected> {
+        let refuse = |detail: String| Rejected::new("capture_capacity", detail, 409);
+        let unverified = || {
+            Rejected::new(
+                "capacity_unverified",
+                "Capture spool capacity could not be verified. Try again later.",
+                503,
+            )
+        };
+        let needed = disk_mib.checked_mul(MIB).ok_or_else(unverified)?;
+        if let Some(dir) = &self.spool_dir {
+            let free = crate::available_disk(dir).map_err(|_| unverified())?;
+            if free < needed {
+                return Err(refuse(format!(
+                    "The capture spool has {} MiB free; a {disk_mib} MiB disk needs that much to be captured.",
+                    free.max(0) / MIB
+                )));
+            }
+        }
+        let node = format!("/nodes/{}/storage/{}", self.api.node, escape(&self.storage));
+        let status = self.api.get(&format!("{node}/status")).map_err(|_| unverified())?;
+        let volumes = as_list(self.api.get(&format!("{node}/content")).map_err(|_| unverified())?)
+            .map_err(|_| unverified())?;
+        if status["type"] != "lvmthin" || !truthy(&status["active"]) {
+            return Err(unverified());
+        }
+        let total = status["total"].as_i64().ok_or_else(unverified)?;
+        let free = status["avail"].as_i64().ok_or_else(unverified)?;
+        let largest = active
+            .iter()
+            .copied()
+            .chain(std::iter::once(disk_mib))
+            .max()
+            .unwrap_or_default()
+            * MIB;
+        let mut committed = 0_i64;
+        for volume in &volumes {
+            committed += if volume["volid"] == self.spool_volume.as_str() {
+                largest
+            } else {
+                volume["size"].as_i64().filter(|size| *size >= 0).ok_or_else(unverified)?
+            };
+        }
+        let spare = free.min(total - committed + largest) - largest;
+        if spare < self.floor {
+            return Err(refuse(format!(
+                "Capturing a {disk_mib} MiB disk would leave {} MiB on {}:{}; it keeps {} MiB in reserve.",
+                spare.max(0) / MIB,
+                self.api.node,
+                self.storage,
+                self.floor / MIB
+            )));
+        }
+        Ok(())
+    }
 }
 
 enum ControllerBinding {
@@ -96,6 +197,10 @@ fn different_generation() -> Rejected {
         "Provider generation differs from the recorded lease. Hold for reconciliation.",
         409,
     )
+}
+
+fn guest_in(id: &str, pool: Option<(&String, &BTreeSet<String>)>) -> bool {
+    pool.is_some_and(|(_, guests)| guests.contains(id))
 }
 
 fn guest_name(id: &str) -> String {
@@ -195,12 +300,52 @@ impl NativeProvider {
         }
         let mut slots = BTreeMap::new();
         let mut nodes = BTreeSet::new();
+        let mut claimed = BTreeSet::new();
         for (id, definition) in definitions {
-            let slot = ProviderSlot::open(definition)?;
-            if !nodes.insert(slot.descriptor.node.clone()) {
+            let slot = ProviderSlot::open(definition, None)?;
+            if !nodes.insert(slot.descriptor.node.clone())
+                || !claimed.insert((slot.descriptor.node.clone(), slot.descriptor.guest_id.clone()))
+            {
                 return Err(invalid());
             }
             slots.insert(id, slot);
+        }
+        if let Some(pools) = config.get("host_pools") {
+            let pools = pools.as_object().ok_or_else(invalid)?;
+            if pools.len() > 8 {
+                return Err(invalid());
+            }
+            for (name, definition) in pools {
+                let valid_name = (1..=20).contains(&name.len())
+                    && name.as_bytes()[0].is_ascii_lowercase()
+                    && name.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit());
+                let range = &definition["guest_ids"];
+                let (Some(first), Some(last)) = (range["first"].as_u64(), range["last"].as_u64())
+                else {
+                    return Err(invalid());
+                };
+                if !valid_name || first < 100 || last < first || last - first >= 64 || last > 999_999_999 {
+                    return Err(invalid());
+                }
+                let guests = (first..=last).map(|id| id.to_string()).collect::<BTreeSet<_>>();
+                let mut pool_nodes = BTreeSet::new();
+                for guest in &guests {
+                    let mut expanded = definition.clone();
+                    expanded["proxmox"]["guest_id"] = json!(guest);
+                    let slot = ProviderSlot::open(&expanded, Some((name, &guests)))?;
+                    pool_nodes.insert(slot.descriptor.node.clone());
+                    let id = format!("{name}-{guest}");
+                    if slots.contains_key(&id)
+                        || !claimed.insert((slot.descriptor.node.clone(), guest.clone()))
+                    {
+                        return Err(invalid());
+                    }
+                    slots.insert(id, slot);
+                }
+                if pool_nodes.len() != 1 {
+                    return Err(invalid());
+                }
+            }
         }
         if !matches!(slots["primary"].worker, Worker::Linux(_)) {
             return Err(invalid());
@@ -213,6 +358,10 @@ impl NativeProvider {
             (None, Some(id)) => ControllerBinding::Primary(api_id(id).ok_or_else(invalid)?),
             _ => return Err(invalid()),
         };
+        let capture = config
+            .get("capture_capacity")
+            .map(CaptureCapacity::open)
+            .transpose()?;
         Ok(Self {
             slots,
             controller,
@@ -220,6 +369,7 @@ impl NativeProvider {
                 .get("dependency_bindings")
                 .cloned()
                 .unwrap_or_else(|| json!({})),
+            capture,
         })
     }
 
@@ -258,14 +408,40 @@ impl NativeProvider {
                             409,
                         )
                     })?;
+                if action == "prepare" {
+                    self.admit_capture(slot, &request)?;
+                }
                 slot.call(action, &request, &self.dependencies)
             }
         }
     }
 }
 
+impl NativeProvider {
+    /// A Linux lease needs spool room for a final capture of its whole disk.
+    fn admit_capture(&self, slot: &ProviderSlot, request: &Value) -> Result<(), Rejected> {
+        let (Some(capture), Worker::Linux(host)) = (&self.capture, &slot.worker) else {
+            return Ok(());
+        };
+        let disk = match host.request_shape(&request["requirements"])? {
+            Some(shape) => shape.disk_mib,
+            None => return Ok(()),
+        };
+        let pooled_here = host.capacity.pool.as_ref().is_some_and(|pool| pool.spool_volume.is_some());
+        if pooled_here && capture.covers(&host.api.node, &host.capacity.storage) {
+            // The host pool's own measurement already holds the spool claim.
+            return Ok(());
+        }
+        let active = request["active_disks"]
+            .as_array()
+            .map(|disks| disks.iter().filter_map(Value::as_i64).collect::<Vec<_>>())
+            .unwrap_or_default();
+        capture.admit(disk, &active)
+    }
+}
+
 impl ProviderSlot {
-    fn open(definition: &Value) -> Result<Self, Rejected> {
+    fn open(definition: &Value, pool: Option<(&String, &BTreeSet<String>)>) -> Result<Self, Rejected> {
         let user = config_text(definition, "guest_user")?.to_owned();
         let (mut identity, descriptor, worker) = if let Some(config) = definition.get("tart") {
             let worker = Tart::open(config)?;
@@ -280,20 +456,34 @@ impl ProviderSlot {
                     node: worker.node.clone(),
                     guest_id: "apple-workspace".to_owned(),
                     kind: ProviderKind::Tart,
+                    pool: None,
                 },
                 Worker::Tart(worker),
             )
         } else {
             let config = &definition["proxmox"];
             let api = Proxmox::open(config, &definition["capacity"])?;
-            let capacity = Capacity::open(&definition["capacity"], &api.guest_id)?;
+            let mut capacity = Capacity::open(&definition["capacity"], &api.guest_id)?;
+            capacity.node = api.node.clone();
             let cuda = config.get("cuda").map(CudaDevice::open).transpose()?;
             if cuda.is_some() && definition.get("dynamic").is_some() {
                 return Err(invalid());
             }
+            if let Some((_, guests)) = pool {
+                if cuda.is_some() || definition.get("dynamic").is_none() {
+                    return Err(invalid());
+                }
+                capacity.enable_pool(&definition["capacity"], guests.clone())?;
+            }
             let (mut identity, mode, kind, host_key, name) =
                 if let Some(settings) = definition.get("dynamic") {
-                    let scope = DynamicScope::open(settings, &api, &capacity.storage)?;
+                    let mut scope = DynamicScope::open(settings, &api, &capacity.storage)?;
+                    scope.shared_pool = pool.is_some();
+                    if pool.is_some() != scope.maximum.is_none()
+                        || (pool.is_some() && (scope.pool.is_none() || guest_in(&scope.template_id, pool)))
+                    {
+                        return Err(invalid());
+                    }
                     (
                         scope.identity(&api),
                         LinuxMode::Dynamic(scope),
@@ -346,6 +536,7 @@ impl ProviderSlot {
                 node: api.node.clone(),
                 guest_id: api.guest_id.clone(),
                 kind,
+                pool: pool.map(|(name, _)| name.clone()),
             };
             (
                 identity,
@@ -393,13 +584,18 @@ impl ProviderSlot {
         allow_running: bool,
         shape: Option<Shape>,
         reserved: Option<[i64; 2]>,
+        request: &Value,
     ) -> Result<Observation, Rejected> {
         match &self.worker {
             Worker::Tart(tart) => tart.capacity(allow_running, reserved.unwrap_or_default()),
             Worker::Linux(host) => {
-                let mut result =
+                let mut result = if host.capacity.pool.is_some() {
+                    let leases = host.commitments(request, None)?;
+                    host.capacity.observe_pool(&host.api, shape, &leases)?
+                } else {
                     host.capacity
-                        .observe(&host.api, host.pool(), require, allow_running, shape)?;
+                        .observe(&host.api, host.pool(), require, allow_running, shape)?
+                };
                 if let Some(reservations) = reserved {
                     (result.memory, result.storage) = host
                         .capacity
@@ -416,7 +612,7 @@ impl ProviderSlot {
                 if let Worker::Linux(host) = &self.worker {
                     host.verify_recipe()?
                 }
-                Ok(self.offers(self.observe(true, true, None, None)?.shape))
+                Ok(self.offers(self.observe(true, true, None, None, request)?.shape))
             }
             "enrollment-check" => {
                 match &self.worker {
@@ -427,7 +623,7 @@ impl ProviderSlot {
             }
             "reservation-capacity" => {
                 let active = request["active"] == true;
-                self.observe(active, active, None, Some(reservations(request)?))?;
+                self.observe(active, active, None, Some(reservations(request)?), request)?;
                 Ok(json!(true))
             }
             "prepare" => {
@@ -435,7 +631,8 @@ impl ProviderSlot {
                     Worker::Linux(host) => host.request_shape(&request["requirements"])?,
                     Worker::Tart(_) => None,
                 };
-                let measured = self.observe(true, false, shape, Some(reservations(request)?))?;
+                let measured =
+                    self.observe(true, false, shape, Some(reservations(request)?), request)?;
                 verify_requirements(
                     &request["requirements"],
                     &self.offers(measured.shape),
@@ -544,9 +741,46 @@ impl Linux {
                         409,
                     ));
                 }
-                Ok(Some(scope.default.for_request(requirements)?))
+                Ok(Some(scope.within_limit(scope.default.for_request(requirements)?)?))
             }
         }
+    }
+
+    /// Ledger commitments of active leases in this host pool, keyed by guest ID.
+    /// `grow` replaces this slot's own disk with a pending larger size.
+    fn commitments(
+        &self,
+        request: &Value,
+        grow: Option<i64>,
+    ) -> Result<BTreeMap<String, Commitment>, Rejected> {
+        let LinuxMode::Dynamic(scope) = &self.mode else {
+            return Err(unavailable());
+        };
+        let mut leases = BTreeMap::new();
+        let Some(rows) = request["host_leases"].as_object() else {
+            return Ok(leases);
+        };
+        for (guest, row) in rows {
+            let shape = scope.default.for_request(&row["requirements"])?;
+            let recorded = ["allocated_disk_mib", "pending_disk_mib"]
+                .iter()
+                .filter_map(|key| row[*key].as_i64())
+                .max()
+                .unwrap_or_default();
+            let mut disk = shape.disk_mib.max(recorded);
+            if let Some(next) = grow.filter(|_| guest == &self.api.guest_id) {
+                disk = disk.max(next);
+            }
+            leases.insert(
+                guest.clone(),
+                Commitment {
+                    vcpus: shape.vcpus,
+                    memory_mib: shape.memory_mib,
+                    disk_mib: disk,
+                },
+            );
+        }
+        Ok(leases)
     }
 
     fn prepare(
@@ -624,7 +858,9 @@ impl Linux {
         let requested = request["target_disk_mib"]
             .as_i64()
             .filter(|size| {
-                *size >= current.disk_mib && *size <= scope.maximum.disk_mib && size % 1024 == 0
+                *size >= current.disk_mib
+                    && scope.maximum.is_none_or(|maximum| *size <= maximum.disk_mib)
+                    && size % 1024 == 0
             })
             .ok_or_else(|| {
                 Rejected::new(
@@ -815,7 +1051,12 @@ impl Linux {
                 let (scope, current, next) = self.active_growth(id, &pin, request)?;
                 scope.verify_shape(api, id, &request["pins"], current)?;
                 let delta = next.disk_mib - current.disk_mib;
-                if delta > 0 {
+                if delta > 0 && self.capacity.pool.is_some() {
+                    let leases = self.commitments(request, Some(next.disk_mib))?;
+                    let measured = self.capacity.observe_pool(api, None, &leases)?;
+                    self.capacity
+                        .admit((measured.memory, measured.storage), reservations(request)?)?;
+                } else if delta > 0 {
                     let [memory, storage] = reservations(request)?;
                     let storage = storage.checked_add(delta).ok_or_else(unavailable)?;
                     let measured = self.capacity.observe(api, self.pool(), false, true, None)?;

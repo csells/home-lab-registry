@@ -407,10 +407,47 @@ struct ExporterSettings {
     verifier_token_file: PathBuf,
     lock_file: PathBuf,
     slots: Option<std::collections::BTreeMap<String, CaptureSlot>>,
+    /// Host pools whose slots are named `{pool}-{guest}`.
+    #[serde(default)]
+    pools: std::collections::BTreeMap<String, CapturePool>,
+    /// Extra capture seconds per GiB of a dynamic disk.
+    #[serde(default = "default_seconds_per_gib")]
+    capture_seconds_per_gib: u64,
     #[serde(flatten)]
     primary: Value,
     #[serde(default)]
     purge_expired_checkpoints: bool,
+}
+
+fn default_seconds_per_gib() -> u64 {
+    10
+}
+
+#[derive(Deserialize)]
+struct GuestRange {
+    first: u64,
+    last: u64,
+}
+
+#[derive(Deserialize)]
+struct CapturePool {
+    guest_ids: GuestRange,
+    capture_command: Vec<String>,
+}
+
+impl CapturePool {
+    /// The capture role for one guest of the pool; always a dynamic capture.
+    fn slot(&self, guest: &str) -> Option<CaptureSlot> {
+        let id = guest.parse::<u64>().ok().filter(|_| !guest.starts_with('0'))?;
+        (self.guest_ids.first..=self.guest_ids.last)
+            .contains(&id)
+            .then(|| CaptureSlot {
+                guest_id: json!(guest),
+                capture_command: self.capture_command.clone(),
+                workspace_capture: false,
+                dynamic_capture: true,
+            })
+    }
 }
 
 #[derive(Deserialize)]
@@ -493,7 +530,14 @@ fn export(
 ) -> Result<Value, StorageError> {
     let slot_id = job.slot_id.as_deref().unwrap_or("primary");
     let default;
-    let slot = if let Some(slots) = &settings.slots {
+    let pooled = slot_id.rsplit_once('-').and_then(|(pool, guest)| {
+        (guest == job.guest_id)
+            .then(|| settings.pools.get(pool)?.slot(guest))
+            .flatten()
+    });
+    let slot = if let Some(slot) = &pooled {
+        Some(slot)
+    } else if let Some(slots) = &settings.slots {
         slots.get(slot_id)
     } else if slot_id == "primary" {
         default = serde_json::from_value(settings.primary.clone())
@@ -506,13 +550,22 @@ fn export(
     let mut capture = capture_command(slot, job)?;
     let storage = &settings.storage;
     let timeout = Duration::from_secs(storage.command_timeout);
+    // A stopped disk streams in time proportional to its size.
+    let disk_gib = job
+        .dynamic_source
+        .as_ref()
+        .and_then(|source| source.get(3)?.parse::<u64>().ok())
+        .map_or(0, |mib| mib.div_ceil(1024));
+    let capture_timeout = Duration::from_secs(
+        storage.command_timeout + disk_gib * settings.capture_seconds_per_gib,
+    );
     let mut archive = temporary()?;
     collect(
         &mut capture,
         None,
         &mut archive,
         storage.max_archive_bytes,
-        timeout,
+        capture_timeout,
         "stopped disk capture",
     )?;
     let mut receipt = store(

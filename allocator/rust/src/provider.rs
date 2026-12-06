@@ -26,6 +26,9 @@ pub struct Slot {
     pub node: String,
     pub guest_id: String,
     pub kind: ProviderKind,
+    /// The host pool this slot belongs to; its slots share one host's capacity.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pool: Option<String>,
 }
 
 pub(crate) fn unavailable() -> Rejected {

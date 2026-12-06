@@ -311,7 +311,9 @@ impl Controller {
         let (reserved_memory, reserved_disk) = self.totals(slot)?;
         let memory_total = memory.checked_add(reserved_memory).ok_or_else(invalid)?;
         let disk_total = disk.checked_add(reserved_disk).ok_or_else(invalid)?;
-        self.provider_call(json!({"action":"reservation-capacity","slot_id":slot,"active":active,"reservations":[memory_total,disk_total]}))?;
+        let host_leases = self.host_leases(slot)?;
+        self.provider_call(json!({"action":"reservation-capacity","slot_id":slot,"active":active,
+            "reservations":[memory_total,disk_total],"host_leases":host_leases}))?;
         let id = uuid::Uuid::new_v4().simple().to_string();
         self.ledger().mutate(|tx|{
             tx.execute("INSERT INTO capacity_reservation(id,owner,request_key,memory_mib,storage_mib,purpose,created_at,slot_id)

@@ -285,7 +285,27 @@ impl Controller {
             .collect::<Vec<_>>();
         let busy = self.busy()?;
         let mut slots = Vec::new();
+        let mut pools = BTreeSet::new();
         for (id, slot) in &self.slots {
+            if let Some(pool) = &slot.pool {
+                // A host pool reports once, measured through its first idle guest ID.
+                if busy.contains(id) || pools.contains(pool) {
+                    continue;
+                }
+                pools.insert(pool.clone());
+                let leased = self.host_slots(id).iter().filter(|other| busy.contains(*other)).count();
+                let observation = self.provider.call(json!({"action":"capabilities","slot_id":id,
+                    "host_leases":self.host_leases(id)?}));
+                match observation {
+                    Ok(mut value) if value.is_object() => {
+                        value["dependencies"] = json!(names);
+                        slots.push(json!({"id":pool,"recipe":slot.recipe,"capabilities":value,
+                            "active_leases":leased,"admission":"assess_at_acquire"}));
+                    }
+                    Ok(_) | Err(_) => slots.push(json!({"id":pool,"admission":"unverified"})),
+                }
+                continue;
+            }
             let observation = self
                 .provider
                 .call(json!({"action":"capabilities","slot_id":id}));
@@ -327,32 +347,130 @@ impl Controller {
             .collect::<Result<_, _>>()?)
     }
 
+    /// Open capacity reservations on the slot's host. Slots of one host pool
+    /// share its capacity, so their reservations are summed.
     pub(crate) fn totals(&self, slot: &str) -> Result<(i64, i64), Rejected> {
-        Ok(self.database().query_row(
-            "SELECT coalesce(sum(memory_mib),0),coalesce(sum(storage_mib),0)
-            FROM capacity_reservation WHERE slot_id=? AND released_at IS NULL",
-            [slot],
-            |row| Ok((row.get(0)?, row.get(1)?)),
-        )?)
+        let (mut memory, mut storage) = (0_i64, 0_i64);
+        for id in self.host_slots(slot) {
+            let (m, s): (i64, i64) = self.database().query_row(
+                "SELECT coalesce(sum(memory_mib),0),coalesce(sum(storage_mib),0)
+                FROM capacity_reservation WHERE slot_id=? AND released_at IS NULL",
+                [&id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )?;
+            memory += m;
+            storage += s;
+        }
+        Ok((memory, storage))
+    }
+
+    /// The slot itself and, for a host pool, every slot of that pool.
+    fn host_slots(&self, slot: &str) -> Vec<String> {
+        match self.slots.get(slot).and_then(|bound| bound.pool.as_ref()) {
+            Some(pool) => self
+                .slots
+                .iter()
+                .filter(|(_, other)| other.pool.as_ref() == Some(pool))
+                .map(|(id, _)| id.clone())
+                .collect(),
+            None => vec![slot.to_owned()],
+        }
+    }
+
+    /// Active leases of the slot's host pool, keyed by their guest ID, so the
+    /// provider can count what each holds before the host shows it.
+    pub(crate) fn host_leases(&self, slot: &str) -> Result<Value, Rejected> {
+        let mut leases = serde_json::Map::new();
+        if self.slots.get(slot).and_then(|bound| bound.pool.as_ref()).is_none() {
+            return Ok(Value::Object(leases));
+        }
+        for id in self.host_slots(slot) {
+            let row: Option<Value> = self
+                .database()
+                .query_row(
+                    "SELECT requirements,allocated_disk_mib,pending_disk_mib FROM lease
+                    WHERE slot_id=? AND phase!='released'",
+                    [&id],
+                    |row| {
+                        Ok(json!({"requirements":row.get::<_, String>(0)?,
+                            "allocated_disk_mib":row.get::<_, Option<i64>>(1)?,
+                            "pending_disk_mib":row.get::<_, Option<i64>>(2)?}))
+                    },
+                )
+                .optional()?;
+            if let Some(mut row) = row {
+                row["requirements"] = serde_json::from_str(row["requirements"].as_str().unwrap_or("{}"))
+                    .map_err(|_| invalid_data())?;
+                leases.insert(self.slots[&id].guest_id.clone(), row);
+            }
+        }
+        Ok(Value::Object(leases))
+    }
+
+    /// Disks of every active lease, for the capture spool's claim.
+    fn active_disks(&self) -> Result<Vec<i64>, Rejected> {
+        let mut query = self.database().prepare(
+            "SELECT requirements,allocated_disk_mib,pending_disk_mib FROM lease WHERE phase!='released'",
+        )?;
+        let rows = query
+            .query_map([], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, Option<i64>>(1)?,
+                    row.get::<_, Option<i64>>(2)?,
+                ))
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows
+            .into_iter()
+            .map(|(requirements, allocated, pending)| {
+                let requested = serde_json::from_str::<Value>(&requirements)
+                    .ok()
+                    .and_then(|value| value["disk_mib"].as_i64());
+                [requested, allocated, pending]
+                    .into_iter()
+                    .flatten()
+                    .max()
+                    .unwrap_or_default()
+            })
+            .collect())
     }
 
     fn select(&self, recipe: &str, requirements: &Value) -> Result<(String, Prepared), Rejected> {
         let busy = self.busy()?;
+        let active_disks = self.active_disks()?;
         let mut choices = Vec::new();
         let mut reasons = BTreeMap::new();
+        // One measurement answers for a whole host pool; its other guest IDs
+        // are tried only when a slot-specific problem refused the first.
+        let mut decided = BTreeSet::new();
         for (id, slot) in &self.slots {
             if recipe != slot.recipe {
                 continue;
             }
+            let key = slot.pool.clone().unwrap_or_else(|| id.clone());
+            if decided.contains(&key) {
+                continue;
+            }
             if busy.contains(id) {
-                reasons.insert(
-                    id,
-                    Rejected::new(
-                        "capacity_exhausted",
-                        "The slot already has an active lease.",
-                        409,
-                    ),
-                );
+                if slot.pool.is_none() {
+                    reasons.insert(
+                        key,
+                        Rejected::new(
+                            "capacity_exhausted",
+                            "The slot already has an active lease.",
+                            409,
+                        ),
+                    );
+                } else {
+                    reasons.entry(key).or_insert_with(|| {
+                        Rejected::new(
+                            "pool_guest_ids_exhausted",
+                            "Every guest ID enrolled for this host pool is leased.",
+                            409,
+                        )
+                    });
+                }
                 continue;
             }
             let previous: Option<String> = self
@@ -368,15 +486,27 @@ impl Controller {
                 .provider
                 .call(
                     json!({"action":"prepare","slot_id":id,"requirements":requirements,
-                "clean_rollback":previous,"reservations":self.totals(id)?}),
+                "clean_rollback":previous,"reservations":self.totals(id)?,
+                "host_leases":self.host_leases(id)?,"active_disks":active_disks}),
                 )
                 .and_then(|prepared| {
                     serde_json::from_value::<Prepared>(prepared).map_err(|_| unavailable())
                 });
             match result {
-                Ok(choice) => choices.push((id.clone(), choice)),
+                Ok(choice) => {
+                    decided.insert(key.clone());
+                    reasons.remove(&key);
+                    choices.push((id.clone(), choice));
+                }
                 Err(error) => {
-                    reasons.insert(id, error);
+                    let guest_specific = matches!(
+                        error.code(),
+                        "dynamic_scope_occupied" | "slot_unavailable" | "dynamic_storage_unverified"
+                    );
+                    if slot.pool.is_none() || !guest_specific {
+                        decided.insert(key.clone());
+                    }
+                    reasons.insert(key, error);
                 }
             }
         }
@@ -393,14 +523,14 @@ impl Controller {
                 422,
             ));
         }
-        if self.slots.len() == 1 {
+        if reasons.len() == 1 {
             return Err(reasons.into_values().next().expect("a refused slot"));
         }
         let details = reasons
             .into_iter()
-            .map(|(id, reason)| format!("{id}: {}", reason.code()))
+            .map(|(id, reason)| format!("{id}: {} — {}", reason.code(), reason.reason()))
             .collect::<Vec<_>>()
-            .join(", ");
+            .join("; ");
         Err(Rejected::new(
             "capacity_exhausted",
             format!("No eligible slot ({details})."),
@@ -844,6 +974,7 @@ impl Controller {
         let mut preflight = provider_shape(&row, "prepare-active-grow")?;
         preflight["target_disk_mib"] = json!(target);
         preflight["reservations"] = json!(self.totals(text(&row, "slot_id")?)?);
+        preflight["host_leases"] = self.host_leases(text(&row, "slot_id")?)?;
         let observed = self.provider.call(preflight)?;
         if observed["current_disk_mib"] == target {
             return self.public(&row, None);

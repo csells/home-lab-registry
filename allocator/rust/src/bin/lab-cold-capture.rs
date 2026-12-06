@@ -29,8 +29,21 @@ struct Options {
 }
 
 #[derive(Deserialize)]
+struct GuestRange {
+    first: u64,
+    last: u64,
+}
+
+#[derive(Deserialize)]
 struct Settings {
+    /// The one guest of a fixed or single-guest slot.
+    #[serde(default)]
     guest_id: Value,
+    /// The guest IDs of a host pool; each capture names its own.
+    guest_ids: Option<GuestRange>,
+    /// Extra seconds the stopped-disk stream may take per GiB of disk.
+    #[serde(default = "default_seconds_per_gib")]
+    seconds_per_gib: u64,
     workspace: String,
     disk_bytes: u64,
     max_spool_bytes: u64,
@@ -41,6 +54,15 @@ struct Settings {
     appliance_memory_mib: Option<u32>,
 }
 
+fn default_seconds_per_gib() -> u64 {
+    10
+}
+
+/// The stream budget grows with the disk so a large disk is not cut off.
+fn source_seconds(disk_bytes: u64, per_gib: u64) -> u64 {
+    180 + disk_bytes.div_ceil(1024 * MIB) * per_gib
+}
+
 fn reject(reason: &str) -> io::Error {
     io::Error::other(reason)
 }
@@ -49,27 +71,28 @@ fn decimal(value: &str) -> bool {
     !value.is_empty() && value.bytes().all(|byte| byte.is_ascii_digit())
 }
 
-fn disk_identity(volume: &str) -> bool {
-    let Some((storage, target)) = volume.split_once(':') else {
-        return false;
+/// The guest ID owning a directory (`store:ID/vm-ID-disk-N.raw`) or
+/// thin-pool (`store:vm-ID-disk-N`) volume.
+fn disk_owner(volume: &str) -> Option<&str> {
+    let (storage, target) = volume.split_once(':')?;
+    let (guest, disk) = match target.split_once('/') {
+        Some((guest, disk)) => (Some(guest), disk.strip_suffix(".raw")?),
+        None => (None, target),
     };
-    let Some((guest, disk)) = target.split_once('/') else {
-        return false;
-    };
-    let Some((id, number)) = disk
-        .strip_prefix("vm-")
-        .and_then(|disk| disk.strip_suffix(".raw"))
-        .and_then(|disk| disk.split_once("-disk-"))
-    else {
-        return false;
-    };
-    !storage.is_empty()
+    let (id, number) = disk.strip_prefix("vm-")?.split_once("-disk-")?;
+    let valid = !storage.is_empty()
         && storage
             .bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
-        && decimal(guest)
+        && guest.is_none_or(|guest| guest == id)
         && decimal(id)
-        && decimal(number)
+        && decimal(number);
+    valid.then_some(id)
+}
+
+#[cfg(test)]
+fn disk_identity(volume: &str) -> bool {
+    disk_owner(volume).is_some()
 }
 
 impl Settings {
@@ -79,7 +102,17 @@ impl Settings {
             .as_str()
             .map(str::to_owned)
             .or_else(|| self.guest_id.as_u64().map(|id| id.to_string()));
-        if expected.as_deref() != Some(&args.guest)
+        let pooled = self.guest_ids.as_ref().is_some_and(|range| {
+            decimal(&args.guest)
+                && !args.guest.starts_with('0')
+                && args
+                    .guest
+                    .parse::<u64>()
+                    .is_ok_and(|id| (range.first..=range.last).contains(&id))
+        });
+        if (expected.is_some() == self.guest_ids.is_some())
+            || (expected.as_deref() != Some(&args.guest) && !pooled)
+            || (self.guest_ids.is_some() && !self.dynamic_source)
             || args.lease.len() != 32
             || !args
                 .lease
@@ -127,7 +160,7 @@ impl Settings {
             .filter(|_| decimal(size) && !size.starts_with('0'))
             .map(|size| size * MIB)
             .ok_or_else(|| reject("Invalid dynamic capture source identity."))?;
-        if !valid_id(hardware) || !valid_id(generation) || !disk_identity(volume) {
+        if !valid_id(hardware) || !valid_id(generation) || disk_owner(volume) != Some(&args.guest) {
             return Err(reject("Invalid dynamic capture source identity."));
         }
         if requested > self.disk_bytes {
@@ -152,8 +185,9 @@ fn spool(settings: &Settings, image: &mut File) -> io::Result<()> {
             "Insufficient temporary space for the configured capture budget.",
         ));
     }
+    let seconds = source_seconds(settings.disk_bytes, settings.seconds_per_gib).to_string();
     let mut source = Command::new("/usr/bin/timeout")
-        .args(["--kill-after=5s", "180"])
+        .args(["--kill-after=5s", &seconds])
         .args(&settings.source_command)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -409,6 +443,9 @@ mod tests {
     #[test]
     fn capture_storage_ids_and_dimensions_are_constrained_before_any_process() {
         assert!(disk_identity("scope-ssd:9730/vm-9730-disk-0.raw"));
+        assert_eq!(disk_owner("local-lvm:vm-3101-disk-0"), Some("3101"));
+        assert_eq!(disk_owner("scope:9730/vm-9731-disk-0.raw"), None);
+        assert_eq!(source_seconds(60 * 1024 * MIB, 10), 780);
         for name in [
             "zfs:9730/vm-9730-disk-0",
             "pool:../../../x",

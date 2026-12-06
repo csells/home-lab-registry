@@ -1,0 +1,7 @@
+#!/bin/sh
+# Forced SSH command for a host-pool helper identity. authorized_keys pins
+# MODE FIRST LAST STORE; the client's words follow as separate arguments,
+# without shell expansion, and the helper validates every one.
+set -f
+[ "$#" -eq 4 ] || exit 64
+exec /usr/bin/sudo -n /usr/local/sbin/export_pool_disk.pl "$1" "$2" "$3" "$4" ${SSH_ORIGINAL_COMMAND}
