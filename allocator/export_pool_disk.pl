@@ -93,16 +93,27 @@ if ($mode eq 'image') {
     };
     my $rebuilt = eval {
         $run->('qm', 'destroy', $template, '--purge', '1') if -e $existing;
+        # A volume the destroyed template left behind (one still held open,
+        # for example) would shift the imported volume's pinned name.
+        # pvesm free reports success even when ZFS refuses a busy volume, so
+        # the listing is checked again afterwards.
+        my $volumes = sub {
+            my $listing = `pvesh get /nodes/$node/storage/$store/content --vmid $template --output-format json`;
+            die "Cannot list the template's volumes\n" if $?;
+            return map { $_->{volid} } @{ JSON::PP::decode_json($listing) };
+        };
+        system('pvesm', 'free', $_) for $volumes->();
+        my @left = $volumes->();
+        die "Volume @left of the old template is still in use; release it and retry\n" if @left;
         $run->('qm', 'create', $template, '--name', $template_name, '--memory', '512', '--cores', '1',
             '--cpu', 'host', '--agent', 'enabled=1', '--ostype', 'l26', '--scsihw', 'virtio-scsi-pci',
             '--net0', "virtio,bridge=$bridge", '--ipconfig0', 'ip=dhcp', '--serial0', 'socket',
             '--vga', 'serial0', '--smbios1', "uuid=$template_uuid",
             '--description', "lease-image $version sha256=$sha");
         $run->('qm', 'disk', 'import', $template, "$work/image.raw", $store, '--format', 'raw');
-        # Attach the volume the import created; a leftover volume of the old
-        # template (for example one still held open) shifts its name.
         my $imported = PVE::QemuConfig->load_config($template)->{unused0} // '';
-        die "The imported image volume was not found\n" unless $imported =~ /^\Q$store\E:vm-$template-disk-[0-9]+$/;
+        die "The image was imported as $imported instead of the pinned volume\n"
+            unless $imported eq "$store:vm-$template-disk-0";
         $run->('qm', 'set', $template, '--scsi0', "$imported,discard=on,ssd=1",
             '--boot', 'order=scsi0', '--ide2', "$store:cloudinit");
         $run->('qm', 'template', $template);
