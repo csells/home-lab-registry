@@ -232,8 +232,8 @@ export phases are discarded. A background sweep (`Lifecycle::advance` in
 `allocator/rust/src/lifecycle.rs`) carries every lease's in-flight provider
 work, including a release's shutdown and delete, to completion without the
 owner polling; only the expiry discard depends on the lease's reclamation
-policy (`tests/lifecycle_contract.rs`). Slots that share a Proxmox endpoint
-share one HTTPS client (`proxmox.rs`).
+policy (`allocator/rust/tests/lifecycle_contract.rs`). Slots that share a Proxmox endpoint
+share one HTTPS client (`allocator/rust/src/proxmox.rs`).
 The controller records intent before provider mutation. Exact guest and
 storage identity, provider task history and an independent ledger witness
 fence cleanup and replacement. Missing and stale witnesses were rejected until
