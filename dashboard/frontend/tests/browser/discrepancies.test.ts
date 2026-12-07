@@ -32,7 +32,7 @@ test("discrepancies count failures and remember reconciliation and paginated lea
         return route.fulfill({ json: {
           as_of: stamp, counts: { current: 1, released: 2 },
           leases: [{ id: task, task, owner: "fixture", phase: current ? "ready" : "released",
-            deadline: stamp + 60, checkpoint_count: 0 }],
+            deadline: stamp + 60, checkpoint_count: more ? 2 : 0 }],
           next_before: current || more ? null : 2,
         } });
       });
@@ -48,10 +48,12 @@ test("discrepancies count failures and remember reconciliation and paginated lea
       await expect(page.locator("#cards")).toContainText("Web");
       await page.locator("#leases-tab").click();
       await expect(page.locator("#leases")).toContainText("Current task");
+      await expect(page.locator("#leases")).not.toContainText("Recovery points");
       await page.getByRole("button", { name: "History 2" }).click();
       await expect(page.locator("#leases")).toContainText("Recent release");
       await page.getByRole("button", { name: "Show more leases" }).click();
       await expect(page.locator("#leases")).toContainText("Older task");
+      await expect(page.locator("#leases article").filter({ hasText: "Older task" })).toContainText("Recovery points2");
       await expect(page.locator("#leases")).toContainText("Recent release");
       await expect(page.locator("#leases")).not.toContainText("Current task");
       assert.deepEqual(errors, []);

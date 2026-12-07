@@ -11,7 +11,8 @@ function LeaseCard({ lease }: { lease: Lease }) {
     lease.reviewer && ['Reviewer', lease.reviewer],
     lease.reviewer_hold && ['Reviewer hold', lease.reviewer_hold + ' · ' + lease.reviewer_reason],
     lease.export_error && ['Export failure', lease.export_error],
-    ['Recovery points', String(lease.checkpoint_count)],
+    // Only leases from releases before checkpoints were removed have any.
+    lease.checkpoint_count > 0 && ['Recovery points', String(lease.checkpoint_count)],
     lease.last_verified_at && ['Last verified', date(lease.last_verified_at)],
     lease.pinned ? ['Latest checkpoint', 'Pinned'] : lease.retained_through && ['Retained until', date(lease.retained_through)],
   ];
