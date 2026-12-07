@@ -49,8 +49,8 @@ registry records the exact release, rollback and encrypted restore evidence.
 
 - [x] `lab-lease-alert.service` failed on every run with "Alert recipient did
   not accept delivery". The worker was retired with the checkpoint machinery
-  in release `1f3f85a8` (2026-12-06); its sender mailbox keeps the delivered
-  alerts.
+  in release `1f3f85a8` (2026-12-06). Its sender mailbox can no longer sign in
+  or send; the account and its mail are kept.
 - [x] The Apple slot reported unverified: nothing listened on the local Tart
   worker tunnel, and the voice relay to the same Mac restarted continuously.
   Both still targeted the Mac's former LAN address. They now target its current
@@ -72,16 +72,20 @@ registry records the exact release, rollback and encrypted restore evidence.
   directories and would have failed the nightly backup after their removal.
   It no longer lists them, and a post-change backup holds the new release,
   ledger and witness (2026-12-06).
-- Prune superseded release directories and dated rollback material on the
-  registry VM and pool hosts once their releases are verified, keeping the
-  previous release. Six superseded release directories, the collector
-  rollback copy and `/var/lib/lab-platform-rollback` remain on the registry
-  VM, and dated rollout material remains under `/root` on VM110 and the pool
-  hosts; several registry records still name them as history.
+- [x] Prune superseded release directories and dated rollback material on the
+  registry VM, keeping the previous release. With the owner's approval, six
+  superseded releases, the collector rollback copy and
+  `/var/lib/lab-platform-rollback` were deleted (2026-12-06); the registry VM
+  keeps the current and previous releases, and the records that named the
+  deleted paths mark them as history. Root-only archives of the retired
+  workers stay as rollback material for the previous release.
+- Delete the empty former lease-checkpoint folder in Google Drive, which the
+  backup grant cannot remove. The owner is deleting it in the Drive UI; then
+  mark it closed in the backup record.
 - Production configures no reservation credential (`reservation_tokens` is
   empty), so capacity reservations are unavailable there. Staging verified
-  them by pool name. Issue an operator reservation credential when a workflow
-  needs one.
+  them by pool name. The owner decided (2026-12-06) to leave them off and
+  issue an operator reservation credential only when a workflow needs one.
 
 ## Deferred verification
 
