@@ -1,5 +1,11 @@
 //! The allocator's pinned HTTPS connection and guest operations for Proxmox.
-use std::{collections::BTreeSet, fs, io::Read, time::Duration};
+use std::{
+    collections::{BTreeSet, HashMap},
+    fs,
+    io::Read,
+    sync::{Mutex, OnceLock},
+    time::Duration,
+};
 
 use reqwest::{Certificate, Method, blocking::Client, header, redirect, retry};
 use serde::{Deserialize, Serialize};
@@ -239,6 +245,23 @@ fn credential(path: &str) -> Result<(String, header::HeaderValue), Rejected> {
     Ok((identity.to_owned(), header))
 }
 
+/// A pinned API endpoint and the trust anchors its client accepts.
+type ClientKey = (String, Vec<u8>);
+
+fn shared<K: Eq + std::hash::Hash, C: Clone>(
+    cache: &Mutex<HashMap<K, C>>,
+    key: K,
+    build: impl FnOnce() -> Result<C, Rejected>,
+) -> Result<C, Rejected> {
+    let mut clients = cache.lock().map_err(|_| unavailable())?;
+    if let Some(client) = clients.get(&key) {
+        return Ok(client.clone());
+    }
+    let client = build()?;
+    clients.insert(key, client.clone());
+    Ok(client)
+}
+
 #[derive(Clone)]
 struct PinnedApi {
     client: Client,
@@ -263,16 +286,22 @@ impl PinnedApi {
         if anchors.is_empty() {
             return Err(invalid_config());
         }
-        let client = Client::builder()
-            .tls_backend_native()
-            .tls_certs_only(anchors)
-            .https_only(true)
-            .no_proxy()
-            .redirect(redirect::Policy::none())
-            .retry(retry::never())
-            .timeout(Duration::from_secs(5))
-            .build()
-            .map_err(|_| unavailable())?;
+        // Each pool guest ID is its own slot, so a host pool opens this API
+        // dozens of times. Every blocking client runs its own thread; slots
+        // that share an endpoint and trust anchors share one client.
+        static CLIENTS: OnceLock<Mutex<HashMap<ClientKey, Client>>> = OnceLock::new();
+        let client = shared(CLIENTS.get_or_init(Default::default), (url.to_string(), pem), || {
+            Client::builder()
+                .tls_backend_native()
+                .tls_certs_only(anchors)
+                .https_only(true)
+                .no_proxy()
+                .redirect(redirect::Policy::none())
+                .retry(retry::never())
+                .timeout(Duration::from_secs(5))
+                .build()
+                .map_err(|_| unavailable())
+        })?;
         Ok(Self {
             client,
             base: format!("{}api2/json", url.as_str()),
@@ -704,5 +733,28 @@ pub(crate) fn as_list(value: Value) -> Result<Vec<Value>, Rejected> {
     match value {
         Value::Array(rows) if rows.iter().all(Value::is_object) => Ok(rows),
         _ => Err(unavailable()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{cell::Cell, collections::HashMap, sync::Mutex};
+
+    use super::shared;
+
+    #[test]
+    fn slots_on_one_endpoint_share_a_client() {
+        let cache = Mutex::new(HashMap::new());
+        let builds = Cell::new(0);
+        let build = || {
+            builds.set(builds.get() + 1);
+            Ok(builds.get())
+        };
+        for _ in 0..64 {
+            assert_eq!(shared(&cache, ("https://a/", vec![1]), build).unwrap(), 1);
+        }
+        assert_eq!(shared(&cache, ("https://b/", vec![1]), build).unwrap(), 2);
+        assert_eq!(shared(&cache, ("https://a/", vec![2]), build).unwrap(), 3);
+        assert_eq!(builds.get(), 3);
     }
 }
