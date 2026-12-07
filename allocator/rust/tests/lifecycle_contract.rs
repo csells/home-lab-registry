@@ -21,8 +21,31 @@ fn expiry_discards_after_grace_unless_held_running_and_finishes_stranded_exports
     assert_eq!(lease.advance(121.0, 20.0), ReclaimAction::Wait);
     lease.reviewer_hold = None;
     assert_eq!(lease.advance(121.0, 20.0), ReclaimAction::Discard);
+    // Finishing a release does not depend on the expiry policy.
     lease.reclaim_on_expiry = false;
+    assert_eq!(lease.advance(121.0, 20.0), ReclaimAction::Discard);
+    lease.phase = LeasePhase::Ready;
     assert_eq!(lease.advance(121.0, 20.0), ReclaimAction::Wait);
+}
+
+#[test]
+fn a_released_lease_finishes_without_its_owner_polling() {
+    for reclaim_on_expiry in [true, false] {
+        for phase in [
+            LeasePhase::Stopping,
+            LeasePhase::Deleting,
+            LeasePhase::Resetting,
+        ] {
+            let lease = Lifecycle {
+                phase,
+                reclaim_on_expiry,
+                deadline: 1_000.0,
+                owner_hold: None,
+                reviewer_hold: None,
+            };
+            assert_eq!(lease.advance(10.0, 20.0), ReclaimAction::Inspect);
+        }
+    }
 }
 
 #[test]

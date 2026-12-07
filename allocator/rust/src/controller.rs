@@ -1062,7 +1062,7 @@ impl Controller {
         let records = {
             let mut query = self
                 .database()
-                .prepare("SELECT * FROM lease WHERE phase!='released' AND reclaim_on_expiry=1")?;
+                .prepare("SELECT * FROM lease WHERE phase!='released'")?;
             query
                 .query_map([], sqlite_json)?
                 .collect::<Result<Vec<_>, _>>()?

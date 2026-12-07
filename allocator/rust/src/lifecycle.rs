@@ -69,19 +69,20 @@ impl Lifecycle<'_> {
     }
 
     pub fn advance(&self, now: f64, grace: f64) -> ReclaimAction {
-        if !self.reclaim_on_expiry {
-            return ReclaimAction::Wait;
-        }
         match self.phase {
+            // Provider work in flight finishes whether or not anyone polls the
+            // lease, so a release frees its guest without the owner watching.
             LeasePhase::Starting
             | LeasePhase::Cloning
             | LeasePhase::Resizing
             | LeasePhase::ResizingActive
             | LeasePhase::Resetting
+            | LeasePhase::Stopping
             | LeasePhase::Deleting
             | LeasePhase::ExportStopping => ReclaimAction::Inspect,
             LeasePhase::Ready
-                if now >= self.deadline + grace
+                if self.reclaim_on_expiry
+                    && now >= self.deadline + grace
                     && ![self.owner_hold, self.reviewer_hold].contains(&Some("running")) =>
             {
                 ReclaimAction::Discard
