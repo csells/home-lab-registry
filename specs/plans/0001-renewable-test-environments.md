@@ -1,6 +1,6 @@
 # Renewable test environments as a home-lab service
 
-Status: active, reconciled 2026-12-06 against main `ede2985` and the
+Status: active, reconciled 2026-12-07 against main and the
 deployed release `1f3f85a8`. Host pools on three Proxmox nodes admit several
 leases at once from live headroom, every lease clones one versioned image built
 from the upstream Debian cloud image with Docker and root, release and expiry
@@ -8,8 +8,10 @@ delete the guest without a capture, and agents on the agent host get task
 credentials from an installed launcher. The 2026-12-06 review findings are
 fixed and the checkpoint machinery is removed. See
 [Decisions and delivery, 2026-12-06](#decisions-and-delivery-2026-12-06).
-Onboarding on runtimes other than a sandboxed bb agent, cross-provider
-acceptance and recovery drills remain open.
+Pi onboarding, model grant isolation, the largest disk, an interrupted
+reset and delegated renewal passed in production on 2026-12-07. Other
+runtimes, the voice grant, cross-provider compatibility, older-backup
+recovery and recipe qualification remain open.
 Windows and physical-device qualification are deferred.
 
 Context: [vision](../vision/home-lab.md), [current architecture](../architecture/current.md).
@@ -464,31 +466,51 @@ registry records each release, its backups and rollback.
   Verify that a refreshed credential retains access to the same task's
   existing lease. Production has an enrolled issuer and verified scoped
   grant issuance. *(2026-12-06: met for a sandboxed bb Claude Code agent on the
-  agent host through the launcher, including refresh with `--reuse`. Other
-  runtimes and hosts remain.)*
+  agent host through the launcher, including refresh with `--reuse`. 2026-12-07:
+  a fresh Pi agent onboarded through the skill and launcher, acquired a
+  production lease, ran Docker in it and released it. Codex is blocked by its
+  usage limit until 2026-12-10. Other runtimes and hosts remain.)*
 - Finish cross-provider schema, quota and API compatibility acceptance.
   Exercise the production voice and model grants with authorized workloads
   and verify isolation from other tasks. Apply the same checks to any
   enrolled production build binding. NativeLink execution was verified
-  through a private staging route.
-- Qualify admission and release together at the largest supported disk shape.
+  through a private staging route. *(2026-12-07: the production model grant
+  answered for the lease that requested `models` and refused with 403 a lease
+  without it, each task using the other's lease, binding reads by another
+  task, and the lease once release began; no credential got 401. The voice
+  grant and schema, quota and API compatibility remain.)*
+- [x] Qualify admission and release together at the largest supported disk shape.
   Check temporary capture capacity before admitting work or expanding recipes.
   When a required resource is constrained, choose another eligible slot when
   possible and report the missing resource immediately otherwise.
   *(2026-12-06: admission now chooses another host's pool and refuses with each
   host's numbers; a 100 GiB lease was admitted, grown and released. Capture
-  capacity no longer applies because release does not capture.)*
+  capacity no longer applies because release does not capture. 2026-12-07:
+  the largest disk that fit, 267264 MiB on a Lynx pool slot, was admitted with
+  a matching guest disk and root filesystem and released in 9 seconds with no
+  volume left; 268288 MiB was refused with each host's numbers.)*
 - Checkpoint size limits, periodic checkpoints and their loss bound were
   dropped on 2026-12-06 with checkpoints; the routes were removed in release
   `1f3f85a8`.
-- Interrupt an actual asynchronous reset and verify admission waits for
-  verified completion.
+- [x] Interrupt an actual asynchronous reset and verify admission waits for
+  verified completion. *(2026-12-07: the allocator restarted one second into a
+  release's guest shutdown. An acquire during the teardown took the next pool
+  ID, the destroy finished after the restart, the lease was then marked
+  released, and a later acquire reused the freed ID.)*
 - Test recovery from an older catalog and ledger backup. Define supported
   reconciliation when every independent witness is lost.
-- Exercise bounded delegated renewal with a real job. Verify that the
+- [x] Exercise bounded delegated renewal with a real job. Verify that the
   maintenance plan reports affected leases and measured overlap capacity, and
   that admission refuses a replacement when both worker generations cannot
-  safely run at once.
+  safely run at once. *(2026-12-07: a job holding only a renewal delegation
+  renewed a production lease every minute in 120-second steps. The deadline
+  stopped at the delegation's end and later renewals were refused with
+  `delegation_unavailable`; the same credential was refused for inspect,
+  release, renew, resize and listing. The lease then waited out the reclaim
+  grace until released. The maintenance plan for the Apple slot reported a
+  replacement with 2180 MiB of memory missing and the blocker
+  `overlap_capacity_unavailable`; unit tests cover overlap, in-place growth and
+  unmeasured spare capacity.)*
 - Version and qualify a newly enrolled recipe. Additional Apple recipes,
   native host admission and concurrency, GUI login and cold host recovery
   have their own acceptance requirements.

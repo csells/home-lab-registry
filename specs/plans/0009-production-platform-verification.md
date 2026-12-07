@@ -1,6 +1,6 @@
 # Production platform verification
 
-Status: active, reconciled 2026-12-06. The combined registry release
+Status: active, reconciled 2026-12-07. The combined registry release
 `1f3f85a8` runs in production and its staging environment has been retired. The live
 registry records the exact release, rollback and encrypted restore evidence.
 
@@ -12,10 +12,14 @@ registry records the exact release, rollback and encrypted restore evidence.
   was dropped on 2026-12-06 with checkpoints: leases are discarded on release,
   so no export can fail or hold a lease. Production authenticated
   refresh, the matching Reconcile now receipt, all configured collector
-  streams and normal checkpoint recovery passed. Verify authenticated session
-  reconnection and live discrepancy appearance and recovery on the production
-  dashboard. Exercise a benign registry change after reconnecting, as tracked
-  under [inventory change delivery](0005-inventory-coverage-and-change-delivery.md).
+  streams and normal checkpoint recovery passed. *(Done 2026-12-07 on the
+  production dashboard in an authenticated browser. Restarting the dashboard
+  showed the reconnecting notice, and the reopened stream cleared it four
+  seconds later. A disposable stopped guest on a pool host appeared as an
+  unregistered guest seven seconds after creation and cleared a second after
+  deletion. A benign registry change reached the open page about a second
+  after the write, as tracked under
+  [inventory change delivery](0005-inventory-coverage-and-change-delivery.md).)*
   Before that decision, a controlled production export failure held the lease,
   delivered an email the operator confirmed receiving, and returned the slot
   after verified checkpoint recovery.
@@ -86,6 +90,14 @@ registry records the exact release, rollback and encrypted restore evidence.
   empty), so capacity reservations are unavailable there. Staging verified
   them by pool name. The owner decided (2026-12-06) to leave them off and
   issue an operator reservation credential only when a workflow needs one.
+
+- [x] The dashboard reported current lease guests on Lynx as unregistered:
+  its lease ownership map named only the first pool host's node, so leases on
+  the two pool hosts added on 2026-12-06 were never matched. Both nodes were
+  added (2026-12-07) and the two lease guests matched their leases. The
+  dashboard also rejected an allocator inventory of more than eight guests, a
+  limit from the fixed slots; the source fix ships with the next platform
+  release.
 
 ## Deferred verification
 

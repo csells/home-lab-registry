@@ -311,7 +311,9 @@ paged and made when the operator opens, refreshes or expands the history.
 The review credential cannot issue leases, retrieve artifacts or change holds.
 
 Set the dashboard's optional `inventory_machines` in `lease-review.json` to a
-map from enrolled Proxmox node names to their registry machine IDs. The existing
+map from enrolled Proxmox node names to their registry machine IDs. Include
+the node of every host pool and dynamic slot: the dashboard skips a lease guest
+on an unmapped node, and reports it as an unregistered guest. The existing
 review credential can read `GET /v1/lease-review?scope=inventory`, which projects
 only the active dynamic clone identities. The dashboard matches each tuple
 against a fresh authenticated host observation and displays a link to leases.
