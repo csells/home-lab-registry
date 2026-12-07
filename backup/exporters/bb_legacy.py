@@ -33,7 +33,7 @@ def message(kind: str, data: dict) -> tuple[str, str] | None:
     return None
 
 
-def captured_assets(db, thread: str, project: str, output: Path, attachments: list[Path], tables: set[str]):
+def captured_assets(db, thread: str, project: str, output: Path | None, attachments: list[Path], tables: set[str]):
     links = []
     missing = []
     if {'project_attachments', 'project_attachment_threads'} <= tables:
@@ -48,12 +48,14 @@ def captured_assets(db, thread: str, project: str, output: Path, attachments: li
                 relative = Path(project) / stored_path
                 found = session_files.states(root, set(), {relative})
                 if relative in found and found[relative].size == size:
-                    session_files.read_exact(root / relative, found[relative], output / destination)
-                    links.append({'path': destination.as_posix(), 'name': original})
+                    digest = session_files.read_exact(
+                        root / relative, found[relative], output / destination if output else None,
+                    )
+                    links.append({'path': destination.as_posix(), 'name': original, 'sha256': digest})
                     break
             else:
                 missing.append({'id': identity, 'name': original, 'bytes': size})
-    if 'retained_event_outputs' in tables:
+    if output is not None and 'retained_event_outputs' in tables:
         for event, value in db.execute('''
             SELECT o.event_id, o.value FROM retained_event_outputs o
             JOIN events e ON e.id = o.event_id WHERE e.thread_id = ? ORDER BY o.event_id
@@ -107,7 +109,8 @@ def export(database: Path, output: Path, attachments: list[Path], previous: dict
     omitted_assets = 0
     captured = 0
     revisions = {}
-    with closing(sqlite3.connect(database.as_uri() + '?mode=ro', uri=True)) as db:
+    with (session_files.sqlite_source_copy(database, output.parent) as source,
+          closing(sqlite3.connect(source.as_uri() + '?mode=ro', uri=True)) as db):
         db.execute('BEGIN')
         tables = {row[0] for row in db.execute("SELECT name FROM sqlite_schema WHERE type='table'")}
         threads = db.execute('''
@@ -122,8 +125,12 @@ def export(database: Path, output: Path, attachments: list[Path], previous: dict
                 raise ValueError('A requested BB thread is absent')
         for count, metadata in enumerate(threads, 1):
             thread, project, provider, title, created, updated, environment, workspace, archived, deleted, visibility = metadata
-            current = revision(db, metadata, tables)
-            if previous.get(thread) == current:
+            project_key = bb_history.identifier(project)
+            attachments_before, missing_before = captured_assets(db, thread, project_key, None, attachments, tables)
+            current = hashlib.sha256(json.dumps(
+                [revision(db, metadata, tables), attachments_before], ensure_ascii=False,
+            ).encode('utf-8')).hexdigest()
+            if not missing_before and previous.get(thread) == current:
                 revisions[thread] = current
                 continue
             folder = output / bb_history.identifier(thread)
@@ -134,7 +141,9 @@ def export(database: Path, output: Path, attachments: list[Path], previous: dict
                            'archivedAt': archived, 'deletedAt': deleted, 'visibility': visibility},
                 'environment': {'path': workspace},
             })
-            links, missing = captured_assets(db, thread, bb_history.identifier(project), folder, attachments, tables)
+            links, missing = captured_assets(db, thread, project_key, folder, attachments, tables)
+            if [link for link in links if 'sha256' in link] != attachments_before or missing != missing_before:
+                raise ValueError('BB attachments changed while collecting the thread')
             omitted_assets += len(missing)
             if not missing:
                 revisions[thread] = current

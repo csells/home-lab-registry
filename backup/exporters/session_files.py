@@ -2,7 +2,7 @@
 """Stream exact session files and coordinated SQLite file sets as a verified tar."""
 
 import argparse
-from contextlib import closing
+from contextlib import closing, contextmanager
 from dataclasses import dataclass
 import hashlib
 import json
@@ -83,6 +83,12 @@ def read_exact(source: Path, expected: FileState, destination: Path | None = Non
 
 
 def discover(root: Path, rules: dict) -> tuple[set[Path], set[Path], dict]:
+    for directory in rules.get("required_directories", []):
+        path = root / relative_path(directory)
+        if path.resolve() != path or not path.is_dir():
+            raise ValueError(f"Required source directory is unavailable: {directory}")
+        with os.scandir(path) as entries:
+            next(entries, None)
     files = {relative_path(path) for path in rules.get("files", [])}
     databases = {relative_path(path) for path in rules.get("sqlite", [])}
     coverage = {}
@@ -158,13 +164,40 @@ def capture_group(root: Path, output: Path, required: set[Path], optional: set[P
     return [], previous, True
 
 
+@contextmanager
+def sqlite_source_copy(source: Path, scratch: Path | None = None):
+    """Copy a stable SQLite file set without opening the source with SQLite."""
+    with tempfile.TemporaryDirectory(dir=scratch, prefix="sqlite-source-") as directory:
+        output = Path(directory)
+        database = Path(source.name)
+        journals = {Path(source.name + suffix) for suffix in ("-wal", "-journal")}
+        _, _, deferred = capture_group(
+            source.parent, output, {database}, journals, {}, sys.platform == "darwin",
+        )
+        if deferred:
+            raise Changed("SQLite source changed while copying its database and journal")
+        yield output / database
+
+
 def capture(root: Path, output: Path, rules: dict, previous: dict | None = None) -> dict:
     required, databases, coverage = discover(root, rules)
+    projection = rules.get("codex_projection_database")
+    projection = relative_path(projection) if projection is not None else None
+    if projection is not None:
+        if projection.parts[0] == "codex-projection":
+            raise ValueError("Codex input conflicts with the generated conversation directory")
+        required.add(projection)
+        databases.add(projection)
+    previous = previous or {}
+    prior_projection = {file: digest for file, digest in previous.items()
+                        if Path(file).is_relative_to("codex-projection")}
     goose = {relative_path(path) for path in rules.get("goose_databases", [])}
     if len({path.parent for path in goose}) != len(goose):
         raise ValueError("Goose databases must have distinct session directories")
     for db in goose:
         required.difference_update({db, *(Path(f"{db}{suffix}") for suffix in ("-wal", "-shm", "-journal"))})
+    if projection in goose:
+        raise ValueError("A database cannot be exported by both Goose and Codex")
     databases -= goose
     groups = {
         db: {Path(f"{db}{suffix}") for suffix in ("-wal", "-journal")}
@@ -174,9 +207,12 @@ def capture(root: Path, output: Path, rules: dict, previous: dict | None = None)
     manifest = {"schema": 1, "sqlite_databases": [], "files": [], "revisions": {},
                 "coverage": coverage, "deferred": []}
     explicit = set(rules.get("files", [])) | set(rules.get("sqlite", []))
+    if projection is not None:
+        explicit.add(projection.as_posix())
     for rel in sorted(normal | databases):
         clone = sys.platform == "darwin" and rel in databases
-        files, revisions, deferred = capture_group(root, output, {rel}, groups.get(rel, set()), previous or {}, clone)
+        prior = {} if rel == projection and not prior_projection else previous
+        files, revisions, deferred = capture_group(root, output, {rel}, groups.get(rel, set()), prior, clone)
         if deferred:
             if rel.as_posix() in explicit:
                 raise Changed(f"Required input could not be captured consistently: {rel}")
@@ -193,6 +229,21 @@ def capture(root: Path, output: Path, rules: dict, previous: dict | None = None)
         manifest["revisions"].update(revisions)
         manifest.setdefault("conversation_folders", {}).update(folders)
         manifest["coverage"][db.as_posix()] = count
+    if projection is not None:
+        if projection.as_posix() in manifest["sqlite_databases"]:
+            from codex_projection import export
+
+            with (sqlite_source_copy(output / projection, output) as source,
+                  closing(sqlite3.connect(source.as_uri() + "?mode=ro", uri=True)) as db):
+                projected = export(db, output, prior_projection)
+            manifest["files"].extend(projected["files"])
+            manifest["revisions"].update(projected["revisions"])
+            manifest["coverage"].update(projected["coverage"])
+        else:
+            manifest["revisions"].update(prior_projection)
+            manifest["coverage"]["codex-projection"] = sum(
+                Path(file).name == "projection.jsonl" for file in prior_projection
+            )
     if manifest["deferred"]:
         print(f"Deferred {len(manifest['deferred'])} changing native inputs for retry", file=sys.stderr)
     return manifest

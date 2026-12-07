@@ -116,8 +116,10 @@ incomplete result. Supply `--config`, `--staging`, `--state`,
 configuration. The credential file contains the dedicated sender's username
 and password. The state lives in a private writable directory. An accepted
 submission suppresses repeats of the same condition until recovery or a
-condition change. Uncertain SMTP outcomes are held for queue verification.
-The email contains a status category and no session data.
+condition change. Explicit SMTP rejection allows the next monitor run to
+retry. An uncertain outcome remains held for queue verification. A timed-out
+freshness probe reports a failed check. The email contains a status category
+and no session data.
 
 Use a dedicated archive plan and repository-level retention compatible with
 `policyKeepAll`. Earlier snapshots hold unchanged and deleted content. Back up
@@ -131,6 +133,11 @@ collects changes since the last committed capture regardless of their age.
 | --- | --- |
 | `CONDITION_SNAPSHOT_START` | `collect_plan.py --config CONFIG --staging STAGING` |
 | `CONDITION_SNAPSHOT_SUCCESS` | `collect_plan.py --config CONFIG --staging STAGING --commit {{ .SnapshotId }}` |
+| `CONDITION_SNAPSHOT_ERROR` | `collect_plan.py --config CONFIG --staging STAGING --mark-failed` |
+
+The prepare and commit commands also record their own failures so the next
+alert check can report them even when Backrest does not run the error hook.
+The next verified checkpoint clears this failure signal.
 
 The private config supplies `archive_id`, `restic_command` (an argv array with
 repository and a password-file reference), and `sources`. Each source has a
@@ -150,7 +157,21 @@ and verify that the key cannot start a shell or request forwarding.
 
 The start hook validates every source before replacing `current`. The success
 hook checks the capture receipt and source manifest digests directly in the
-new encrypted snapshot. Only then does it update `STAGING/committed-snapshot`.
+new encrypted snapshot. It reads the snapshot back into a private temporary
+directory, checks the manifest-listed bytes and file set, and removes the
+readback. Size the checkpoint volume for that readback and its SQLite
+verification scratch space. Only then does it update
+`STAGING/committed-snapshot`. Requalify older checkpoints before reusing them.
+Set `publish_verification` to `true` on a recurring collector. After payload
+readback, it writes a small verification snapshot to the same repository,
+scoped to the collector's `archive_id` and the exact capture snapshot ID.
+In the index configuration, set the scheduled capture selector's
+`verification_archive` to that archive ID. Retain the verification
+snapshots with the capture snapshots. Use pinned snapshot IDs for older
+captures that were independently verified before this setting was available.
+
+For native profiles, declare `required_directories` for directories that must
+remain visible even when they contain no sessions.
 The next start hook reads its revisions from that encrypted snapshot. A missing
 local pointer causes a full capture unless the source has a `bootstrap` entry. A bootstrap entry
 names a verified retained baseline using `snapshot` (full restic ID),
@@ -160,6 +181,27 @@ before using it and switches to its own checkpoint after the first committed run
 checkpoint in effect. Configure failure and freshness monitoring through the
 backup controller, and check deferred native entries in the source manifests.
 See the [Backrest hook contract](https://garethgeorge.github.io/backrest/docs/hooks).
+
+### Codex projection folders
+
+Use a verified native capture that includes the Codex thread-history database
+and its journal. The exporter reads a private copy and writes a new directory
+containing one folder per conversation. Each folder has a readable
+`transcript.md` and a `projection.jsonl` with the exact SQLite row values for
+thread turns, items, realtime items and projection state. JSONL uses base64
+for SQLite BLOB values. The manifest records file digests and source row
+counts. Native rollouts remain the input to CASS search. Keep them and the
+original captured database and journals with the derived folders.
+
+```sh
+python3 backup/exporters/codex_projection.py --capture CAPTURE \
+  --database .codex/thread_history_1.sqlite --output NEW_DIRECTORY
+```
+
+A recurring native export can set `codex_projection_database` in its
+private capture policy. The collector retains the original SQLite file
+set and emits both readable files for each changed conversation together.
+An unchanged database and journal reuse the prior projection inventory.
 
 ### Search and archive readback
 
@@ -179,6 +221,12 @@ record stays in order. Exact retrieval always uses the original rollout in
 restic. If the search copy still exceeds the limit, the index job reports the
 coverage failure and leaves the raw capture available.
 
+Enable `preserve_revisions` on a native index source to use a separate
+CASS source for each retained snapshot that emitted files. The archive CLI
+groups those sources under the enrolled source filter. Each hit maps to the
+verified bytes in the original snapshot. Allow space for the historical
+native mirrors and measure the footprint before enabling it on large sources.
+
 For a recurring replay, add `--published` to the `--from-restic` command.
 With that option `WORK` holds generation directories and an atomic
 `current-generation.json` pointer. Search and open use the same `--work` and
@@ -196,7 +244,11 @@ A refusal leaves the existing search generation available.
 Retirement waits for active search and open operations. Already opened
 results live outside generation directories. Older result links require a new
 search after retirement. The option leaves unmanaged workspaces and raw
-restic conversation captures intact.
+restic conversation captures intact. Set `cache_readback` to `false` in the
+index config to discard each restored snapshot after indexing its inputs.
+Search results still open from restic. This limits the unpacked readback
+cache to one snapshot at a time, with the native mirror and indexes sized
+separately. Rebuilds with this setting fetch the retained snapshots again.
 
 The index plan can back up `index/` and `indexed-snapshots.json` from the
 published generation (or directly from `WORK` in single-workspace mode), while
@@ -209,6 +261,7 @@ Search and open results through the same archive CLI.
 
 ```sh
 index_archive.py --config CONFIG --work DEST --search QUERY --source SOURCE_ID
+index_archive.py --config CONFIG --work DEST --search QUERY --workspace PROJECT_PATH --days 30
 index_archive.py --config CONFIG --work DEST --open SOURCE_PATH
 index_archive.py --config CONFIG --work DEST --open SOURCE_PATH --asset RELATIVE_ASSET_PATH
 ```

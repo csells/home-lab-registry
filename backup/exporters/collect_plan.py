@@ -77,6 +77,26 @@ def read_checkpoint(config: dict, staging: Path) -> dict:
     return checkpoints
 
 
+VERIFIED_FILENAME = "archive-verified.json"
+VERIFIED_CAPTURE_TAG = "archive-capture:"
+
+
+def verification_tag(archive: str) -> str:
+    if not re.fullmatch(r"[A-Za-z0-9_-]+", archive):
+        raise ValueError("Verification receipts require a simple archive ID")
+    return f"archive-verified:{archive}"
+
+
+def publish_verification(config: dict, snapshot: str, receipt: bytes) -> None:
+    payload = json.dumps({"schema": 1, "snapshot": snapshot,
+                          "capture_sha256": checksum(receipt)}).encode() + b"\n"
+    subprocess.run(
+        [*config["restic_command"], "backup", "--stdin", "--stdin-filename", VERIFIED_FILENAME,
+         "--tag", verification_tag(config["archive_id"]), "--tag", VERIFIED_CAPTURE_TAG + snapshot],
+        input=payload, check=True, timeout=600,
+    )
+
+
 def commit(config: dict, staging: Path, snapshot: str) -> None:
     receipt_path = staging / "current" / "capture.json"
     with (staging / "prepare.lock").open("a") as lock:
@@ -87,10 +107,22 @@ def commit(config: dict, staging: Path, snapshot: str) -> None:
             raise ValueError("Current capture belongs to a different session archive")
         if snapshot_file(config, snapshot, receipt_path) != receipt:
             raise ValueError("Successful snapshot contains a different capture generation")
-        for name, source in capture["sources"].items():
-            path = receipt_path.parent / name / "manifest.json"
-            if checksum(snapshot_file(config, snapshot, path)) != source["sha256"]:
-                raise ValueError("Successful snapshot contains a different source manifest")
+        with tempfile.TemporaryDirectory(prefix="readback-", dir=staging) as directory:
+            subprocess.run(
+                [*config["restic_command"], "restore", snapshot, "--target", directory],
+                stdin=subprocess.DEVNULL, check=True, timeout=3600,
+            )
+            restored = Path(directory) / receipt_path.parent.relative_to("/")
+            for name, source in capture["sources"].items():
+                folder = restored / name
+                if checksum((folder / "manifest.json").read_bytes()) != source["sha256"]:
+                    raise ValueError("Successful snapshot contains a different source manifest")
+                if source["kind"] == "bb":
+                    bb_history.verify(folder)
+                else:
+                    session_files.verify(folder, scratch=Path(directory))
+        if config.get("publish_verification"):
+            publish_verification(config, snapshot, receipt)
         with tempfile.NamedTemporaryFile(mode="w", dir=staging, delete=False) as pointer:
             path = Path(pointer.name)
             try:
@@ -98,6 +130,7 @@ def commit(config: dict, staging: Path, snapshot: str) -> None:
                 pointer.flush()
                 os.fsync(pointer.fileno())
                 path.replace(staging / "committed-snapshot")
+                (staging / "failed-attempt").unlink(missing_ok=True)
                 fd = os.open(staging, os.O_RDONLY)
                 try:
                     os.fsync(fd)
@@ -108,7 +141,16 @@ def commit(config: dict, staging: Path, snapshot: str) -> None:
     print(f"Committed successful session snapshot {snapshot[:12]}", file=sys.stderr, flush=True)
 
 
+def mark_failed(staging: Path) -> None:
+    if (staging.is_symlink() or staging.stat().st_mode & 0o077
+            or (staging / ".session-capture-staging").read_bytes() != b"session-capture-v1\n"):
+        raise ValueError("Use a private session staging directory")
+    (staging / "failed-attempt").touch()
+
+
 def check(config: dict, staging: Path, max_age_hours: int) -> None:
+    if (staging / "failed-attempt").exists():
+        raise RuntimeError("The latest archive attempt failed before committing a verified snapshot")
     if max_age_hours <= 0:
         raise ValueError("Maximum archive age must be positive")
     snapshot = (staging / "committed-snapshot").read_text().strip()
@@ -248,17 +290,30 @@ def main() -> int:
     parser.add_argument("--config", type=Path, required=True)
     parser.add_argument("--staging", type=Path, required=True)
     operation = parser.add_mutually_exclusive_group()
+    operation.add_argument("--mark-failed", action="store_true", help="record an unsuccessful Backrest attempt")
     operation.add_argument("--commit", metavar="SNAPSHOT", help="acknowledge a successful Backrest snapshot")
     operation.add_argument("--check-max-age-hours", type=int, metavar="HOURS", help="check the archived capture freshness")
     args = parser.parse_args()
     os.umask(0o077)
     config = json.loads(args.config.read_bytes())
-    if args.commit:
-        commit(config, args.staging.absolute(), args.commit)
+    staging = args.staging.absolute()
+    if args.mark_failed:
+        mark_failed(staging)
     elif args.check_max_age_hours is not None:
-        check(config, args.staging.absolute(), args.check_max_age_hours)
+        check(config, staging, args.check_max_age_hours)
     else:
-        prepare(config, args.staging.absolute())
+        try:
+            if args.commit:
+                commit(config, staging, args.commit)
+            else:
+                prepare(config, staging)
+        except (OSError, ValueError, KeyError, TypeError, RuntimeError, tarfile.TarError, subprocess.SubprocessError):
+            if (staging / ".session-capture-staging").is_file():
+                try:
+                    mark_failed(staging)
+                except (OSError, ValueError) as error:
+                    print(f"Could not record the failed archive attempt: {error}", file=sys.stderr)
+            raise
     return 0
 
 

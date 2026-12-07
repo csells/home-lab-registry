@@ -11,6 +11,8 @@ import sqlite3
 import sys
 import tempfile
 
+from session_files import sqlite_source_copy
+
 
 def encoded(value) -> str:
     return json.dumps(value, ensure_ascii=False, sort_keys=True)
@@ -53,7 +55,8 @@ def capture(db_path: Path, output: Path, prefix: Path, previous: dict) -> tuple:
         for key in previous
         if Path(key).is_relative_to(prefix) and len(Path(key).parts) > prefix_parts + 1
     )
-    with closing(sqlite3.connect(db_path.as_uri() + "?mode=ro", uri=True)) as db:
+    with (sqlite_source_copy(db_path, output) as source,
+          closing(sqlite3.connect(source.as_uri() + "?mode=ro", uri=True)) as db):
         db.row_factory = sqlite3.Row
         db.execute("BEGIN")
         sessions = db.execute("SELECT * FROM sessions ORDER BY id").fetchall()

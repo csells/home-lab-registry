@@ -29,22 +29,26 @@ def run(args: argparse.Namespace) -> int:
 
 def check_and_notify(args: argparse.Namespace) -> int:
     probe = Path(__file__).with_name("collect_plan.py")
-    check = subprocess.run(
-        [sys.executable, probe, "--config", args.config, "--staging", args.staging,
-         "--check-max-age-hours", str(args.max_age_hours)],
-        capture_output=True, text=True, timeout=2400,
-    )
-    if check.returncode == 0:
-        args.state.unlink(missing_ok=True)
-        print(check.stdout.strip())
-        return 0
-    if "freshness window" in check.stderr:
-        status = "stale"
-    elif any(reason in check.stderr for reason in
-             ("missing attachments", "deferred inputs", "no capture for its current scope")):
-        status = "incomplete"
-    else:
+    try:
+        check = subprocess.run(
+            [sys.executable, probe, "--config", args.config, "--staging", args.staging,
+             "--check-max-age-hours", str(args.max_age_hours)],
+            capture_output=True, text=True, timeout=2400,
+        )
+    except subprocess.TimeoutExpired:
         status = "failed"
+    else:
+        if check.returncode == 0:
+            args.state.unlink(missing_ok=True)
+            print(check.stdout.strip())
+            return 0
+        if "freshness window" in check.stderr:
+            status = "stale"
+        elif any(reason in check.stderr for reason in
+                 ("missing attachments", "deferred inputs", "no capture for its current scope")):
+            status = "incomplete"
+        else:
+            status = "failed"
     if args.state.exists():
         existing = json.loads(args.state.read_bytes())
         if (existing["status"], existing["recipient"]) == (status, args.recipient):
@@ -67,7 +71,12 @@ def check_and_notify(args: argparse.Namespace) -> int:
     with smtplib.SMTP_SSL(args.smtp_host, args.smtp_port, timeout=30, context=ssl.create_default_context()) as smtp:
         smtp.login(auth["username"], auth["password"])
         save(args.state, evidence)
-        smtp.send_message(message)
+        try:
+            smtp.send_message(message)
+        except (smtplib.SMTPDataError, smtplib.SMTPSenderRefused, smtplib.SMTPRecipientsRefused):
+            # The server explicitly rejected the message. A later run can retry.
+            args.state.unlink()
+            raise
         evidence["accepted"] = True
         save(args.state, evidence)
     print(f"SMTP accepted {status} archive alert {message['Message-ID']}")

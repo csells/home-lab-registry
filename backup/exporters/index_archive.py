@@ -6,6 +6,7 @@ from contextlib import closing, redirect_stdout
 from datetime import datetime
 import fcntl
 import hashlib
+from itertools import chain
 import json
 import os
 from pathlib import Path
@@ -18,8 +19,10 @@ import tempfile
 
 import bb_history
 import session_files
+from collect_plan import VERIFIED_CAPTURE_TAG, VERIFIED_FILENAME, verification_tag
 
 CODEX_SOURCE_LIMIT = 1024 ** 3
+INDEX_FORMAT_VERSION = 3
 
 
 def mirror_key(path: str) -> str:
@@ -249,55 +252,79 @@ def build(config: dict, work: Path, captures: list[Path], replay: bool) -> None:
         if indexed.exists() and not (data / 'agent_search.db').is_file():
             raise RuntimeError('Archive index database is missing. Replay into a fresh workspace.')
         seen = set(json.loads(indexed.read_bytes())) if indexed.exists() else set()
-        restored = dict(restore_captures(config, work, seen)) if replay else {}
-        captures.extend(restored.values())
+        restored = restore_captures(config, work, seen) if replay else iter(())
+        inputs = chain(((None, capture) for capture in captures), restored)
+        first = next(inputs, None)
         catalog = data / 'payload-locations.json'
         locations = json.loads(catalog.read_bytes()) if catalog.exists() else {}
-        snapshots_by_path = {path: snapshot for snapshot, path in restored.items()}
-        if not captures:
+        if first is None:
             if not indexed.exists():
                 raise RuntimeError('No retained capture snapshots are available to index')
             print('Search index already contains every retained snapshot', flush=True)
             return
-        sections = []
+        sections = {}
+        aliases_path = data / 'source-aliases.json'
+        aliases = json.loads(aliases_path.read_bytes()) if aliases_path.exists() else {}
+
+        def add_remote(name: str, settings: dict) -> None:
+            paths = ['~', *(f'~/{path}' for path in settings.get('index_roots', []))]
+            sections[name] = '\n'.join([
+                '[[sources]]', f'name = {json.dumps(name)}', 'type = "ssh"',
+                f'host = {json.dumps(settings["host"])}', f'paths = {json.dumps(paths)}',
+                f'platform = {json.dumps(settings["platform"])}',
+            ])
+
         for name, settings in sources.items():
             if not re.fullmatch(r'[A-Za-z0-9_-]+', name):
                 raise ValueError('Invalid source ID')
             if settings['kind'] == 'native':
-                roots = [session_files.relative_path(path) for path in settings.get('index_roots', [])]
-                paths = ['~', *(f'~/{root.as_posix()}' for root in roots)]
-                sections.append('\n'.join([
-                    '[[sources]]', f'name = {json.dumps(name)}', 'type = "ssh"',
-                    f'host = {json.dumps(settings["host"])}', f'paths = {json.dumps(paths)}',
-                    f'platform = {json.dumps(settings["platform"])}',
-                ]))
+                if (data / 'remotes' / name / 'mirror').is_dir():
+                    add_remote(name, settings)
+                for alias in aliases.get(name, []):
+                    add_remote(alias, settings)
             elif settings['kind'] != 'bb':
                 raise ValueError('Invalid search source kind')
-        (private / 'sources.toml').write_text('\n\n'.join(sections) + '\n')
-        for capture in captures:
+        for snapshot, capture in chain((first,), inputs):
             for name, settings in sources.items():
                 origin = capture / name
                 if not origin.is_dir():
                     continue
                 print(f'Index input {capture.name}/{name}', flush=True)
-                mirror = data / 'remotes' / name / 'mirror'
+                mirror_source = name
+                if (snapshot is not None and settings['kind'] == 'native'
+                        and settings.get('preserve_revisions')):
+                    mirror_source = f'{name}--{snapshot}'
+                    if mirror_source in sources:
+                        raise ValueError('Archive revision source collides with a configured source')
+                mirror = data / 'remotes' / mirror_source / 'mirror'
                 roots = [session_files.relative_path(path) for path in settings.get('index_roots', [])]
                 if settings['kind'] == 'bb':
                     subprocess.run([importer, '--data-dir', data, 'import-bb', '--source-id', name,
                                     '--source-host', settings['host'], origin], check=True, env=env)
                 else:
                     import_native(origin, mirror, roots, scratch=work)
-                if capture in snapshots_by_path:
-                    snapshot = snapshots_by_path[capture]
+                    if mirror.is_dir():
+                        if mirror_source != name:
+                            aliases.setdefault(name, []).append(mirror_source)
+                        add_remote(mirror_source, settings)
+                if snapshot is not None:
                     archived = Path('/') / origin.relative_to(work / 'captures' / snapshot)
                     record_locations(locations, settings['kind'], origin, archived, snapshot, mirror, roots)
+            if snapshot is not None:
+                seen.add(snapshot)
+                if not config.get('cache_readback', True):
+                    shutil.rmtree(work / 'captures' / snapshot)
+        (private / 'sources.toml').write_text('\n\n'.join(sections.values()) + '\n')
         subprocess.run([cass, 'index', '--data-dir', data, '--full', '--json'], check=True, env=env)
         if replay:
             temporary_catalog = catalog.with_suffix('.pending')
             temporary_catalog.write_text(json.dumps(locations) + '\n')
             temporary_catalog.replace(catalog)
+            pending_aliases = aliases_path.with_suffix('.pending')
+            pending_aliases.write_text(json.dumps(aliases) + '\n')
+            pending_aliases.replace(aliases_path)
             pending = indexed.with_suffix('.pending')
-            pending.write_text(json.dumps(sorted(seen | restored.keys())) + '\n')
+            pending.write_text(json.dumps(sorted(seen)) + '\n')
             pending.replace(indexed)
 
 
@@ -317,6 +344,12 @@ def archive_snapshots(config: dict) -> dict[str, tuple[datetime, Path]]:
             selector = [pinned]
         else:
             selector = ['--tag', plan['tag']]
+        archive = plan.get('verification_archive')
+        qualified = None
+        if archive is not None:
+            if pinned is not None:
+                raise ValueError('Configure verification receipts on a scheduled capture tag')
+            qualified = qualified_snapshots(restic, archive)
         result = subprocess.run([*restic, 'snapshots', '--json', *selector],
                                 check=True, stdout=subprocess.PIPE, timeout=600)
         snapshots = json.loads(result.stdout)
@@ -328,16 +361,34 @@ def archive_snapshots(config: dict) -> dict[str, tuple[datetime, Path]]:
                 raise ValueError('Invalid or ambiguous archive snapshot ID')
             if not all(Path(path).is_relative_to(root) for path in snapshot['paths']):
                 raise ValueError('Retained snapshot paths differ from the configured capture plan')
-            matches[identity] = (datetime.fromisoformat(snapshot['time']), root)
+            if qualified is None or identity in qualified:
+                matches[identity] = (datetime.fromisoformat(snapshot['time']), root)
+            else:
+                print(f'Excluding capture {identity[:12]} without a verification receipt',
+                      file=sys.stderr, flush=True)
     return matches
 
 
-def restore_captures(config: dict, work: Path, seen: set[str]) -> list[tuple[str, Path]]:
+def qualified_snapshots(restic: list[str], archive: str) -> set[str]:
+    records = json.loads(subprocess.check_output(
+        [*restic, 'snapshots', '--json', '--tag', verification_tag(archive)], timeout=600,
+    ))
+    qualified = set()
+    for record in records:
+        references = [tag.removeprefix(VERIFIED_CAPTURE_TAG) for tag in record.get('tags', [])
+                      if tag.startswith(VERIFIED_CAPTURE_TAG)]
+        if (record['paths'] != [f'/{VERIFIED_FILENAME}'] or len(references) != 1
+                or not re.fullmatch(r'[0-9a-f]{64}', references[0])):
+            raise ValueError('Invalid archive verification snapshot')
+        qualified.add(references[0])
+    return qualified
+
+
+def restore_captures(config: dict, work: Path, seen: set[str]):
     restic = config['restic_command']
     matches = {key: value for key, value in archive_snapshots(config).items() if key not in seen}
     destinations = work / 'captures'
     destinations.mkdir(exist_ok=True)
-    restored = []
     for snapshot, (_, root) in sorted(matches.items(), key=lambda item: (item[1][0], item[0])):
         path = destinations / snapshot
         if not path.exists():
@@ -360,8 +411,7 @@ def restore_captures(config: dict, work: Path, seen: set[str]) -> list[tuple[str
                 digest = hashlib.sha256((capture / name / 'manifest.json').read_bytes()).hexdigest()
                 if digest != contents['sources'][name]['sha256']:
                     raise RuntimeError('Retained source manifest differs from its capture receipt')
-        restored.append((snapshot, capture))
-    return restored
+        yield snapshot, capture
 
 
 def published_generation(root: Path) -> tuple[Path, str]:
@@ -397,7 +447,7 @@ def publish_generation(config: dict, root: Path, keep: int | None = None,
     root.mkdir(mode=0o700, parents=True, exist_ok=True)
     if root.is_symlink() or root.stat().st_mode & 0o077:
         raise ValueError('Use a private workspace for published indexes')
-    digest = hashlib.sha256(json.dumps(config, sort_keys=True).encode()).hexdigest()
+    digest = hashlib.sha256(json.dumps([INDEX_FORMAT_VERSION, config], sort_keys=True).encode()).hexdigest()
     pointer = root / 'current-generation.json'
     with (root / 'publish.lock').open('a') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -409,7 +459,8 @@ def publish_generation(config: dict, root: Path, keep: int | None = None,
             indexed = set(json.loads((previous / 'indexed-snapshots.json').read_bytes()))
             if not indexed <= snapshots:
                 raise ValueError('Previously indexed snapshots are missing from the replay configuration')
-            if indexed == snapshots and previous_digest == digest:
+            if (indexed == snapshots and previous_digest == digest
+                    and (previous / 'index' / 'agent_search.db').is_file()):
                 if keep is not None:
                     with (root / 'generation-read.lock').open('a') as readers:
                         fcntl.flock(readers, fcntl.LOCK_EX)
@@ -423,7 +474,7 @@ def publish_generation(config: dict, root: Path, keep: int | None = None,
                                  f'{free} bytes available in {root}')
         generation = Path(tempfile.mkdtemp(prefix='generation-', dir=root))
         try:
-            if previous is not None and (previous / 'captures').is_dir():
+            if config.get('cache_readback', True) and previous is not None and (previous / 'captures').is_dir():
                 shutil.copytree(previous / 'captures', generation / 'captures', copy_function=os.link)
             build(config, generation, [], True)
             replayed = set(json.loads((generation / 'indexed-snapshots.json').read_bytes()))
@@ -452,16 +503,42 @@ def publish_generation(config: dict, root: Path, keep: int | None = None,
         print(f'Published archive index {generation.name}', flush=True)
 
 
-def search_index(config: dict, work: Path, query: str, sources: list[str], agents: list[str]) -> int:
+def search_index(config: dict, work: Path, args: argparse.Namespace) -> int:
     index = work / 'index'
     if not (index / 'agent_search.db').is_file():
         raise ValueError('The archive search index is missing')
     command = [config['cass'], 'search', '--data-dir', index, '--robot', '--mode', 'lexical']
-    for source in sources:
-        command.extend(('--source', source))
-    for agent in agents:
-        command.extend(('--agent', agent))
-    return subprocess.run([*command, '--', query], stdin=subprocess.DEVNULL,
+    aliases_path = index / 'source-aliases.json'
+    aliases = json.loads(aliases_path.read_bytes()) if aliases_path.exists() else {}
+    sources = list(dict.fromkeys(
+        name for source in args.source for name in (source, *aliases.get(source, []))
+    ))
+    session_paths = None
+    if len(sources) == 1:
+        command.append(f'--source={sources[0]}')
+    elif sources:
+        placeholders = ','.join('?' for _ in sources)
+        database = index / 'agent_search.db'
+        with closing(sqlite3.connect(database.as_uri() + '?mode=ro', uri=True)) as db:
+            paths = [row[0] for row in db.execute(
+                f'SELECT DISTINCT source_path FROM conversations WHERE source_id IN ({placeholders})', sources,
+            )]
+        if not paths:
+            print(json.dumps({'hits': []}))
+            return 0
+        if any('\n' in path or '\r' in path for path in paths):
+            raise ValueError('Archive source filter cannot represent a multiline session path')
+        session_paths = ('\n'.join(paths) + '\n').encode()
+        command.extend(('--sessions-from', '-'))
+    for name in ('agent', 'workspace'):
+        for value in getattr(args, name):
+            command.append(f'--{name}={value}')
+    for name in ('days', 'since', 'until'):
+        value = getattr(args, name)
+        if value is not None:
+            command.append(f'--{name}={value}')
+    input_args = {'stdin': subprocess.DEVNULL} if session_paths is None else {'input': session_paths}
+    return subprocess.run([*command, '--', args.search], **input_args,
                           env=dict(os.environ, CASS_AUTO_REFRESH='0', CASS_RAW_MIRROR='0')).returncode
 
 
@@ -497,6 +574,10 @@ def main() -> int:
     parser.add_argument('--search', metavar='QUERY', help='search the local archive index')
     parser.add_argument('--source', action='append', default=[], help='filter search by source ID')
     parser.add_argument('--agent', action='append', default=[], help='filter search by agent')
+    parser.add_argument('--workspace', action='append', default=[], help='filter search by recorded project workspace path')
+    parser.add_argument('--days', type=int, help='search within the last N days')
+    parser.add_argument('--since', help='inclusive lower date filter passed to CASS')
+    parser.add_argument('--until', help='upper date filter passed to CASS')
     parser.add_argument('--open', type=Path, metavar='SOURCE_PATH', help='open an archived search result in WORK')
     parser.add_argument('--asset', metavar='PATH', help='select an attachment or output relative to the result')
     args = parser.parse_args()
@@ -505,8 +586,11 @@ def main() -> int:
         parser.error('choose one archive operation or supply retained capture directories')
     if bool(args.restore_hit) != bool(args.target):
         parser.error('--restore-hit requires --target')
-    if (args.source or args.agent) and args.search is None:
-        parser.error('--source and --agent require --search')
+    if args.search is None and (args.source or args.agent or args.workspace
+                                or any(value is not None for value in (args.days, args.since, args.until))):
+        parser.error('search filters require --search')
+    if args.days is not None and not 0 <= args.days <= 2**32 - 1:
+        parser.error('--days must be a nonnegative 32-bit integer')
     if args.asset is not None and not args.open:
         parser.error('--asset requires --open')
     if args.keep_generations is not None and (not args.published or not args.from_restic or args.keep_generations < 2):
@@ -528,7 +612,7 @@ def main() -> int:
             fcntl.flock(readers, fcntl.LOCK_SH)
             work, _ = published_generation(root)
             if args.search is not None:
-                return search_index(config, work, args.search, args.source, args.agent)
+                return search_index(config, work, args)
             absolute = args.open.absolute()
             if absolute != root and absolute.is_relative_to(root):
                 past = root / absolute.relative_to(root).parts[0]
@@ -539,7 +623,7 @@ def main() -> int:
             open_hit(config, work, args.open, args.asset, output=root)
             return 0
     if args.search is not None:
-        return search_index(config, args.work, args.search, args.source, args.agent)
+        return search_index(config, args.work, args)
     if args.open:
         open_hit(config, args.work.absolute(), args.open, args.asset)
     elif args.restore_hit:
