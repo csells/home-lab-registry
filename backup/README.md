@@ -56,9 +56,173 @@ Archive validation checks gzip completion and tar headers without rewriting the
 export. Mac PAX extension metadata remains in the original bytes for native restore;
 it does not produce GNU tar's repeated unknown-extension warnings on Linux.
 
+## Agent session exporters
+
+Run `bb_history.py` beside the BB server. It archives readable timelines, raw
+BB event responses, available attachments and retained tool output. Omit
+`--thread` to include all current, archived and hidden threads that the server
+still retains. `--tar` streams a capture and `--output DEST` writes it to a new
+private directory. `--verify DEST` checks a restored capture offline.
+
+`bb_legacy.py --database DB --attachment-root DIR --output DEST` reads a
+consistent SQLite view and projects the available conversation events as BB
+archive records. Use it for retained upgrade databases and when a live BB
+timeline is too large for the CLI export. It produces standalone readable files
+with referenced assets from the conversation tables. An attachment
+reference without a recoverable file is recorded in `missing-attachments.json`.
+The database exporter supports `--tar --since -` for incremental capture.
+Use a different source scope when switching between the CLI and SQLite
+exporters, whose revision fingerprints and projections differ.
+
+`session_files.py` streams exact native payloads from a supplied root. Use
+`--file` and `--sqlite` for explicit required inputs, or keep a private JSON
+policy with `files`, `sqlite`, `file_globs` and `sqlite_globs`. The archive
+records the match count for every discovery rule. A database and its WAL or
+rollback journal are one capture unit. Linux checks stable identity and hashes
+the source bytes twice. macOS uses APFS copies for SQLite, with the source file
+set checked before and after the copies. Verification checks the archived file
+set and SHA-256 values before running SQLite integrity checks on a scratch copy.
+Pass `--scratch DIRECTORY` to standalone verification when the default temporary
+directory is memory-backed and the capture contains large databases.
+Set `goose_databases` to the source-relative Goose stores to export as files.
+Each session folder includes its transcript, metadata, original message rows
+in JSONL, and embedded image attachments and tool outputs when present.
+Exported databases and their journals are omitted from the new capture. Use a
+fresh archive search workspace when switching an enrolled Goose source from
+database capture to folder export to rebuild its canonical conversation index.
+Deploy `goose_sessions.py` beside `session_files.py` on an exporter that uses
+this policy.
+
+For Visual Studio Code, include JSON and JSONL files under
+`User/workspaceStorage/*/chatSessions/`,
+`User/globalStorage/emptyWindowChatSessions/`, and
+`User/globalStorage/transferredChatSessions/` in the profile's native file
+globs. The `state.vscdb` chat session index can show coverage gaps. The native
+session files hold the conversation requests.
+
+A changing discovered input is reported as deferred after retries. A changing
+or absent required input fails the capture.
+
+### Backrest capture and checkpoint
+
+Invoke `collect_plan.py --config CONFIG --staging STAGING --check-max-age-hours 30`
+from the existing backup monitor. It checks the confirmed restic snapshot and
+reports a failure when it is stale, has deferred inputs, has missing BB
+attachments, or lacks a configured source scope. Run the freshness probe on
+its own schedule so that a stopped backup plan can still be reported.
+Use `archive_alert.py` to run the probe and email on a failed, stale or
+incomplete result. Supply `--config`, `--staging`, `--state`,
+`--smtp-credential`, `--smtp-host`, and `--recipient` from private deployment
+configuration. The credential file contains the dedicated sender's username
+and password. The state lives in a private writable directory. An accepted
+submission suppresses repeats of the same condition until recovery or a
+condition change. Uncertain SMTP outcomes are held for queue verification.
+The email contains a status category and no session data.
+
+Use a dedicated archive plan and repository-level retention compatible with
+`policyKeepAll`. Earlier snapshots hold unchanged and deleted content. Back up
+`STAGING/current` with the hooks below. Put `STAGING` on disk with space for the
+capture, incoming tar and SQLite verification copies. Use an always-on Backrest instance and
+plan-relative daily scheduling to run overdue backups after an outage
+(`maxFrequencyDays: 1`, `clock: CLOCK_LAST_RUN_TIME`). A run
+collects changes since the last committed capture regardless of their age.
+
+| Backrest condition | Command arguments |
+| --- | --- |
+| `CONDITION_SNAPSHOT_START` | `collect_plan.py --config CONFIG --staging STAGING` |
+| `CONDITION_SNAPSHOT_SUCCESS` | `collect_plan.py --config CONFIG --staging STAGING --commit {{ .SnapshotId }}` |
+
+The private config supplies `archive_id`, `restic_command` (an argv array with
+repository and a password-file reference), and `sources`. Each source has a
+stable `id`, `kind` (`bb` or `native`), and argv array `command` that streams one
+export tar. Set `incremental` to `true` and supply a stable `scope` for sources
+that accept `--since -`. Change the scope when the source identity or capture
+selection changes.
+
+For a source reached over SSH, provision a separate key for that source and
+pin its host key. Associate the collector key on the source with
+`restrict,command="FIXED_EXPORTER_COMMAND"` in `authorized_keys`. The fixed
+command uses the source account, root, policy, and `--since -` selected by the
+operator. It must ignore `SSH_ORIGINAL_COMMAND`. Keep the exporter and the
+policy out of the backup client's write scope. Invoke SSH with `-T`,
+`BatchMode=yes`, and `StrictHostKeyChecking=yes`. Test the manifested export
+and verify that the key cannot start a shell or request forwarding.
+
+The start hook validates every source before replacing `current`. The success
+hook checks the capture receipt and source manifest digests directly in the
+new encrypted snapshot. Only then does it update `STAGING/committed-snapshot`.
+The next start hook reads its revisions from that encrypted snapshot. A missing
+local pointer causes a full capture unless the source has a `bootstrap` entry. A bootstrap entry
+names a verified retained baseline using `snapshot` (full restic ID),
+`manifest` (absolute path inside that snapshot), `sha256` (manifest digest),
+and the matching source `scope`. The collector checks the manifest in restic
+before using it and switches to its own checkpoint after the first committed run. A failed snapshot leaves the previous
+checkpoint in effect. Configure failure and freshness monitoring through the
+backup controller, and check deferred native entries in the source manifests.
+See the [Backrest hook contract](https://garethgeorge.github.io/backrest/docs/hooks).
+
+### Search and archive readback
+
+Run `index_archive.py --config CONFIG --work WORK --from-restic` in a separate
+Backrest plan. The index config supplies the `cass` and `cass_native_backup`
+binaries, `restic_command`, a list `capture_plans`, and a `sources` object keyed
+by capture source ID. Each capture plan supplies an absolute `root` and one
+selector. Use `tag` for scheduled captures or a full `snapshot` ID for an
+individually qualified capture, such as an on-demand backfill or follow-up. Include each source's
+`kind` and `host`. Native entries also specify `platform`, with optional
+`index_roots` relative to the captured home for stores that need a dedicated
+CASS scan root. CASS reads a private copy of SQLite with the journal applied.
+The verified restic input keeps the original database and journal bytes.
+For a Codex JSONL rollout above CASS's 1 GiB source limit, the search copy
+omits top-level `compacted` records that the connector skips. Every other
+record stays in order. Exact retrieval always uses the original rollout in
+restic. If the search copy still exceeds the limit, the index job reports the
+coverage failure and leaves the raw capture available.
+
+For a recurring replay, add `--published` to the `--from-restic` command.
+With that option `WORK` holds generation directories and an atomic
+`current-generation.json` pointer. Search and open use the same `--work` and
+`--published` options. The publisher builds in a fresh workspace when the
+snapshot set or configuration changes. It reuses verified raw readback files
+through hard links. A failed replay leaves the previous index available.
+An unchanged snapshot set and configuration skip the build. Use
+`--keep-generations 2` to retain the current and previous managed generation.
+During a rebuild, both completed generations and the new index can coexist.
+Size the volume for the shared readback cache, all three indexes, staging
+scratch space, and growth. Set `--min-free-bytes BYTES` to the measured
+additional space a rebuild needs. The publisher checks the workspace
+filesystem after detecting new work and before writing a new generation.
+A refusal leaves the existing search generation available.
+Retirement waits for active search and open operations. Already opened
+results live outside generation directories. Older result links require a new
+search after retirement. The option leaves unmanaged workspaces and raw
+restic conversation captures intact.
+
+The index plan can back up `index/` and `indexed-snapshots.json` from the
+published generation (or directly from `WORK` in single-workspace mode), while
+excluding that index's `remotes/` input mirror. Configure `index_plan` with the plan `tag` and
+its absolute work `root`. `index_archive.py --config CONFIG --work DEST
+--restore-index SNAPSHOT` restores both index paths with restic verification.
+It updates the verified CASS v9 Quill checkpoints for the new path and lets
+CASS check the restored canonical fingerprint. The destination has `DEST/index`.
+Search and open results through the same archive CLI.
+
+```sh
+index_archive.py --config CONFIG --work DEST --search QUERY --source SOURCE_ID
+index_archive.py --config CONFIG --work DEST --open SOURCE_PATH
+index_archive.py --config CONFIG --work DEST --open SOURCE_PATH --asset RELATIVE_ASSET_PATH
+```
+
+Use a search result's `source_path`. The open command prints the path of the
+verified transcript, asset, or result directory in the private archive
+workspace. It uses a previously read archive copy when available and otherwise
+reads the recorded encrypted snapshot. Every opened file is checked against
+its capture-time digest. A SQLite result includes its captured journal. For a fresh rebuild, replay the capture snapshots into an
+empty private workspace.
+
 Run unit checks with `cargo test --locked --manifest-path backup/rust/Cargo.toml`.
 Real admission, credential and recovery acceptance must additionally run against
-the actual lab from disposable staging.
+the lab from disposable staging.
 
 ## Staging review
 
