@@ -49,7 +49,8 @@ registry records the exact release, rollback and encrypted restore evidence.
   drill predates the service administrator enrollment and the 2026-11-30
   agent deletion and workload enrollment grants. Repeat the restore on a
   disposable guest and confirm the administrator login, both managed
-  assignment groups and their policies survive.
+  assignment groups and their policies survive. The owner deferred this
+  drill on 2026-12-07; it needs the seal key from the owner's vault.
 - Owner and agent co-editing (C-003) is deferred until a concrete need: the
   owner and an agent each create, edit, delete and purge disposable records in
   both environments and exchange conditional edits.

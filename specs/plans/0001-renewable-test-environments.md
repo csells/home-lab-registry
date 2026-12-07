@@ -10,7 +10,7 @@ fixed and the checkpoint machinery is removed. See
 [Decisions and delivery, 2026-12-06](#decisions-and-delivery-2026-12-06).
 Pi onboarding, model and voice binding isolation, the largest disk, an interrupted
 reset and delegated renewal passed in production on 2026-12-07. Other
-runtimes, an authenticated voice call, cross-provider compatibility, older-backup
+runtimes, cross-provider compatibility, older-backup
 recovery and recipe qualification remain open.
 Windows and physical-device qualification are deferred.
 
@@ -480,9 +480,9 @@ registry records each release, its backups and rollback.
   task, and the lease once release began; no credential got 401. The voice
   binding passed the same checks, and from inside the lease the voice service
   answered its health check and refused an unauthenticated transcription.
-  An authenticated voice call needs an exclusive client session that would
-  displace the owner's live voice client, so it waits for an owner-scheduled
-  window. Schema, quota and API compatibility remain.)*
+  The owner decided (2026-12-07) to skip an authenticated voice call: it
+  would displace the live voice client, and the voice service's own login is
+  outside the allocator. Schema, quota and API compatibility remain.)*
 - [x] Qualify admission and release together at the largest supported disk shape.
   Check temporary capture capacity before admitting work or expanding recipes.
   When a required resource is constrained, choose another eligible slot when
