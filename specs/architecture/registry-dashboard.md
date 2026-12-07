@@ -185,8 +185,9 @@ host. This document specifies the dependency; it does not certify every backup.
 ## Environment operations today
 
 Agents use the home-lab skill to discover the production allocator, then
-acquire and renew leases through its scoped HTTPS API. Production verified
-checkpoint-gated reclamation and matching replacement on Proxmox and Tart.
+acquire and renew leases through its scoped HTTPS API. Release and expiry
+delete the guest without a capture on Proxmox and Tart; this replaced
+checkpoint-gated reclamation on 2026-12-06.
 See the [allocator architecture](current.md#environment-allocator).
 
 The production dashboard uses a dedicated read-only review credential to read

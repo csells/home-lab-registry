@@ -1,32 +1,32 @@
 # Production platform verification
 
-Status: active, reconciled 2026-11-24; plan 0010 remainder added 2026-11-30. The combined registry release runs in
-production and its dedicated staging environment has been retired. The live
+Status: active, reconciled 2026-12-06. The combined registry release
+`1f3f85a8` runs in production and its staging environment has been retired. The live
 registry records the exact release, rollback and encrypted restore evidence.
 
 ## Carried from archived plans
 
 - [Dashboard health review production verification](archive/0006-dashboard-health-review.md#production-verification)
   requires exercising session recovery, live discrepancy updates and lease
-  export-failure recovery with the approved build. Production authenticated
+  export-failure recovery with the approved build. The export-failure part
+  was dropped on 2026-12-06 with checkpoints: leases are discarded on release,
+  so no export can fail or hold a lease. Production authenticated
   refresh, the matching Reconcile now receipt, all configured collector
   streams and normal checkpoint recovery passed. Verify authenticated session
   reconnection and live discrepancy appearance and recovery on the production
   dashboard. Exercise a benign registry change after reconnecting, as tracked
   under [inventory change delivery](0005-inventory-coverage-and-change-delivery.md).
-  A controlled production export failure held the lease, delivered an email
-  the operator confirmed receiving, and returned the slot after verified
-  checkpoint recovery. Verify that the dashboard shows the hold and clears
-  it after recovery.
+  Before that decision, a controlled production export failure held the lease,
+  delivered an email the operator confirmed receiving, and returned the slot
+  after verified checkpoint recovery.
 - [React, TypeScript and Rust delivery rules](archive/0007-react-typescript-and-rust-port.md#delivery-rules)
   call for measuring idle work, stream behavior and recovery against the
   prior candidate. Keep the staged baseline and qualify a comparable
-  full-platform measurement. Plan 0001 owns workload checkpoint and
-  replacement timing. Plan 0005 owns publisher and event delivery coverage.
+  full-platform measurement. Workload checkpoint timing was dropped with
+  checkpoints on 2026-12-06. Plan 0005 owns publisher and event delivery coverage.
 - [Rust and TypeScript migration](archive/0008-remove-python-and-javascript.md#production-rollout-and-remaining-qualification)
   verified the combined cutover and normal production workflows. The
-  production dashboard, registry, allocator and local lease workers share
-  the same release, and the encrypted backup restored matching catalog and
+  production dashboard, registry and allocator share the same release, and the encrypted backup restored matching catalog and
   allocator state. Retain the Windows validation below.
 
 ## Carried from archived plan 0010

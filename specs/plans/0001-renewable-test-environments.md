@@ -1,13 +1,15 @@
 # Renewable test environments as a home-lab service
 
-Status: active, reconciled 2026-12-06 against main `abd59ad` and the
-deployed release `83d2ef2a`. Host pools on three Proxmox nodes admit several
-leases at once from live headroom, every lease clones one versioned image with
-Docker and root, release and expiry delete the guest without a capture, and
-agents on the agent host get task credentials from an installed launcher. See
+Status: active, reconciled 2026-12-06 against main `ede2985` and the
+deployed release `1f3f85a8`. Host pools on three Proxmox nodes admit several
+leases at once from live headroom, every lease clones one versioned image built
+from the upstream Debian cloud image with Docker and root, release and expiry
+delete the guest without a capture, and agents on the agent host get task
+credentials from an installed launcher. The 2026-12-06 review findings are
+fixed and the checkpoint machinery is removed. See
 [Decisions and delivery, 2026-12-06](#decisions-and-delivery-2026-12-06).
 Onboarding on runtimes other than a sandboxed bb agent, cross-provider
-acceptance, recovery drills and the review findings below remain open.
+acceptance and recovery drills remain open.
 Windows and physical-device qualification are deferred.
 
 Context: [vision](../vision/home-lab.md), [current architecture](../architecture/current.md).

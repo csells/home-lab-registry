@@ -1,6 +1,6 @@
 # Reusable platform source and deployment boundaries
 
-Status: active, reconciled 2026-11-23. The Rust backup collector and allocator
+Status: active, reconciled 2026-12-06. The Rust backup collector and allocator
 run in production. The reviewed firmware and exporters have source
 provenance, and a clean Apple image rebuild passed on a disposable worker.
 Reusable Mac tooling packaging and component-by-component source review
@@ -44,7 +44,8 @@ repository pointer is unknown ownership, not permission to relocate code.
   references, source history where useful, and build/deployment/recovery instructions.
   The [scoped collector](../../backup/README.md) is available on main. The
   [allocator source](../../allocator/README.md) includes the Rust Tart
-  worker and capture tool. The combined release is verified in production.
+  worker; its capture tool was removed with checkpoints on 2026-12-06. The
+  combined release is verified in production.
   Reusable setup and image tooling packaging and any later exporter imports
   still require individual source and license review.
 - [ ] Give deployment-specific assets a maintained private source home. Configuration

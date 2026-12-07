@@ -8,11 +8,11 @@ operations planning stays outside the public index.
 
 | Plan | Current state |
 | --- | --- |
-| [0001 Renewable test environments](0001-renewable-test-environments.md) | Host pools on three nodes admit leases sized from live headroom, every lease has Docker and root from one shared image, release deletes without a capture, and agents get credentials from a launcher. Onboarding on other runtimes, cross-provider acceptance, recovery drills and the 2026-12-06 review findings remain open. |
+| [0001 Renewable test environments](0001-renewable-test-environments.md) | Host pools on three nodes admit leases sized from live headroom, every lease has Docker and root from one image built from upstream Debian, release deletes without a capture, and agents get credentials from a launcher. Onboarding on other runtimes, cross-provider acceptance and recovery drills remain open. |
 | [0002 Security hardening](0002-security-hardening.md) | Dated audit and remediation plan; current remediation evidence lives in the private registry records. |
 | [0004 Platform source consolidation](0004-platform-source-consolidation.md) | The backup collector and allocator run in production. Reusable Mac tooling packaging and additional component provenance remain open. |
 | [0005 Inventory coverage and change delivery](0005-inventory-coverage-and-change-delivery.md) | Production verified a connected catalog feed, six guest collectors and fresh hardware from five publishers. Event, presence and deployment-tool coverage remain open. |
-| [0009 Production platform verification](0009-production-platform-verification.md) | Tracks dashboard session recovery, live discrepancy and lease-hold verification, a full-platform performance baseline and deferred drills. |
+| [0009 Production platform verification](0009-production-platform-verification.md) | Tracks dashboard session recovery and live discrepancy verification, a full-platform performance baseline, the empty Drive folder and deferred drills. |
 
 ## Archived
 
