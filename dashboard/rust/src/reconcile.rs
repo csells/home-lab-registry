@@ -128,10 +128,9 @@ fn match_leases(
     seen: &HashSet<GuestIdentity>,
     guests: &Value,
 ) -> Result<HashMap<GuestIdentity, String>, &'static str> {
-    let entries = guests
-        .as_array()
-        .filter(|items| items.len() <= 8)
-        .ok_or("Invalid allocator inventory")?;
+    // Host pools lease guests on demand, so the response size limit, not a
+    // slot count, bounds this list.
+    let entries = guests.as_array().ok_or("Invalid allocator inventory")?;
     let mut claims = HashMap::new();
     let mut unique = HashSet::new();
     for entry in entries {
@@ -520,5 +519,25 @@ mod tests {
         let claims = match_leases(&nodes, &seen, &value).unwrap();
         assert_eq!(claims.get(&exact).unwrap(), lease);
         assert!(!claims.contains_key(&wrong));
+    }
+
+    #[test]
+    fn host_pools_can_report_more_current_leases_than_the_old_fixed_slots() {
+        let nodes = HashMap::from([("provider".to_owned(), "machine-test".to_owned())]);
+        let guests = (0..20)
+            .map(|index| {
+                let lease = format!("{index:032x}");
+                json!({"node":"provider","id":(3200 + index).to_string(),
+                    "name":format!("lease-{lease}"),"type":"qemu","lease":lease})
+            })
+            .collect::<Vec<_>>();
+        let last = (
+            "machine-test".into(),
+            "3219".into(),
+            format!("lease-{:032x}", 19),
+            "qemu".into(),
+        );
+        let claims = match_leases(&nodes, &HashSet::from([last.clone()]), &json!(guests)).unwrap();
+        assert_eq!(claims.get(&last).unwrap(), &format!("{:032x}", 19));
     }
 }
