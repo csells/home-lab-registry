@@ -28,6 +28,15 @@ registry records the exact release, rollback and encrypted restore evidence.
   prior candidate. Keep the staged baseline and qualify a comparable
   full-platform measurement. Workload checkpoint timing was dropped with
   checkpoints on 2026-12-06. Plan 0005 owns publisher and event delivery coverage.
+  *(2026-12-07: a ten-minute idle sample of the production release used
+  0.06% of one core and 108 MiB resident for the registry, 0.10% and 41 MiB
+  for the dashboard with its collector streams connected, and 0.02% and
+  87 MiB for the allocator. The staged dashboard used 0.15% and 32.8 MiB over
+  20 seconds and the staged allocator 8.7 MiB. The allocator's difference is
+  about 196 idle client threads, one per pool slot; `0763299` shares one
+  client per host and ships with the next platform release. The dashboard's
+  stream reconnected in four seconds, above. Repeat the allocator sample
+  after that release.)*
 - [Rust and TypeScript migration](archive/0008-remove-python-and-javascript.md#production-rollout-and-remaining-qualification)
   verified the combined cutover and normal production workflows. The
   production dashboard, registry and allocator share the same release, and the encrypted backup restored matching catalog and
@@ -98,6 +107,11 @@ registry records the exact release, rollback and encrypted restore evidence.
   dashboard also rejected an allocator inventory of more than eight guests, a
   limit from the fixed slots; the source fix ships with the next platform
   release.
+- Stage and promote the next platform release with `f2f4493` (allocator
+  inventories over eight guests), `0107ca2` (no checkpoint count on new
+  leases) and `0763299` (one Proxmox client per host). A staged dashboard needs
+  its own collector-stream client identity, because the production one must not
+  be copied without the owner's approval.
 
 ## Deferred verification
 
