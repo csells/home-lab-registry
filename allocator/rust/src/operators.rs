@@ -186,7 +186,7 @@ pub fn maintenance(
     };
     Ok(json!({"action":action,"changed":changed,
         "affected_leases":active.into_iter().filter(|_|action!="none").map(|(id,owner)|json!({"id":id,"owner":owner})).collect::<Vec<_>>(),
-        "additional_capacity":required,"missing_capacity":missing,"blocker":blocker,"requires_verified_checkpoint":requires_review}))
+        "additional_capacity":required,"missing_capacity":missing,"blocker":blocker,"requires_owner_review":requires_review}))
 }
 
 pub fn cuda_preflight(
@@ -293,4 +293,63 @@ pub fn cuda_preflight(
         json!({"gpu":"cuda","access_mode":"exclusive-lease-shared-host-driver","vram_mib":gpu["memory_mib"],
         "driver":gpu["driver"],"observed_at":stamp}),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::maintenance;
+
+    fn recipe(image: &str, memory: i64, disk: i64) -> serde_json::Value {
+        json!({"memory_mib":memory,"disk_mib":disk,"vcpus":4,"image_sha256":image,
+            "bootstrap_revision":"r1","network":"vmbr0","storage":"local","worker":"w1"})
+    }
+
+    #[test]
+    fn a_new_image_needs_overlap_capacity_for_both_generations() {
+        let plan = maintenance(
+            &recipe("old", 10240, 102400),
+            &recipe("new", 10240, 102400),
+            &json!([{"id":"lease-a","owner":"task-a"}]),
+            &json!({"memory_mib":8192,"disk_mib":204800,"vcpus":8}),
+            Some(true),
+        )
+        .unwrap();
+        assert_eq!(plan["action"], "replace");
+        assert_eq!(plan["affected_leases"], json!([{"id":"lease-a","owner":"task-a"}]));
+        assert_eq!(plan["missing_capacity"], json!({"memory_mib":2048}));
+        assert_eq!(plan["blocker"], "overlap_capacity_unavailable");
+        assert_eq!(plan["requires_owner_review"], true);
+    }
+
+    #[test]
+    fn a_larger_disk_grows_in_place_and_needs_only_the_difference() {
+        let plan = maintenance(
+            &recipe("same", 10240, 102400),
+            &recipe("same", 10240, 122880),
+            &json!([]),
+            &json!({"memory_mib":0,"disk_mib":40960,"vcpus":0}),
+            None,
+        )
+        .unwrap();
+        assert_eq!(plan["action"], "grow-disk");
+        assert_eq!(plan["additional_capacity"]["disk_mib"], 20480);
+        assert_eq!(plan["blocker"], serde_json::Value::Null);
+        assert_eq!(plan["requires_owner_review"], false);
+    }
+
+    #[test]
+    fn unmeasured_spare_capacity_blocks_a_change_that_needs_more() {
+        let plan = maintenance(
+            &recipe("same", 10240, 102400),
+            &recipe("same", 12288, 102400),
+            &json!([]),
+            &serde_json::Value::Null,
+            None,
+        )
+        .unwrap();
+        assert_eq!(plan["action"], "reboot");
+        assert_eq!(plan["blocker"], "capacity_unverified");
+    }
 }

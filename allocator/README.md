@@ -543,8 +543,7 @@ and the provisioning token can read the enrolled template. An expired grant
 needs renewal within the existing staging scope before admitting test work.
 
 The restricted `export_dynamic_disk.pl` inventory invocation exposes only the
-enrolled VM directory. Its read invocation served the retired capture worker
-and is no longer called.
+enrolled VM directory.
 Keep this independent physical listing: a Proxmox API listing can omit files
 when the caller lacks the volume permission.
 
