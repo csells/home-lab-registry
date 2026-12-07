@@ -228,7 +228,12 @@ guest and delete it, or roll a fixed slot back to its clean snapshot, without
 capturing anything; this replaced checkpoint-gated reclamation on 2026-12-06.
 The checkpoint, export, alert and capture workers and their routes were
 removed in release `1f3f85a8`; the ledger schema is unchanged, and rows left in
-export phases are discarded.
+export phases are discarded. A background sweep (`Lifecycle::advance` in
+`allocator/rust/src/lifecycle.rs`) carries every lease's in-flight provider
+work, including a release's shutdown and delete, to completion without the
+owner polling; only the expiry discard depends on the lease's reclamation
+policy (`tests/lifecycle_contract.rs`). Slots that share a Proxmox endpoint
+share one HTTPS client (`proxmox.rs`).
 The controller records intent before provider mutation. Exact guest and
 storage identity, provider task history and an independent ledger witness
 fence cleanup and replacement. Missing and stale witnesses were rejected until

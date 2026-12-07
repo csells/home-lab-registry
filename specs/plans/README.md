@@ -12,7 +12,7 @@ operations planning stays outside the public index.
 | [0002 Security hardening](0002-security-hardening.md) | Dated audit and remediation plan; current remediation evidence lives in the private registry records. |
 | [0004 Platform source consolidation](0004-platform-source-consolidation.md) | The backup collector and allocator run in production. Reusable Mac tooling packaging and additional component provenance remain open. |
 | [0005 Inventory coverage and change delivery](0005-inventory-coverage-and-change-delivery.md) | Production verified a connected catalog feed, six guest collectors and fresh hardware from five publishers. A benign registry change reached the reconnected production dashboard. Event, presence and deployment-tool coverage remain open. |
-| [0009 Production platform verification](0009-production-platform-verification.md) | Dashboard reconnection, live discrepancies and an idle performance sample passed in production. Tracks the next platform release (two dashboard fixes and shared allocator clients), the OpenBao restore drill, the empty Drive folder and deferred drills. |
+| [0009 Production platform verification](0009-production-platform-verification.md) | Dashboard reconnection, live discrepancies and an idle performance sample passed in production. Release `c7b19fbe` shipped the dashboard fixes, shared allocator clients and unpolled release cleanup. Tracks the OpenBao restore drill, the empty Drive folder and deferred drills. |
 
 ## Archived
 

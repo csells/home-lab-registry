@@ -1,7 +1,8 @@
 # Production platform verification
 
 Status: active, reconciled 2026-12-07. The combined registry release
-`1f3f85a8` runs in production and its staging environment has been retired. The live
+`c7b19fbe` (main `6b3d654`) runs in production; the registry VM keeps it and the
+previous release `2735f8c4`. The live
 registry records the exact release, rollback and encrypted restore evidence.
 
 ## Carried from archived plans
@@ -35,8 +36,9 @@ registry records the exact release, rollback and encrypted restore evidence.
   20 seconds and the staged allocator 8.7 MiB. The allocator's difference is
   about 196 idle client threads, one per pool slot; `0763299` shares one
   client per host and ships with the next platform release. The dashboard's
-  stream reconnected in four seconds, above. Repeat the allocator sample
-  after that release.)*
+  stream reconnected in four seconds, above. After release `c7b19fbe` the
+  allocator ran 8 threads at 27 MiB resident, the registry 49 MiB and the
+  dashboard 36 MiB.)*
 - [Rust and TypeScript migration](archive/0008-remove-python-and-javascript.md#production-rollout-and-remaining-qualification)
   verified the combined cutover and normal production workflows. The
   production dashboard, registry and allocator share the same release, and the encrypted backup restored matching catalog and
@@ -108,11 +110,20 @@ registry records the exact release, rollback and encrypted restore evidence.
   dashboard also rejected an allocator inventory of more than eight guests, a
   limit from the fixed slots; the source fix ships with the next platform
   release.
-- Stage and promote the next platform release with `f2f4493` (allocator
-  inventories over eight guests), `0107ca2` (no checkpoint count on new
-  leases) and `0763299` (one Proxmox client per host). A staged dashboard needs
-  its own collector-stream client identity, because the production one must not
-  be copied without the owner's approval.
+- [x] Promote the platform release with `f2f4493` (allocator inventories
+  over eight guests), `0107ca2` (no checkpoint count on new leases) and
+  `0763299` (one Proxmox client per host). On the owner's instruction, release
+  `2735f8c4` was built on a disposable lease and activated on 2026-12-07.
+  Production then matched every lease guest on all three pool hosts, and a
+  lease acquired, ran Docker, renewed and released.
+- [x] A released lease kept its stopped guest until someone inspected it: the
+  background sweep skipped the stopping phase and every lease without expiry
+  reclamation. A build lease held a Lynx pool slot for eight hours this way.
+  `6b3d654` finishes provider work for every lease, and release `c7b19fbe`
+  destroyed an unpolled released guest seven seconds after release
+  (2026-12-07). The Tart worker was rebuilt from the same commit. Older
+  releases `1f3f85a8` and `83d2ef2a` and the retired workers' archives were
+  removed from the registry VM.
 
 ## Deferred verification
 

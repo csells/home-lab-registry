@@ -1,7 +1,7 @@
 # Renewable test environments as a home-lab service
 
-Status: active, reconciled 2026-12-07 against main and the
-deployed release `1f3f85a8`. Host pools on three Proxmox nodes admit several
+Status: active, reconciled 2026-12-07 against main `6b3d654` and the
+deployed release `c7b19fbe`. Host pools on three Proxmox nodes admit several
 leases at once from live headroom, every lease clones one versioned image built
 from the upstream Debian cloud image with Docker and root, release and expiry
 delete the guest without a capture, and agents on the agent host get task
@@ -647,7 +647,7 @@ the repository with the session evidence):
   On 2026-12-07 the production Leases tab, emulated on a 412-pixel phone,
   showed each current lease's owner and renewal deadline without horizontal
   scrolling, and it hides the checkpoint count for leases that never had one
-  (`0107ca2`, pending release). Retention review fields appear only with a hold.
+  (`0107ca2`, released in `2735f8c4`). Retention review fields appear only with a hold.
 - [x] **Controller overhead.** Measure the controller's time and resource use
   during real acquisition, export and restore. The Pi staged lifecycle logged
   0.72 controller CPU seconds and a service-lifetime peak of about 13.7 MiB.
