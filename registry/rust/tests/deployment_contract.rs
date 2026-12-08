@@ -1,5 +1,5 @@
 use lab_registry::deployment::{
-    DeploymentIdentity, RuntimeState, classify_launchd, classify_systemd,
+    DeploymentIdentity, RuntimeState, classify_docker, classify_launchd, classify_systemd,
 };
 use serde_json::json;
 
@@ -62,4 +62,31 @@ fn runtime_observation_matches_exact_service_identity_and_preserves_unknowns() {
         classify_launchd("gui/501/test.example", Some(113), "", "not authorized"),
         Unverified
     );
+}
+
+#[test]
+fn docker_observation_needs_the_exact_container_and_a_reachable_daemon() {
+    use RuntimeState::*;
+    let gone = "Error response from daemon: No such container: web";
+    assert_eq!(
+        classify_docker("web", Some(0), "/web\n", "", false),
+        Present
+    );
+    assert_eq!(
+        classify_docker("web", Some(0), "/web-2\n", "", false),
+        Unverified
+    );
+    assert_eq!(classify_docker("web", Some(1), "", gone, true), Missing);
+    assert_eq!(classify_docker("web", Some(1), "", gone, false), Unverified);
+    assert_eq!(
+        classify_docker(
+            "web",
+            Some(1),
+            "",
+            "permission denied while trying to connect",
+            true
+        ),
+        Unverified
+    );
+    assert_eq!(classify_docker("web", None, "", "", true), Unverified);
 }

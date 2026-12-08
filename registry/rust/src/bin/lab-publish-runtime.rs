@@ -6,13 +6,15 @@ use serde_json::Value;
 
 #[derive(Parser)]
 #[command(about = "Publish a scoped observation of a registered deployment",
-          group(ArgGroup::new("source").required(true).args(["systemd", "launchd", "state"])))]
+          group(ArgGroup::new("source").required(true).args(["systemd", "launchd", "docker", "state"])))]
 struct Args {
     config: PathBuf,
     #[arg(long)]
     systemd: bool,
     #[arg(long)]
     launchd: bool,
+    #[arg(long)]
+    docker: bool,
     #[arg(long, value_enum)]
     state: Option<RuntimeState>,
 }
@@ -23,6 +25,8 @@ async fn execute(args: Args) -> Result<Value, Box<dyn Error>> {
         publisher.systemd().await?
     } else if args.launchd {
         publisher.launchd().await?
+    } else if args.docker {
+        publisher.docker().await?
     } else {
         args.state.ok_or("Select a runtime observation source")?
     };

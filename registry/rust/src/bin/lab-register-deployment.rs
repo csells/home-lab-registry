@@ -10,7 +10,8 @@ use clap::{Parser, ValueEnum};
 use lab_registry::{
     client::RegistryClient,
     deployment::{
-        DeploymentCatalog, DeploymentIdentity, RuntimeState, observe_launchd, observe_systemd,
+        DeploymentCatalog, DeploymentIdentity, RuntimeState, observe_docker, observe_launchd,
+        observe_systemd,
     },
 };
 use serde_json::{Value, json};
@@ -35,6 +36,8 @@ enum Action {
     SyncSystemd,
     /// Verify a local launchd job and plist before registering or retiring the deployment.
     SyncLaunchd,
+    /// Verify a local Docker container after creation or removal and sync the exact catalog generation.
+    SyncDocker,
 }
 
 async fn execute(args: Args) -> Result<Value, Box<dyn Error>> {
@@ -56,7 +59,7 @@ async fn execute(args: Args) -> Result<Value, Box<dyn Error>> {
     let result = match args.action {
         Action::Register => catalog.register(&args.record, &spec).await?,
         Action::Retire => catalog.retire(&args.record, &spec).await?,
-        action @ (Action::SyncSystemd | Action::SyncLaunchd) => {
+        action @ (Action::SyncSystemd | Action::SyncLaunchd | Action::SyncDocker) => {
             DeploymentIdentity::from_spec(&spec)?;
             if spec["lifecycle"] != "active" {
                 return Err("Use the original active deployment manifest".into());
@@ -80,6 +83,9 @@ async fn execute(args: Args) -> Result<Value, Box<dyn Error>> {
                         .as_str()
                         .ok_or("Missing launchd plist path")?;
                     observe_launchd(domain, label, Some(Path::new(plist))).await?
+                }
+                Action::SyncDocker if binding["provider"] == "docker" => {
+                    observe_docker(instance).await?
                 }
                 _ => return Err("Runtime sync needs the matching native provider binding".into()),
             };

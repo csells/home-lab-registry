@@ -61,6 +61,15 @@ the job and again after removing it and its plist. A loaded job that is
 idle stays registered. An unavailable domain, mismatched path, or
 remaining plist leaves the record in place.
 
+A Docker deployment tool can call
+`lab-register-deployment --config PATH sync-docker RECORD MANIFEST`.
+Use a native binding with provider `docker` and the exact container name as
+the instance. Run the command after creating the container and again after
+removing it. A stopped container still exists and stays registered. Docker's
+"No such container" answer retires the record only while the daemon itself
+answers; an unreachable daemon or any other error leaves the record in place.
+Give a replacement container a new deployment generation.
+
 After authorized teardown, verify that the exact guest and its dedicated storage are
 gone, preserve required external evidence, retire the corresponding records, then
 reconcile again. Never retire records merely because a host failed to report.

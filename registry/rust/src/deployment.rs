@@ -253,6 +253,85 @@ pub fn classify_launchd(
     }
 }
 
+/// Classifies `docker container inspect --format {{.Name}}` for one exact container name.
+/// A stopped container is still deployed. Only Docker's own "No such container" answer,
+/// given while the daemon is reachable, counts as missing.
+pub fn classify_docker(
+    name: &str,
+    status: Option<i32>,
+    stdout: &str,
+    stderr: &str,
+    daemon_reachable: bool,
+) -> RuntimeState {
+    if status == Some(0) && stdout.trim_end() == format!("/{name}") {
+        RuntimeState::Present
+    } else if status == Some(1)
+        && stdout.trim().is_empty()
+        && stderr.contains(&format!("No such container: {name}"))
+        && daemon_reachable
+    {
+        RuntimeState::Missing
+    } else {
+        RuntimeState::Unverified
+    }
+}
+
+fn docker_command() -> Option<Command> {
+    [
+        "/usr/bin/docker",
+        "/usr/local/bin/docker",
+        "/opt/homebrew/bin/docker",
+    ]
+    .iter()
+    .find(|path| Path::new(path).is_file())
+    .map(|path| {
+        let mut command = Command::new(path);
+        command.env("LC_ALL", "C");
+        command
+    })
+}
+
+pub async fn observe_docker(name: &str) -> Result<RuntimeState, Box<dyn Error>> {
+    if !identifier(name, 128, b"_.-")
+        || !name
+            .bytes()
+            .next()
+            .is_some_and(|b| b.is_ascii_alphanumeric())
+    {
+        return Err("Use an exact Docker container name".into());
+    }
+    let Some(mut command) = docker_command() else {
+        return Ok(RuntimeState::Unverified);
+    };
+    command.args(["container", "inspect", "--format", "{{.Name}}", name]);
+    let Some(result) = local(command).await else {
+        return Ok(RuntimeState::Unverified);
+    };
+    let stdout = String::from_utf8_lossy(&result.stdout);
+    let stderr = String::from_utf8_lossy(&result.stderr);
+    let daemon_reachable = if result.status.code() == Some(1) {
+        match docker_command() {
+            Some(mut info) => {
+                info.args(["version", "--format", "{{.Server.Version}}"]);
+                local(info).await.is_some_and(|reply| {
+                    reply.status.success()
+                        && !String::from_utf8_lossy(&reply.stdout).trim().is_empty()
+                })
+            }
+            None => false,
+        }
+    } else {
+        false
+    };
+    Ok(classify_docker(
+        name,
+        result.status.code(),
+        &stdout,
+        &stderr,
+        daemon_reachable,
+    ))
+}
+
 async fn local(mut command: Command) -> Option<Output> {
     command.kill_on_drop(true);
     timeout(Duration::from_secs(8), command.output())
@@ -272,6 +351,7 @@ pub struct Publisher {
     unit: Option<String>,
     domain: Option<String>,
     label: Option<String>,
+    container: Option<String>,
 }
 
 fn ttl() -> u64 {
@@ -380,6 +460,14 @@ impl Publisher {
         let domain = self.domain.as_deref().ok_or("Missing launchd domain")?;
         let label = self.label.as_deref().ok_or("Missing launchd label")?;
         observe_launchd(domain, label, None).await
+    }
+
+    pub async fn docker(&self) -> Result<RuntimeState, Box<dyn Error>> {
+        let container = self
+            .container
+            .as_deref()
+            .ok_or("Missing Docker container")?;
+        observe_docker(container).await
     }
 
     pub fn publish(&self, state: RuntimeState) -> Result<Value, Box<dyn Error>> {
