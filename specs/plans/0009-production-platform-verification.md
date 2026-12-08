@@ -1,6 +1,6 @@
 # Production platform verification
 
-Status: active, reconciled 2026-12-07. The combined registry release
+Status: active, reconciled 2026-12-08. The combined registry release
 `c7b19fbe` (main `6b3d654`) runs in production; the registry VM keeps it and the
 previous release `2735f8c4`. The live
 registry records the exact release, rollback and encrypted restore evidence.
@@ -51,8 +51,13 @@ registry records the exact release, rollback and encrypted restore evidence.
   drill predates the service administrator enrollment and the 2026-11-30
   agent deletion and workload enrollment grants. Repeat the restore on a
   disposable guest and confirm the administrator login, both managed
-  assignment groups and their policies survive. The owner deferred this
-  drill on 2026-12-07; it needs the seal key from the owner's vault.
+  assignment groups and their policies survive. *(Met 2026-12-08: the
+  05:55 snapshot `495c1b5e` restored on a disposable lease VM with the
+  owner's seal key, unsealed with production's cluster ID, the platform
+  administrator logged in, and both managed assignment groups, the workload
+  enrollment group and their service manager policies matched production
+  exactly. The VM, key copy and restored files were destroyed; the registry's
+  `openbao` record holds the details.)*
 - Owner and agent co-editing (C-003) is deferred until a concrete need: the
   owner and an agent each create, edit, delete and purge disposable records in
   both environments and exchange conditional edits.
