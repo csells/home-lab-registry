@@ -262,7 +262,9 @@ production host. The rollout retained the catalog database, TLS credentials,
 public sign-in route and collector identities. Authenticated reconciliation
 completed for all six configured collectors and the live inventory stream
 delivered events. Five eligible collectors report fresh hardware and
-delivery mode. They reported polling in the observed production snapshot. Backrest uses the Rust collector for 18 fleet plans, with fresh
+delivery mode. Since 2026-12-08 all five deliver guest changes
+event-assisted, reading Proxmox states from each node's live lists
+([registry-dashboard record](registry-dashboard.md#native-inventory-and-deployment-evidence)). Backrest uses the Rust collector for 18 fleet plans, with fresh
 encrypted registry and host snapshots and registry archive verification.
 The production allocator runs alongside the registry and dashboard with
 production credentials for its pools, slots and launcher issuer. The signed
