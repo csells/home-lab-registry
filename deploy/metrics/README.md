@@ -125,6 +125,20 @@ guests a token cannot see. The token can read inventory only; it cannot start,
 stop or configure guests. The agent re-reads the token and CA on each collection,
 so rotation needs no restart.
 
+The cluster resource list names every guest, but its states come from the
+status daemon's cache, which refreshes about every ten seconds and can briefly
+show a new clone with the previous guest's state under the same VMID. The agent
+therefore takes each online node's guests and states from that node's own
+`qemu` and `lxc` lists, keeps resource-list entries only for nodes it could not
+read, and falls back to the resource list alone if a node list fails.
+
+Event-assisted delivery is opt-in. On Proxmox, set
+`"task_events_directory": "/var/log/pve/tasks"`: the agent watches the task
+database and collects about a second after a task starts or ends, in addition
+to its interval. On macOS set `"tart_watch_events": true` to watch Tart's VM
+directories. Reports then carry `"delivery": "event-assisted"`; if the watch is
+lost the agent reports `polling` and continues on its interval.
+
 macOS Tart: the agent runs `tart list --format json` as its service account. Set
 `tart_home` when that account's Tart directory is not its default:
 

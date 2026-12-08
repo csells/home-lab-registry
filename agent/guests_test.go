@@ -69,6 +69,18 @@ func TestParseTartListsLocalVMsOnly(t *testing.T) {
 }
 
 func proxmoxAPI(t *testing.T, privileges string) (*httptest.Server, string) {
+	return proxmoxAPIServing(t, privileges, proxmoxResources, map[string]string{
+		"/api2/json/nodes":               `{"data":[{"node":"pve-test","status":"online"}]}`,
+		"/api2/json/nodes/pve-test/qemu": `{"data":[{"vmid":101,"name":"web-test","status":"running"},{"vmid":9001,"name":"debian-template","status":"stopped","template":1}]}`,
+		"/api2/json/nodes/pve-test/lxc":  `{"data":[{"vmid":"202","name":"cache-test","status":"stopped","type":"lxc"}]}`,
+	})
+}
+
+func proxmoxAPIWith(t *testing.T, resources string, live map[string]string) (*httptest.Server, string) {
+	return proxmoxAPIServing(t, `{"VM.Audit":1}`, resources, live)
+}
+
+func proxmoxAPIServing(t *testing.T, privileges, resources string, live map[string]string) (*httptest.Server, string) {
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Authorization") != "PVEAPIToken=metrics@pve!guests=0123456789abcdef0123456789abcdef" {
 			http.Error(w, "unauthorized", 401)
@@ -78,8 +90,12 @@ func proxmoxAPI(t *testing.T, privileges string) (*httptest.Server, string) {
 		case r.URL.Path == "/api2/json/access/permissions" && r.URL.Query().Get("path") == "/vms":
 			_, _ = w.Write([]byte(`{"data":{"/vms":` + privileges + `}}`))
 		case r.URL.Path == "/api2/json/cluster/resources" && r.URL.Query().Get("type") == "vm":
-			_, _ = w.Write([]byte(proxmoxResources))
+			_, _ = w.Write([]byte(resources))
 		default:
+			if body, ok := live[r.URL.Path]; ok {
+				_, _ = w.Write([]byte(body))
+				return
+			}
 			http.NotFound(w, r)
 		}
 	}))
@@ -126,6 +142,58 @@ func TestProxmoxCollectionUsesScopedTokenAndVerifiedTLS(t *testing.T) {
 	}
 	if r := slow(context.Background()); r.Expires-r.Checked != 600 {
 		t.Fatalf("expiry must cover three slow intervals: %+v", r)
+	}
+}
+
+// Shapes match Proxmox VE 9 /nodes/{node}/qemu and /lxc output. The cluster
+// resource list is refreshed by the status daemon about every ten seconds, so
+// right after a task it can still show a guest's previous state, an "unknown"
+// placeholder for a new clone, or a guest that was just destroyed.
+func TestProxmoxStatesComeFromLiveNodeLists(t *testing.T) {
+	lagging := `{"data":[
+{"id":"qemu/101","name":"web-test","node":"pve-test","status":"stopped","template":0,"type":"qemu","vmid":101},
+{"id":"qemu/150","name":"just-destroyed","node":"pve-test","status":"stopped","template":0,"type":"qemu","vmid":150},
+{"id":"qemu/103","name":"elsewhere","node":"pve-offline","status":"running","template":0,"type":"qemu","vmid":103}]}`
+	live := map[string]string{
+		"/api2/json/nodes":               `{"data":[{"node":"pve-test","status":"online"},{"node":"pve-offline","status":"offline"}]}`,
+		"/api2/json/nodes/pve-test/qemu": `{"data":[{"vmid":101,"name":"web-test","status":"running"},{"vmid":160,"name":"new-clone","status":"stopped"},{"vmid":9001,"name":"debian-template","status":"stopped","template":1}]}`,
+		"/api2/json/nodes/pve-test/lxc":  `{"data":[{"vmid":"202","name":"cache-test","status":"running","type":"lxc"}]}`,
+	}
+	server, raw := proxmoxAPIWith(t, lagging, live)
+	defer server.Close()
+	collector, err := newGuestCollector(guestConfig(t, raw))
+	if err != nil {
+		t.Fatal(err)
+	}
+	report := collector(context.Background())
+	want := []Guest{
+		{ID: "101", Name: "web-test", Type: "qemu", State: "running"},
+		{ID: "103", Name: "elsewhere", Type: "qemu", State: "running"},
+		{ID: "160", Name: "new-clone", Type: "qemu", State: "stopped"},
+		{ID: "202", Name: "cache-test", Type: "lxc", State: "running"},
+		{ID: "9001", Name: "debian-template", Type: "qemu", State: "stopped", Template: true},
+	}
+	if report.Status != "available" || len(report.Guests) != len(want) {
+		t.Fatalf("got %+v", report)
+	}
+	for i := range want {
+		if report.Guests[i] != want[i] {
+			t.Fatalf("guest %d: got %+v want %+v", i, report.Guests[i], want[i])
+		}
+	}
+}
+
+// A failed live read must not turn a slightly stale inventory into an outage.
+func TestProxmoxKeepsResourceStatesWhenNodeListsFail(t *testing.T) {
+	server, raw := proxmoxAPIWith(t, proxmoxResources, map[string]string{})
+	defer server.Close()
+	collector, err := newGuestCollector(guestConfig(t, raw))
+	if err != nil {
+		t.Fatal(err)
+	}
+	report := collector(context.Background())
+	if report.Status != "available" || len(report.Guests) != 3 || report.Guests[0].State != "running" {
+		t.Fatalf("got %+v", report)
 	}
 }
 

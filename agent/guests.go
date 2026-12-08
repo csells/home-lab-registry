@@ -16,6 +16,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -268,8 +269,117 @@ func proxmoxReader(cfg GuestConfig) (func(context.Context) ([]Guest, error), err
 		if err != nil {
 			return nil, fmt.Errorf("Guest inventory unavailable: %w", err)
 		}
-		return guests, nil
+		// The status daemon refreshes the resource list about every ten
+		// seconds, so a read woken by a task event can still see the guest's
+		// previous state. Each online node's own lists are current.
+		live, nodes, err := liveProxmoxGuests(func(path string) ([]byte, error) { return get(ctx, c, token, path) })
+		if err != nil {
+			log.Printf("guest inventory: live node lists unavailable, using cluster resources: %v", err)
+			return guests, nil
+		}
+		return mergeLiveProxmox(raw, guests, live, nodes), nil
 	}, nil
+}
+
+// proxmoxID accepts a VMID that Proxmox encodes as a number or a string.
+type proxmoxID string
+
+func (id *proxmoxID) UnmarshalJSON(raw []byte) error {
+	var n int
+	if json.Unmarshal(raw, &n) == nil && n > 0 {
+		*id = proxmoxID(strconv.Itoa(n))
+		return nil
+	}
+	var text string
+	if json.Unmarshal(raw, &text) == nil {
+		if n, err := strconv.Atoi(text); err == nil && n > 0 {
+			*id = proxmoxID(text)
+			return nil
+		}
+	}
+	return errors.New("invalid VMID")
+}
+
+// liveProxmoxGuests reads every online node's VM and container lists. It
+// returns the guests by VMID and the set of nodes it read completely.
+func liveProxmoxGuests(get func(string) ([]byte, error)) (map[string]Guest, map[string]bool, error) {
+	raw, err := get("/api2/json/nodes")
+	if err != nil {
+		return nil, nil, err
+	}
+	var nodeList struct {
+		Data []struct {
+			Node   string `json:"node"`
+			Status string `json:"status"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(raw, &nodeList); err != nil {
+		return nil, nil, err
+	}
+	live, nodes := map[string]Guest{}, map[string]bool{}
+	for _, n := range nodeList.Data {
+		if n.Status != "online" || n.Node == "" || strings.ContainsAny(n.Node, "/?#%") {
+			continue
+		}
+		for _, kind := range []string{"qemu", "lxc"} {
+			raw, err := get("/api2/json/nodes/" + n.Node + "/" + kind)
+			if err != nil {
+				return nil, nil, err
+			}
+			var list struct {
+				Data *[]struct {
+					VMID     proxmoxID `json:"vmid"`
+					Name     string    `json:"name"`
+					Status   string    `json:"status"`
+					Template int       `json:"template"`
+				} `json:"data"`
+			}
+			if err := json.Unmarshal(raw, &list); err != nil || list.Data == nil {
+				return nil, nil, fmt.Errorf("invalid %s list for %s", kind, n.Node)
+			}
+			for _, v := range *list.Data {
+				if v.Status == "" {
+					return nil, nil, fmt.Errorf("%s %s without status", kind, v.VMID)
+				}
+				live[string(v.VMID)] = Guest{ID: string(v.VMID), Name: v.Name, Type: kind, State: v.Status, Template: v.Template == 1}
+			}
+		}
+		nodes[n.Node] = true
+	}
+	return live, nodes, nil
+}
+
+// mergeLiveProxmox keeps the resource list's guests on nodes that were not
+// read, and replaces the rest with the nodes' own lists, sorted by VMID.
+func mergeLiveProxmox(raw []byte, guests []Guest, live map[string]Guest, nodes map[string]bool) []Guest {
+	var body struct {
+		Data []struct {
+			VMID *int   `json:"vmid"`
+			Node string `json:"node"`
+		} `json:"data"`
+	}
+	_ = json.Unmarshal(raw, &body)
+	nodeOf := map[string]string{}
+	for _, v := range body.Data {
+		if v.VMID != nil {
+			nodeOf[strconv.Itoa(*v.VMID)] = v.Node
+		}
+	}
+	merged := []Guest{}
+	for _, g := range guests {
+		if !nodes[nodeOf[g.ID]] {
+			merged = append(merged, g)
+		}
+	}
+	for _, g := range live {
+		merged = append(merged, g)
+	}
+	sort.Slice(merged, func(i, j int) bool {
+		a, _ := strconv.Atoi(merged[i].ID)
+		b, _ := strconv.Atoi(merged[j].ID)
+		return a < b
+	})
+	return merged
 }
 
 type guestState struct {
