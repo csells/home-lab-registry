@@ -221,11 +221,26 @@ hardware in production and, since 2026-12-08, deliver guest changes
 event-assisted about a second after the provider records them.
 The inventory plan tracks other publisher coverage.
 
-The native deployment sync uses known local service identity and generation.
-Real systemd and launchd jobs remained registered while stopped or idle.
+The native deployment sync uses known local service identity and generation
+for systemd units, launchd jobs and Docker containers
+([`lab-register-deployment`](../../registry/rust/src/bin/lab-register-deployment.rs),
+`observe_systemd`, `observe_launchd` and `observe_docker` in
+[deployment.rs](../../registry/rust/src/deployment.rs)).
+Real systemd and launchd jobs remained registered while stopped or idle. A
+stopped Docker container stays registered. Docker's "No such container" retires
+a record only while the daemon itself answers; an unreachable daemon leaves it
+alone (`docker_observation_needs_the_exact_container_and_a_reachable_daemon`).
 Retirement required verified removal and rejected stale generations.
-Runtime reports distinguish fresh absence, unavailable observation and
-expired observation. See [inventory coverage](../plans/0005-inventory-coverage-and-change-delivery.md).
+
+A record with a native binding is verified by an enrolled runtime publisher:
+`lab-publish-runtime` on the deployment host, with its own token, which the
+registry accepts only while the record's binding equals the enrolled one
+(`runtime_publishers` in the registry configuration). Runtime reports
+distinguish fresh absence, unavailable observation and expired observation, and
+the dashboard reports a native binding without a fresh observation as
+unverified. Since 2026-12-08 production publishers report eleven deployments
+every five minutes with a 15-minute expiry. See
+[inventory coverage](../plans/0005-inventory-coverage-and-change-delivery.md).
 
 ## Change discipline
 

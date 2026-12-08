@@ -70,6 +70,14 @@ removing it. A stopped container still exists and stays registered. Docker's
 answers; an unreachable daemon or any other error leaves the record in place.
 Give a replacement container a new deployment generation.
 
+To keep a native deployment verified, enroll a runtime publisher for its record
+in the registry's `runtime_publishers` with a unique token and the record's exact
+binding, then run `lab-publish-runtime CONFIG --systemd|--launchd|--docker` on
+the deployment host every few minutes. Its configuration names the registry
+origin, the record, a private token file, the registry CA, a TTL and the unit,
+the launchd domain and label, or the container. Changing the record's binding
+clears its observation until the enrollment matches again.
+
 After authorized teardown, verify that the exact guest and its dedicated storage are
 gone, preserve required external evidence, retire the corresponding records, then
 reconcile again. Never retire records merely because a host failed to report.
