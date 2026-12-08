@@ -211,10 +211,15 @@ Proxmox and Tart collectors combine native event notification with periodic
 observation. When an established watcher fails, the agent falls back to
 polling. The dashboard preserves the delivery mode on a fresh
 authenticated report. Live watcher-loss tests exercised both providers.
+Proxmox collectors take guest states from each online node's own `qemu` and
+`lxc` lists, because the cluster resource list's states lag about ten seconds
+and can show a reused VMID's previous state; the resource list remains the
+fallback ([reader](../../agent/guests.go), `TestProxmoxStatesComeFromLiveNodeLists`).
 Temporary candidate collectors matched hardware readings on four eligible
-Proxmox nodes and the Apple host. Five installed collectors supplied fresh
-hardware in production and reported polling in the verification snapshot.
-The inventory plan tracks event delivery and other publisher coverage.
+Proxmox nodes and the Apple host. Five installed collectors supply fresh
+hardware in production and, since 2026-12-08, deliver guest changes
+event-assisted about a second after the provider records them.
+The inventory plan tracks other publisher coverage.
 
 The native deployment sync uses known local service identity and generation.
 Real systemd and launchd jobs remained registered while stopped or idle.
