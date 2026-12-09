@@ -120,7 +120,7 @@ and registry private-configuration ACL tests and built and packaged both
 Windows x86-64 clients. A Windows installation using lab endpoints and
 credentials remains deferred in [plan 0009](../0009-production-platform-verification.md#deferred-verification).
 Windows guest provisioning is tracked separately in
-[plan 0001](../0001-renewable-test-environments.md).
+[plan 0001](0001-renewable-test-environments.md).
 
 ## Held export and address-audit follow-up
 

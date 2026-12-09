@@ -3,8 +3,8 @@
 A self-hosted home-lab platform for discovering machines and services, understanding
 their capabilities, and acquiring suitable environments. The platform includes
 an authenticated catalog, a dashboard and an environment allocator for Linux
-and macOS workers. The [environment plan](specs/plans/0001-renewable-test-environments.md)
-tracks deployment and qualification.
+and macOS workers. The archived [environment plan](specs/plans/archive/0001-renewable-test-environments.md)
+records its delivery and qualification.
 
 Machines and services have separate views. Machine cards put compact CPU, RAM, GPU and disk history bars above browser SSH, hypervisor, KVM and AMT access. Device and host-console credentials are separate; copy confirmation stays inside the button. Services show health freshness, placement and configuration-backup locations.
 
@@ -47,8 +47,8 @@ Service health, endpoints, configuration backups and optional login credentials.
 
 For project direction, read the [home-lab vision](specs/vision/home-lab.md).
 For implemented boundaries, read the [current architecture](specs/architecture/current.md).
-The [renewable test-environment service plan](specs/plans/0001-renewable-test-environments.md)
-describes proposed work; it is not an available service yet. The
+The [renewable test-environment service plan](specs/plans/archive/0001-renewable-test-environments.md)
+records how the production allocator was delivered and qualified. The
 [usage research](specs/research/2026-11-20-bb-home-lab-usage-audit.md) explains the
 Proxmox/Cloudpods and Mac-worker recommendations; the
 [source-consolidation plan](specs/plans/0004-platform-source-consolidation.md) defines

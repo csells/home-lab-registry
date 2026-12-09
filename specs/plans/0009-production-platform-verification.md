@@ -66,6 +66,36 @@ registry records the exact release, rollback and encrypted restore evidence.
   manager policy. Confirm owners, including shared provider references and
   rescue records, before installing grants.
 
+## Carried from archived plan 0001
+
+[Renewable test environments](archive/0001-renewable-test-environments.md#remaining-allocator-acceptance)
+met its purpose: agents in bb Claude Code, Pi and Codex onboard through the
+skill and launcher, then acquire, use, refresh and release production leases.
+These lines remain, each waiting on a need rather than on work:
+
+- Onboard further agent runtimes and hosts as they come into use, with the
+  same acquire, refresh and release check.
+- Finish cross-provider schema, quota and API compatibility acceptance. With
+  Proxmox and Tart in production, check that both providers share one request,
+  refusal and quota contract. Apply the grant isolation checks to any enrolled
+  production build binding.
+- Version and qualify a newly enrolled recipe, including independent image
+  provenance. Additional Apple recipes, native host admission and concurrency,
+  GUI login and cold host recovery have their own acceptance requirements.
+  Evaluate ephemerd if a GitHub Actions workload needs a bounded lab pool.
+- Repeat the opted-in OpenBao launcher handoff's assign-and-withdraw lifecycle
+  on the shared vault when a task needs per-task vault access; the production
+  launcher is not configured for it. Per-agent vault identities through other
+  launchers (C-001/C-004) wait for a concrete need.
+- Measure the plan's
+  [success measures](archive/0001-renewable-test-environments.md#success-measures)
+  as a repeatable benchmark: admission, readiness and slot-return time with
+  failure reasons per phase. The orphan count was zero on 2026-12-08.
+- A restored older ledger keeps a stale lease row that no longer matches its
+  guest. That row holds its guest ID until an operator edits the ledger.
+- Windows guest qualification and physical-device access stay deferred (see
+  below).
+
 ## Production operations found 2026-12-06
 
 - [x] `lab-lease-alert.service` failed on every run with "Alert recipient did
@@ -143,4 +173,4 @@ registry records the exact release, rollback and encrypted restore evidence.
   clients and exercise TLS and credential ACLs against lab interfaces. Native
   CI passed the transport and ACL tests and generated the client bundles.
   Windows guest provisioning remains separately deferred in
-  [plan 0001](0001-renewable-test-environments.md#remaining-allocator-acceptance).
+  [plan 0001](archive/0001-renewable-test-environments.md#remaining-allocator-acceptance).

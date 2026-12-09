@@ -5,8 +5,9 @@ the reviewed source on `feature/remaining-lab-work`. The registry holds
 current inventory, access references and operational evidence.
 
 The [vision](../vision/home-lab.md) describes intended outcomes. The
-[environment leasing plan](../plans/0001-renewable-test-environments.md) tracks
-production and staging evidence and remaining delivery.
+archived [environment leasing plan](../plans/archive/0001-renewable-test-environments.md)
+holds the allocator's production and staging evidence;
+[plan 0009](../plans/0009-production-platform-verification.md) tracks what remains.
 
 ## System boundaries
 
@@ -257,14 +258,15 @@ unregistered. Their owners re-acquire, and an operator deletes an abandoned
 guest by its exact `lease-<id>` name once the owner confirms. Never copy an
 old witness onto a newer ledger. A 2026-12-08 drill ran release `c7b19fbe`
 against a dedicated Lynx pool and verified all of this
-([plan 0001](../plans/0001-renewable-test-environments.md#remaining-allocator-acceptance)).
+([plan 0001](../plans/archive/0001-renewable-test-environments.md#remaining-allocator-acceptance)).
 
 Task credentials bind a principal to its leases and grant only the selected
 service dependencies. On the agent host an installed launcher holds a dedicated
 task issuer; `lab-prepare-task` creates or refreshes a task's session in
 shared thread storage, and the task client reaches the lab through an agent
-sandbox's egress proxy while checking the pinned lab CA. A sandboxed bb agent
-acquired, used and released Docker-capable leases this way.
+sandbox's egress proxy while checking the pinned lab CA. Sandboxed bb Claude
+Code, Pi and Codex agents acquired, used, refreshed and released
+Docker-capable leases this way.
 
 Managed Tart completed simulator and Metal work. Native host admission and
 cold recovery have their own qualification. The operator deferred Windows and
@@ -272,7 +274,7 @@ physical-device qualification.
 
 [Ledger](../../allocator/rust/src/ledger.rs) · [Admission](../../allocator/rust/src/capacity.rs) · [Proxmox placement](../../allocator/rust/src/proxmox_dynamic.rs) · [Lease images](../../allocator/rust/src/images.rs) · [Host helper](../../allocator/export_pool_disk.pl) · [Recipe](../../allocator/recipes/debian13-amd64/lease-base.sh) · [Lifecycle](../../allocator/rust/src/lifecycle.rs) · [Tart worker](../../allocator/rust/src/tart_worker.rs)
 
-[Allocator acceptance](../plans/0001-renewable-test-environments.md)
+[Allocator acceptance](../plans/archive/0001-renewable-test-environments.md)
 
 ## Production runtime
 

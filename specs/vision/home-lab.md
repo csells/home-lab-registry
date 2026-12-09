@@ -68,7 +68,7 @@ Deployment-specific policies, host assignments, account configuration and integr
 values remain operator-controlled. Application repositories retain their source.
 Live inventory, credentials, user data and recovery archives stay outside public Git.
 The existing [architecture](../architecture/current.md) describes implemented boundaries;
-the [environment plan](../plans/0001-renewable-test-environments.md) describes proposed work.
+the archived [environment plan](../plans/archive/0001-renewable-test-environments.md) records how the allocator was delivered.
 
 ## Success
 

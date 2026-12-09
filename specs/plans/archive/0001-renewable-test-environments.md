@@ -1,23 +1,17 @@
 # Renewable test environments as a home-lab service
 
-Status: active, reconciled 2026-12-08 against main `200f3bc` and the
-deployed release `c7b19fbe`. The older-backup recovery drill passed on
-2026-12-08. Once Codex onboarding passes (its usage limit resets
-2026-12-10), archive this plan and carry the deferred and on-need items to
-[plan 0009](0009-production-platform-verification.md). Host pools on three Proxmox nodes admit several
-leases at once from live headroom, every lease clones one versioned image built
-from the upstream Debian cloud image with Docker and root, release and expiry
-delete the guest without a capture, and agents on the agent host get task
-credentials from an installed launcher. The 2026-12-06 review findings are
-fixed and the checkpoint machinery is removed. See
-[Decisions and delivery, 2026-12-06](#decisions-and-delivery-2026-12-06).
-Pi onboarding, model and voice binding isolation, the largest disk, an interrupted
-reset and delegated renewal passed in production on 2026-12-07. Other
-runtimes, cross-provider compatibility and recipe qualification
-remain open.
-Windows and physical-device qualification are deferred.
+Status: finished with a remainder, reconciled 2026-12-08 against main and the
+deployed release `c7b19fbe`. Host pools on three Proxmox nodes admit leases
+sized from live headroom from one versioned Debian image with Docker and root;
+release and expiry delete the guest without a capture; agents get task
+credentials from an installed launcher. bb Claude Code, Pi and Codex onboarded,
+refreshed and released production leases, and the older-backup and lost-witness
+recovery drill passed. The remainder (further runtimes, cross-provider
+compatibility, recipe qualification, vault handoff, benchmarks) moved to
+[plan 0009](../0009-production-platform-verification.md#carried-from-archived-plan-0001).
+Windows and physical-device qualification stay deferred.
 
-Context: [vision](../vision/home-lab.md), [current architecture](../architecture/current.md).
+Context: [vision](../../vision/home-lab.md), [current architecture](../../architecture/current.md).
 
 ## Outcome and agreed requirements
 
@@ -70,7 +64,7 @@ Proxmox APIs and a first-class Apple worker. Native Proxmox clustering is a sepa
 management/migration decision, not a prerequisite for acquiring environments.
 Evaluate maintained components before writing lifecycle machinery. Cloudpods should
 replace custom work if its actual OSS deployment satisfies the same contract more simply.
-See the [usage audit and architecture comparison](../research/2026-11-20-bb-home-lab-usage-audit.md).
+See the [usage audit and architecture comparison](../../research/2026-11-20-bb-home-lab-usage-audit.md).
 
 Requests describe OS/architecture, isolation, versioned toolchain, CPU/guaranteed
 memory/disk, qualified hardware access mode, dependencies, ownership and lifetime.
@@ -232,8 +226,8 @@ Report unregistered/missing guests, stale collectors, expired leases, missing bi
 Use cached initial reports, change events and freshness heartbeats through the existing stream/SSE work. Avoid recurring central fleet polling or inference-based housekeeping. Local sampling versus OS-native event sources and registry metadata-change feeds must be described honestly. Manual reconciliation refreshes intent/observations without silently retiring workloads.
 
 Production guest streaming and reconciliation shipped under
-[plan 0003](archive/0003-inventory-reconciliation.md). General inventory coverage
-and registry change delivery continue in [plan 0005](0005-inventory-coverage-and-change-delivery.md).
+[plan 0003](0003-inventory-reconciliation.md). General inventory coverage
+and registry change delivery continue in [plan 0005](../0005-inventory-coverage-and-change-delivery.md).
 The production dashboard joins dynamic clones to the controller projection under
 this plan, while the controller remains the authority for lease mutations.
 
@@ -338,7 +332,7 @@ for a future repeatable latency benchmark.
    The managed CUDA lifecycle, denial of a competing task, exact export and
    successful GPU reacquisition were verified in staging.
 
-Use the [Mayfly review](../research/2026-11-21-mayfly-allocator-review.md) to
+Use the [Mayfly review](../../research/2026-11-21-mayfly-allocator-review.md) to
 improve worker maintenance alongside these milestones. Version each recipe by
 its image identity and bootstrap revision. Check storage compatibility and
 network configuration before cloning, then verify the real task access path
@@ -400,7 +394,7 @@ checkpoint readback, matching replacement and release on Proxmox and Tart.
 All four enrolled slots reported capacity after the staging controller
 was deleted. The live registry records production credentials, rollback
 evidence and the encrypted restore of the catalog and matched ledger and
-witness. See the [migration record](archive/0008-remove-python-and-javascript.md#production-rollout-and-remaining-qualification).
+witness. See the [migration record](0008-remove-python-and-javascript.md#production-rollout-and-remaining-qualification).
 The scheduled alert worker submits export failures from a dedicated lab mailbox
 to the operator's external address. A controlled production failure generated
 one acknowledged alert, and the operator confirmed receipt. Retrying the
@@ -473,7 +467,12 @@ registry records each release, its backups and rollback.
   a fresh Pi agent onboarded through the skill and launcher, acquired a
   production lease, ran Docker in it and released it. Codex is blocked by its
   usage limit until 2026-12-10; a retry on 2026-12-08 was refused for the
-  same reason. Other runtimes and hosts remain. 2026-12-08: the bb agent's
+  same reason. Later that day a fresh bb Codex thread, routed through bb's
+  account pool, onboarded through the skill and launcher, acquired a 2 vCPU,
+  2 GiB, 16 GiB lease under its own issued principal, ran Docker, refreshed its
+  credential with `--reuse`, inspected the same lease with the new token and
+  released it; the ledger and host confirmed the release. Other runtimes and
+  hosts moved to plan 0009. 2026-12-08: the bb agent's
   task credential expired during the backup drill, and `--reuse` refreshed it
   and released the same lease.)*
 - Finish cross-provider schema, quota and API compatibility acceptance.
@@ -528,7 +527,7 @@ registry records each release, its backups and rollback.
   skipped L3's ID, took L2's and released normally. The scope, controller VM,
   temporary credentials and restored production files were removed. The
   supported procedure is in the
-  [architecture](../architecture/current.md#environment-allocator).)*
+  [architecture](../../architecture/current.md#environment-allocator).)*
 - [x] Exercise bounded delegated renewal with a real job. Verify that the
   maintenance plan reports affected leases and measured overlap capacity, and
   that admission refuses a replacement when both worker generations cannot
@@ -546,7 +545,7 @@ registry records each release, its backups and rollback.
   have their own acceptance requirements.
 - The operator deferred Windows guest qualification and physical-device access.
   Windows client deployment checks are tracked in
-  [plan 0009](0009-production-platform-verification.md#deferred-verification).
+  [plan 0009](../0009-production-platform-verification.md#deferred-verification).
 
 ### Review findings carried from 2026-12-06
 
@@ -601,7 +600,7 @@ the repository with the session evidence):
 - The opted-in OpenBao launcher handoff in `lab-prepare-task` (`issue_openbao`,
   `--refresh-openbao`) passed staging with real allocator principals and ships
   in the production release since 2026-12-06 (`83d2ef2a`). Repeat the
-  assign-and-withdraw lifecycle on the shared vault. [Evidence](archive/0010-service-secret-management.md#authenticated-task-launcher-handoff)
+  assign-and-withdraw lifecycle on the shared vault. [Evidence](0010-service-secret-management.md#authenticated-task-launcher-handoff)
   *(2026-12-07: the production launcher is not configured for vault
   handoff: the agent host has no Bao client, launcher identity, issuance
   program or `openbao_issuer` setting. Installing a launcher identity that
@@ -611,7 +610,7 @@ the repository with the session evidence):
   allocator (C-001/C-004) is deferred until a concrete need. The registry names
   BB and t3code, which have no verified per-agent binding, and
   `clawteam-swarm-candidate` and `swarm-lab-trial`, which must first be shown
-  to launch managing agents. [Original acceptance](archive/0010-service-secret-management.md#decisions-and-acceptance-claims)
+  to launch managing agents. [Original acceptance](0010-service-secret-management.md#decisions-and-acceptance-claims)
 
 ## Implementation sequence and acceptance
 
@@ -684,7 +683,7 @@ the repository with the session evidence):
   boundaries and validation, update the home-lab skill to use the service, and
   archive this plan only when required work is complete. Track later platform
   adapters separately rather than implying they were qualified by the Linux slice.
-  The [architecture](../architecture/current.md#environment-allocator) records
+  The [architecture](../../architecture/current.md#environment-allocator) records
   the production and staging evidence, and the home-lab skill documents scoped discovery,
   renewal and recovery. The plan remains active through the open requirements.
 
@@ -719,7 +718,7 @@ not just a successful clone command.
 
 ## Integrated Rust qualification
 
-The [migration candidate](archive/0008-remove-python-and-javascript.md#regression-qualification)
+The [migration candidate](0008-remove-python-and-javascript.md#regression-qualification)
 matched the frozen legacy ledger and verified a real on-demand Proxmox clone,
 SSH access, verified checkpoint recovery after release, and removal of the
 guest, disk and test task credentials. The integrated candidate includes the
@@ -740,7 +739,7 @@ generations. The replacement refused an older database and forged or replayed
 authorization. It adopted the exact live lease, read its unfinished file,
 renewed it, and completed shutdown, independently verified encrypted export
 and rollback. The former credential could no longer restart the slot. See the
-[handoff procedure](../../allocator/README.md#fenced-replacement-controller).
+[handoff procedure](../../../allocator/README.md#fenced-replacement-controller).
 An enrollment trial against a copy of the real review ledger kept its held
 lease and historical provider bindings. It accepted the same key twice and
 rejected replacing the enrolled key.
@@ -800,7 +799,7 @@ access from the fourth task to the other leases and refused its acquisition
 when the pool was full. Each release verified an encrypted checkpoint and
 returned its slot to admission.
 
-A leased non-admin task used the [model gateway](../../allocator/README.md#shared-dependency-bindings)
+A leased non-admin task used the [model gateway](../../../allocator/README.md#shared-dependency-bindings)
 to reach the actual Ollama server. A different owner, an unselected dependency,
 a revoked credential and a lease that had begun release all failed authorization.
 A separately authorized private route verified NativeLink's real gRPC capability

@@ -2,7 +2,7 @@
 
 ## Conclusion
 
-Use Mayfly as a reference for **worker provisioning and maintenance**. Keep the allocator as the authority for admission, lease ownership, recovery, and destructive cleanup. Mayfly manages a declared fleet of CI worker nodes. The separate ephemerd daemon claims GitHub jobs and runs their disposable execution environments. Our agents need an owned environment that can survive many tests, extend its lease for weeks, and recover work after deletion. GitHub Actions jobs could eventually consume a bounded lab pool through a CI adapter. [Mayfly architecture](https://github.com/ephemerd/mayfly/blob/478f095d84315c893ac131537d2678c7ba78e40a/README.md) · [ephemerd scheduler](https://github.com/ephpm/ephemerd/blob/2b0c262955e92fbfcb3fbd901c841c99283ac942/pkg/scheduler/scheduler.go) · [Home-lab lease plan](../plans/0001-renewable-test-environments.md)
+Use Mayfly as a reference for **worker provisioning and maintenance**. Keep the allocator as the authority for admission, lease ownership, recovery, and destructive cleanup. Mayfly manages a declared fleet of CI worker nodes. The separate ephemerd daemon claims GitHub jobs and runs their disposable execution environments. Our agents need an owned environment that can survive many tests, extend its lease for weeks, and recover work after deletion. GitHub Actions jobs could eventually consume a bounded lab pool through a CI adapter. [Mayfly architecture](https://github.com/ephemerd/mayfly/blob/478f095d84315c893ac131537d2678c7ba78e40a/README.md) · [ephemerd scheduler](https://github.com/ephpm/ephemerd/blob/2b0c262955e92fbfcb3fbd901c841c99283ac942/pkg/scheduler/scheduler.go) · [Home-lab lease plan](../plans/archive/0001-renewable-test-environments.md)
 
 ## What to take into the next implementation
 

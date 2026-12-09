@@ -53,7 +53,7 @@ records so old review metadata cannot produce false findings.
   failure that held the disk. Both findings appeared in the preview. After the
   workspace was initialized, the retry cleared the finding, released the slot,
   and produced a downloadable checkpoint that matched its receipt. The
-  [Linux recipe follow-up](../0001-renewable-test-environments.md#initialize-the-managed-linux-workspace-before-declaring-readiness)
+  [Linux recipe follow-up](0001-renewable-test-environments.md#initialize-the-managed-linux-workspace-before-declaring-readiness)
   tracks workspace preparation at admission.
 - Transport enforcement and DHCP-change notifications passed focused regression
   tests. The lab's production addresses stayed in place.

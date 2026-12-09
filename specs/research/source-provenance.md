@@ -10,7 +10,7 @@ canonical documents; original owner-controlled evidence remains in private histo
 | Source | Treatment |
 |---|---|
 | Existing [vision](../vision/home-lab.md) | Expanded with heterogeneous allocation, first-class Apple pooling and explicit public/private source ownership |
-| October 19 [renewable-environment plan](../plans/0001-renewable-test-environments.md) | Remains the canonical allocation plan; preserves its contract, autonomous renewal, operation fencing, checkpoint/recovery, safety and Linux-first implementation slice; adds Apple delivery and placement findings |
+| October 19 [renewable-environment plan](../plans/archive/0001-renewable-test-environments.md) | Remains the canonical allocation plan; preserves its contract, autonomous renewal, operation fencing, checkpoint/recovery, safety and Linux-first implementation slice; adds Apple delivery and placement findings |
 | [Reconciliation candidate plan](https://github.com/csells/home-lab-registry/blob/277fbda89da4dcd1002d37665e3477ae93ad937e/specs/plans/0003-inventory-reconciliation.md) | Separate review work preserved; identity/freshness/event requirements integrated without claiming fleet rollout or promotion |
 | [Current architecture](../architecture/current.md) | Dated implemented baseline; verify source revisions and live state before relying on availability |
 | [Usage audit](2026-11-20-bb-home-lab-usage-audit.md) | Redacted synthesis of 28 retrieved conversation groups across 20 threads; coverage and uncertainty are recorded in the audit |

@@ -9,17 +9,17 @@ the public repository and this index.
 
 | Plan | Current state |
 | --- | --- |
-| [0001 Renewable test environments](0001-renewable-test-environments.md) | Host pools on three nodes admit leases sized from live headroom, every lease has Docker and root from one image built from upstream Debian, release deletes without a capture, and agents get credentials from a launcher. Pi onboarding, grant isolation, the reset, disk, delegated-renewal and older-backup recovery drills passed. It archives once Codex onboarding passes after 2026-12-10. |
 | [0004 Platform source consolidation](0004-platform-source-consolidation.md) | The backup collector and allocator run in production. Reusable Mac tooling packaging and additional component provenance remain open. |
 | [0005 Inventory coverage and change delivery](0005-inventory-coverage-and-change-delivery.md) | Production verified a connected catalog feed, six guest collectors and fresh hardware from five publishers. A benign registry change reached the reconnected production dashboard. All five installed collectors deliver guest changes event-assisted within about a second. Docker deployment sync shipped, and production publishers verify eleven native deployments; the remaining services' presence and deployment-tool coverage stay open. |
-| [0009 Production platform verification](0009-production-platform-verification.md) | Dashboard reconnection, live discrepancies and an idle performance sample passed in production. Release `c7b19fbe` shipped the dashboard fixes, shared allocator clients and unpolled release cleanup. An off-host OpenBao restore drill passed on 2026-12-08. Tracks the empty Drive folder and deferred drills. |
+| [0009 Production platform verification](0009-production-platform-verification.md) | Dashboard reconnection, live discrepancies and an idle performance sample passed in production. Release `c7b19fbe` shipped the dashboard fixes, shared allocator clients and unpolled release cleanup. An off-host OpenBao restore drill passed on 2026-12-08. Tracks the empty Drive folder, deferred drills and plan 0001's on-need remainder. |
 
 ## Archived
 
 | Plan | Delivery |
 | --- | --- |
+| [0001 Renewable test environments](archive/0001-renewable-test-environments.md) | Shipped host pools sized from live headroom, one Docker-ready lease image, release without capture, launcher credentials for bb Claude Code, Pi and Codex agents, and verified older-backup and lost-witness recovery. Plan 0009 carries the on-need remainder. |
 | [0003 Inventory reconciliation](archive/0003-inventory-reconciliation.md) | Shipped authenticated guest streams, exact deployment matching, discrepancy reporting and the manual comparison. |
 | [0006 Dashboard health review](archive/0006-dashboard-health-review.md) | Eight dashboard corrections verified in staging. Plan 0009 carries remaining production checks. |
 | [0007 React, TypeScript and Rust port](archive/0007-react-typescript-and-rust-port.md) | Core port verified in disposable staging. Plan 0008 records production delivery and plan 0009 tracks follow-up. |
 | [0008 Finish the Rust and TypeScript migration](archive/0008-remove-python-and-javascript.md) | Shipped the combined registry, dashboard and allocator release and the Rust fleet backup hook. Plan 0009 carries remaining verification. |
-| [0010 Service secret management in OpenBao](archive/0010-service-secret-management.md) | Agents delete and purge their secrets in production, workload sign-ins enroll and retire without root, and the skill client is installed. Plans 0009 and 0001 carry the restore drill, owner co-editing, ownership mapping and launcher work. |
+| [0010 Service secret management in OpenBao](archive/0010-service-secret-management.md) | Agents delete and purge their secrets in production, workload sign-ins enroll and retire without root, and the skill client is installed. Plan 0009 carries owner co-editing, ownership mapping and launcher work. |
