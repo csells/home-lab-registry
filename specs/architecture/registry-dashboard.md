@@ -238,7 +238,7 @@ registry accepts only while the record's binding equals the enrolled one
 (`runtime_publishers` in the registry configuration). Runtime reports
 distinguish fresh absence, unavailable observation and expired observation, and
 the dashboard reports a native binding without a fresh observation as
-unverified. Since 2026-12-08 production publishers report eleven deployments
+unverified. Since 2026-12-09 production publishers report thirteen deployments
 every five minutes with a 15-minute expiry. See
 [inventory coverage](../plans/0005-inventory-coverage-and-change-delivery.md).
 
