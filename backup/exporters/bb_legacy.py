@@ -2,6 +2,7 @@
 """Export readable timelines from a retained BB upgrade database."""
 
 import argparse
+from collections import Counter
 from contextlib import closing, redirect_stdout
 import hashlib
 import json
@@ -119,6 +120,7 @@ def export(database: Path, output: Path, attachments: list[Path], previous: dict
             FROM threads t LEFT JOIN environments e ON e.id = t.environment_id
             ORDER BY t.created_at, t.id
         ''').fetchall()
+        providers = dict(Counter(row[2] or "unknown" for row in threads))
         if selected:
             threads = [row for row in threads if row[0] in selected]
             if len(threads) != len(selected):
@@ -181,7 +183,7 @@ def export(database: Path, output: Path, attachments: list[Path], previous: dict
             if count % 25 == 0 or count == len(threads):
                 print(f'[{count}/{len(threads)}] Historical BB threads captured', file=sys.stderr, flush=True)
     write_json(output / 'manifest.json', {'schema': 1, 'threads': captured, 'observed_threads': len(threads),
-               'missing_attachments': omitted_assets, 'revisions': revisions, 'files': bb_history.manifest_files(output)})
+               'coverage': {'server_provider_threads': providers}, 'missing_attachments': omitted_assets, 'revisions': revisions, 'files': bb_history.manifest_files(output)})
     bb_history.verify(output)
     print(f'{omitted_assets} historical attachment references lack source bytes')
 

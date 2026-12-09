@@ -4,6 +4,7 @@
 import argparse
 from contextlib import closing, contextmanager
 from dataclasses import dataclass
+from fnmatch import fnmatchcase
 import hashlib
 import json
 import os
@@ -16,6 +17,7 @@ import sys
 import tarfile
 import tempfile
 import time
+import tomllib
 
 
 class Changed(RuntimeError):
@@ -82,6 +84,72 @@ def read_exact(source: Path, expected: FileState, destination: Path | None = Non
     return digest.hexdigest()
 
 
+def profile_matches(parent, parts, inaccessible):
+    """Match a scoped glob without hiding unreadable subdirectories."""
+    if not parts:
+        yield parent
+        return
+    head, *tail = parts
+    if head == "**":
+        yield from profile_matches(parent, tail, inaccessible)
+    try:
+        with os.scandir(parent) as entries:
+            for entry in entries:
+                path = Path(entry.path)
+                if head == "**":
+                    if entry.is_dir(follow_symlinks=False):
+                        yield from profile_matches(path, parts, inaccessible)
+                    elif not tail:
+                        yield path
+                elif fnmatchcase(entry.name, head):
+                    if not tail:
+                        yield path
+                    elif entry.is_dir(follow_symlinks=False):
+                        yield from profile_matches(path, tail, inaccessible)
+    except (FileNotFoundError, NotADirectoryError):
+        return
+    except PermissionError:
+        inaccessible.add(parent)
+
+
+def discover_profiles(root, profiles, files, databases):
+    report = []
+    for profile in profiles:
+        pattern = relative_path(profile["root"])
+        inaccessible = set()
+        if any(c in str(pattern) for c in "*?["):
+            directories = sorted(set(profile_matches(root, pattern.parts, inaccessible)))
+        else:
+            directories = [root / pattern]
+        if not directories and not inaccessible:
+            report.append({"agent": profile["agent"], "root": str(pattern), "status": "absent"})
+        for directory in directories:
+            item = {"agent": profile["agent"], "root": str(directory.relative_to(root))}
+            report.append(item)
+            try:
+                if directory.resolve() != directory:
+                    item["status"] = "symlink"
+                    continue
+                with os.scandir(directory) as children:
+                    next(children, None)
+                matched = set()
+                for name, dest in (("files", files), ("databases", databases)):
+                    for glob in profile.get(name, []):
+                        for path in profile_matches(directory, relative_path(glob).parts, inaccessible):
+                            if not path.is_symlink() and path.is_file():
+                                relative = path.relative_to(root)
+                                matched.add(relative)
+                                dest.add(relative)
+                item.update(status="readable" if matched else "no-matches", matched_paths=len(matched))
+            except (FileNotFoundError, NotADirectoryError):
+                item["status"] = "absent"
+            except PermissionError:
+                item["status"] = "inaccessible"
+        report.extend({"agent": profile["agent"], "root": str(path.relative_to(root)),
+                       "status": "inaccessible"} for path in sorted(inaccessible))
+    return report
+
+
 def discover(root: Path, rules: dict) -> tuple[set[Path], set[Path], dict]:
     for directory in rules.get("required_directories", []):
         path = root / relative_path(directory)
@@ -98,6 +166,26 @@ def discover(root: Path, rules: dict) -> tuple[set[Path], set[Path], dict]:
             matches = {path.relative_to(root) for path in root.glob(pattern) if path.is_file()}
             paths.update(matches)
             coverage[pattern] = len(matches)
+    if "agent_profiles" in rules:
+        coverage["agent_profiles"] = discover_profiles(root, rules["agent_profiles"], files, databases)
+    if "gas_city_configs" in rules:
+        enrolled = {root / item["root"] for item in coverage.get("agent_profiles", [])
+                    if item["status"] in ("readable", "no-matches")}
+        observations = []
+        for name in rules["gas_city_configs"]:
+            config = root / relative_path(name)
+            if config.resolve() != config:
+                raise ValueError("Gas City configuration must not traverse symlinks")
+            with config.open("rb") as stream:
+                paths = tomllib.load(stream).get("daemon", {}).get("observe_paths", [])
+            if not isinstance(paths, list) or not all(isinstance(p, str) and p for p in paths):
+                raise ValueError("Expected a list of Gas City transcript search paths")
+            for path in sorted(set(paths)):
+                location = root / path[2:] if path.startswith("~/") else Path(path)
+                # A relative runtime path depends on the supervisor's working directory.
+                # Only match an explicitly enrolled absolute directory.
+                observations.append({"config": name, "path": path, "enrolled": location in enrolled})
+        coverage["gas_city_observe_paths"] = observations
     return files | databases, databases, coverage
 
 

@@ -196,9 +196,12 @@ def export(db: Path, root: Path, selected: list[str], since: dict | None) -> int
     if inventory(db, selected) != threads:
         print("BB thread inventory changed during capture", file=sys.stderr)
         return 1
+    with sqlite3.connect(db.as_uri() + "?mode=ro", uri=True) as conn:
+        providers = dict(conn.execute("SELECT coalesce(provider_id, 'unknown'), count(*) FROM threads "
+                                      "WHERE deleted_at IS NULL GROUP BY provider_id"))
     (root / "manifest.json").write_text(
         json.dumps(
-            {"schema": 1, "threads": len(changed), "revisions": revisions, "files": manifest_files(root)},
+            {"schema": 1, "threads": len(changed), "coverage": {"server_provider_threads": providers}, "revisions": revisions, "files": manifest_files(root)},
             indent=2,
         ) + "\n",
         encoding="utf-8",

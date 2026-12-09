@@ -1,5 +1,6 @@
 """Regression checks for archive receipt admission and projection deltas."""
 
+from contextlib import closing
 import json
 from pathlib import Path
 import sqlite3
@@ -43,7 +44,7 @@ class CodexProjectionTests(unittest.TestCase):
         identity = "00000000-0000-4000-8000-000000000001"
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            with sqlite3.connect(root / "history.sqlite") as database:
+            with closing(sqlite3.connect(root / "history.sqlite")) as database:
                 database.executescript("""
                     CREATE TABLE thread_history_projection_state (thread_id TEXT);
                     CREATE TABLE thread_turns (thread_id TEXT, rollout_ordinal INTEGER, turn_id TEXT);

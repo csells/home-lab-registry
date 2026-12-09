@@ -1,0 +1,10 @@
+[Unit]
+Description=Refresh conversation search daily and catch up after downtime
+
+[Timer]
+OnCalendar=daily
+Persistent=yes
+Unit=cass-session-index.service
+
+[Install]
+WantedBy=timers.target

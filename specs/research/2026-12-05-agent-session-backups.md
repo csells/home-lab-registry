@@ -1,5 +1,11 @@
 # Recovering agent sessions after losing a Mac
 
+The first section records the original recovery investigation. The adopted
+[conversation archive plan](../plans/0011-cumulative-agent-session-files.md)
+keeps files for external reading and search. Verification reads backup bytes
+into an isolated location and compares them with the capture manifests.
+
+
 Research date 2026-12-05. The goal is to recover the conversation, reopen it in the original harness, and recover the workspace when continuing the work depends on it. The inventory used filenames, sizes, installed command help, and read-only registry queries. No transcript excerpts, session IDs, host identifiers, or private repository locations are included.
 
 ## Current coverage

@@ -307,3 +307,185 @@ Run `npm ci --prefix dashboard/frontend` and `npm run build:backup-review --pref
 dashboard/frontend` with the dashboard's pinned TypeScript toolchain. Install
 `backup/rust/target/release/backup-review.js` beside `lab-backup-review` or pass its
 path to `--script`. The review service requires the browser bundle at startup.
+
+### Dashboard snapshot browser
+
+The dashboard **Backups** tab lists the plans in the controller’s current Backrest configuration. A repository with multiple plans has an additional folder for snapshots without a matching plan tag. A repository with one plan shows all its snapshots together, including manual backfills. Open a timestamp to browse the files captured in that snapshot. Incremental conversation captures contain the files emitted on that run. Earlier files remain in earlier snapshots.
+
+The dashboard authenticates the browser and sends one bounded JSON request to a fixed helper per navigation. On the controller, [browse.py](browse.py) reads Backrest’s local configuration and uses restic to list or dump immutable snapshots. After dashboard sign-in, the controller opens the selected repository using the credential already configured for scheduled Backrest jobs. The browser requests plans, snapshots and file contents. Repository credentials stay on the controller. Serve this tab through the dashboard’s existing Google SSO and trusted proxy handoff. A reader can see backed-up configuration and conversation content from every configured repository.
+
+Install the helper on the controller with access to its private Backrest config and repository transport. Configure the dashboard’s private `backup-browser-command.json` with an argument array for a pinned SSH invocation. Give its dedicated key a forced command such as `/usr/bin/python3 /opt/backup-browser/browse.py`, with forwarding, shell and PTY disabled. Keep repository passwords and cloud credentials on the controller. Deploy the helper and dashboard changes together. With no helper configured, the existing backup health cards remain available.
+
+The browser displays UTF-8 text and PNG, JPEG, GIF and WebP images. It reads regular files and folders inside tar, gzip-, bzip2- and xz-compressed tar archives without extracting them into the filesystem. Text is read in 512 KiB pages. Raster previews support images up to 8 MiB. Tar inspection accepts up to 128 MiB stored and 512 MiB expanded. Other file types and symbolic links remain visible in their directory.
+
+
+### Cumulative session folders
+
+Set `session_layout.machine` on a collection source to its stable machine name.
+The prepare hook materializes an ordinary-file tree at
+`current/agent-sessions/<machine>/<agent>/<day>/`. Each date is the UTC day the transcript started, taken from the
+provider’s creation metadata or a timestamped transcript root. BB uses the thread
+creation time. A partial transcript, prompt history, or provider export with no
+recoverable start stays in `unknown-start/` and remains browsable and searchable.
+New start evidence moves the whole conversation and its revisions. Existing
+capture-date and activity-date folders are corrected on the next prepare.
+Collection and Drive backup both remain daily.
+
+A single transcript starts as `<id>.<extension>`. An exact byte-prefix extension
+replaces the single file in the new generation. On any other rewrite, the
+session becomes `<id>/current/<member>` plus
+`<id>/versions/<previous-sha256>/<member>`. Additional source files such as BB
+attachments also require a folder. The capture catalog records the old and new
+sizes and hashes on a rewrite. Source disappearance leaves captured files in
+place. Content that was created and removed entirely between captures can be
+unknown. Metadata-only rewrites may conservatively preserve an extra version.
+
+The module ships path mappings for BB exports and common Codex, Claude Code,
+Goose, Pi, Copilot and Spork files. Profiles may override `session_layout.rules`
+with a list of `{agent, path, member?}` objects. Each path regex must fully match
+a manifest-relative path and capture the stable session ID in group `id`.
+The optional `member` group names an attachment. A `date` in a source path
+is retained in provenance. Published folders require transcript start evidence.
+Unmatched source artifacts continue to be preserved by the raw collector.
+
+Prepare builds a private generation with hard links for unchanged data. The
+success hook verifies the session catalog and file hashes in snapshot readback
+before advancing the checkpoint. Enabling the layout on an existing incremental
+profile starts with the files it emits. Populating earlier history requires
+replaying retained observations for each source in order; a single fresh scan
+cannot reproduce prior compacted revisions.
+
+For a historical backfill, inventory the immutable snapshot IDs and scopes.
+Use one ordered replay plan with a `snapshot`, timezone-qualified `time` and
+`sources` for each observation. Each source supplies its `id`, `machine`,
+`kind`, an absolute `manifest` filename and its pinned `sha256`. Put the
+verified file bodies in `OBJECTS/<first-two-hash-digits>/<full-sha256>`.
+Keep the reason for excluding a receipt, duplicate or derived index with the
+inventory. Retain the original restic snapshots.
+
+```sh
+python3 backup/exporters/project_replay.py --plan plan.json --objects "$OBJECTS" --output "$PROJECTIONS"
+python3 backup/exporters/replay_sessions.py --plan "$PROJECTIONS/plan.json" --objects "$OBJECTS" --output "$REPLAY"
+```
+
+The first command opens private copies of captured Goose and Codex databases
+with their matching journals. The second writes ordinary files, a per-generation
+catalog, and per-observation provenance with the disposition of each manifest
+entry. It recognizes renamed provider streams from their native session header
+and preserves individual CLI prompt-history and title records under their
+recorded IDs. A prompt-only record can survive after the corresponding
+transcript disappears. Preserve the replay plan and provenance alongside the
+historical generation for audit. Repeating an unchanged plan verifies the
+published tree. A changed historical input requires a fresh replay directory.
+
+Set `session_layout_seed.generation` to the absolute immutable generation
+directory and `session_layout_seed.catalog_sha256` to its independently
+verified catalog digest. The first daily capture verifies and uses that tree.
+Future captures continue from their committed checkpoints. Each capture also
+writes `session-coverage.json` with source discovery, deferred inputs and
+manifest paths that were captured outside the session tree.
+
+Cumulative verification uses `verify_session_deltas` by default and requires `diff --json`,
+recursive `ls --json` and selective file readback. The first generation gets
+a full readback. Later runs check the whole file inventory and compare the
+catalogs to restic’s snapshot difference. Only changed session files need
+content readback. Local catalog verification still hashes the collection. Source
+deltas keep their own manifest verification. Set `verify_session_deltas` to
+false for a transport that permits full readback only.
+
+Set `publish_session_files` on the collector to expose verified ordinary files
+at `STAGING/verified-session-files/current/agent-sessions`. Configure that
+absolute path as `CASS_SESSION_COLLECTION` in the trusted dashboard reader
+and install ripgrep. The Backups tab links to the collection directly. Folder
+search matches literal text in current and previous revisions, including
+readable tool outputs. Binary attachments can be opened from their folder.
+
+A native source may enroll a private list of `agent_profiles`. Each entry
+specifies an `agent`, a home-relative `root` or root glob, and relative
+`files` and `databases` glob lists. Every scan enrolls newly matching files
+into the ordinary capture. Use recursive patterns such as `**/*.jsonl` for
+project layouts with nested subagent transcripts. The inventory records
+unreadable subdirectories alongside accessible matches. The collector uses
+coordinated snapshots for matched SQLite
+stores. The coverage receipt records each inspected root, counts and observable
+access failures. Choose profile roots explicitly for protected stores. The BB
+export reports provider counts for its server inventory, including providers
+with no changed threads in that capture.
+
+The freshness monitor reports an inaccessible enrolled root as incomplete.
+A BB source can set `enrolled_provider_ids` to its inventory of known provider
+IDs. A new provider or a missing provider inventory then raises an incomplete
+coverage alert. The alert email contains the status category. Source names and
+conversation data stay in the private archive.
+
+For a Gas City source, list the account-relative TOML configuration files in
+`gas_city_configs`. Daily discovery compares their `daemon.observe_paths` with
+the directories inspected by `agent_profiles`. A new location appears in
+the private manifest and raises an incomplete-coverage alert. Enroll its
+transcript file patterns to start capturing from it.
+
+### Scheduled CASS search
+
+The optional [index publisher](exporters/index_session_tree.py) verifies the
+collector's readback receipt, pins ordinary input files inside an index
+generation and builds the native CASS mirrors. The fork's
+`cass-native-backup import-session-text` adds readable projections, individual
+prompt histories, title records, retained CLI streams and their prior versions
+under their source machine and provider. For a session with no readable
+projection it also indexes the available JSON, JSONL, Markdown or text files.
+These entries retain the archive role so an unparsed stream or metadata record
+cannot masquerade as a user or assistant message. The resulting `coverage.json` compares canonical CASS
+rows with the source catalog and lists the IDs without an indexed row. Folder
+search continues to scan all readable files, including tool output.
+
+Install the [service](systemd/cass-session-index.service) and
+[timer](systemd/cass-session-index.timer) on the index host. Give the service
+account read access to the verified collection and an index volume sized for
+two generations. In its private environment file set `VERIFIED_COLLECTION`
+to the verified generation pointer, `CASS` and `CASS_NATIVE_BACKUP` to the
+installed absolute binary paths, and `MIN_FREE_BYTES` to the measured build
+headroom. The timer runs daily with catch-up. An identical catalog skips the
+rebuild. Failed builds leave the previous published generation available.
+
+Search the published generation with its archive provider names, including BB
+and Pi. Each result includes an `archive_path` pointing at the exact retained
+file. Native CASS hits also identify their search mirror in `source_path`.
+
+```sh
+python3 exporters/search_session_tree.py --published /var/lib/cass-session-index \
+  --cass /usr/local/bin/cass --agent pi 'search terms'
+```
+
+Use `--machine` for a single source or omit both filters for the whole
+collection. The catalog and native mirror map determine which files belong to
+each machine and agent. A new index generation reuses the unchanged bytes of
+the previous generation on the index volume.
+
+A sole transcript stays flat even if its source name includes nested
+directories. The collector upgrades those singletons on its next run. If only
+file placement changes, the index publisher verifies every new path against the
+catalog and reuses the existing search postings. Search results expose the
+new ordinary-file path, including a corrected date folder.
+A change in session membership, source identity,
+digest or revision history still requires a new search generation.
+
+For a layout-only update, `active-layout.json` records the newly verified
+catalog and the catalog used to build the index. The original
+`coverage.json` and indexed source paths remain available for audit.
+
+### Runtime ownership
+
+The dashboard route runs in the existing Rust service. It calls the configured
+reader over the private command interface. TypeScript owns the browser. The
+controller-side reader, source exporters and Backrest hooks use Python's
+standard library alongside the deployed restic and ripgrep binaries. The
+collector and index publisher run outside the registry process. CASS owns its
+Rust import and search binaries. The controller and disposable Linux candidate
+were checked on Python 3.13, and the Mac exporter was checked on Python 3.14.
+
+Use `--literal` to search for exact text in canonical CASS messages and retained
+text revisions. Ranked searches use CASS's native source filter when the
+archive scope permits it. When a scoped ranked query returns no hits, the
+archive client also checks the selected canonical messages for that literal
+text. The JSON response identifies literal matches. Dashboard folder search
+includes additional readable files outside the canonical message index.

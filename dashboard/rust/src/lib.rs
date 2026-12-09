@@ -1,3 +1,4 @@
+mod backup_browser;
 mod catalog;
 mod guests;
 mod reconcile;
@@ -37,7 +38,7 @@ use serde_json::{Value, json};
 use subtle::ConstantTimeEq;
 use tokio::sync::watch;
 
-const CONTENT_POLICY: &str = "default-src 'self'; style-src 'self'; script-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'";
+const CONTENT_POLICY: &str = "default-src 'self'; style-src 'self'; script-src 'self'; connect-src 'self'; img-src 'self' blob:; frame-ancestors 'none'; base-uri 'none'";
 const SEC_FETCH_SITE: HeaderName = HeaderName::from_static("sec-fetch-site");
 const X_ACCEL_BUFFERING: HeaderName = HeaderName::from_static("x-accel-buffering");
 
@@ -203,6 +204,12 @@ async fn handle(State(dashboard): State<Dashboard>, request: Request) -> Respons
             .into_response();
     }
     if request.method() == Method::POST {
+        if request.uri().path() == "/api/backups/browse" {
+            if !trusted_stream(headers, &dashboard).await {
+                return StatusCode::FORBIDDEN.into_response();
+            }
+            return backup_browser::respond(&dashboard.private, request).await;
+        }
         return perform_action(dashboard, request).await;
     }
     if request.method() != Method::GET {

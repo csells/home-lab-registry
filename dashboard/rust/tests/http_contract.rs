@@ -14,7 +14,7 @@ use tower::ServiceExt;
 
 const TOKEN: &str = "Basic dGVzdDp0ZXN0";
 const ORIGIN: &str = "https://lab.example.invalid";
-const CSP: &str = "default-src 'self'; style-src 'self'; script-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'";
+const CSP: &str = "default-src 'self'; style-src 'self'; script-src 'self'; connect-src 'self'; img-src 'self' blob:; frame-ancestors 'none'; base-uri 'none'";
 
 fn initial() -> Snapshot {
     Snapshot {
@@ -106,6 +106,39 @@ async fn static_assets_keep_csp_and_cannot_bypass_the_route_allowlist() {
         assert_eq!(
             get(&app, path, &[], true).await.status(),
             StatusCode::NOT_FOUND
+        );
+    }
+}
+
+#[tokio::test]
+async fn backup_browser_checks_authority_origin_and_media_type_before_running_a_helper() {
+    let assets = tempfile::tempdir().unwrap();
+    let (app, _, _) = setup_assets(assets.path().into());
+    for (credential, origin, media, expected) in [
+        ("", ORIGIN, "application/json", StatusCode::UNAUTHORIZED),
+        (
+            TOKEN,
+            "https://foreign.invalid",
+            "application/json",
+            StatusCode::FORBIDDEN,
+        ),
+        (
+            TOKEN,
+            ORIGIN,
+            "text/plain",
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+        ),
+        (TOKEN, ORIGIN, "application/json", StatusCode::NOT_FOUND),
+    ] {
+        let request = Request::post("/api/backups/browse")
+            .header(header::AUTHORIZATION, credential)
+            .header(header::ORIGIN, origin)
+            .header(header::CONTENT_TYPE, media)
+            .body(Body::from(r#"{"op":"roots"}"#))
+            .unwrap();
+        assert_eq!(
+            app.clone().oneshot(request).await.unwrap().status(),
+            expected
         );
     }
 }

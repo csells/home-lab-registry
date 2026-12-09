@@ -47,3 +47,21 @@ nav{flex-wrap:nowrap;column-gap:20px;overflow-x:auto}nav button{flex:none;white-
 #leases-tab[hidden], #inventory-panel[hidden], #lease-panel[hidden], #updated[hidden] { display: none; }
 #discrepancy-badge-slot, #lease-badge-slot { display: contents; }
 #discrepancy-count.has-errors { background: #fbe9e9; color: var(--red); }
+
+.snapshot-browser{margin:0 0 36px}
+.snapshot-heading,.snapshot-page{display:flex;align-items:center;justify-content:space-between;gap:14px;flex-wrap:wrap}
+.snapshot-heading p,.snapshot-count,.snapshot-note,.snapshot-preview>p{color:var(--muted);font-size:14px;line-height:1.6}
+.snapshot-heading p{margin-top:5px}.snapshot-heading input{max-width:300px}
+.snapshot-panel{margin-top:16px;border:1px solid var(--line);border-radius:12px;background:var(--surface);overflow:hidden}
+.snapshot-crumbs{display:flex;flex-wrap:wrap;gap:5px;padding:16px 20px;background:var(--mint);font-size:14px;overflow-wrap:anywhere}
+.snapshot-crumbs a{color:var(--accent);font-weight:600}.snapshot-count,.snapshot-note,.snapshot-page,.snapshot-preview{padding:12px 20px}
+.snapshot-count{border-bottom:1px solid var(--line)}.snapshot-list{list-style:none;padding:0;margin:0}.snapshot-list li+li{border-top:1px solid var(--line)}
+.snapshot-list li>a,.snapshot-list li>span{display:flex;align-items:center;gap:16px;padding:12px 20px;min-height:46px;color:var(--ink);text-decoration:none}
+.snapshot-list a:hover,.snapshot-list a:focus-visible{background:var(--mint)}.snapshot-name{display:grid;gap:3px;flex:1;min-width:0;overflow-wrap:anywhere}
+.snapshot-name b{font-weight:600}.snapshot-name small,.snapshot-detail{color:var(--muted);font-size:13px}
+.snapshot-symbol{display:inline-block;flex:none;width:20px;height:15px;border:1.6px solid var(--accent);border-radius:3px;color:var(--accent);position:relative;background:var(--mint)}
+.snapshot-symbol.folder:before{content:'';position:absolute;top:-5px;left:-1.6px;width:9px;height:4px;border:1.6px solid var(--accent);border-bottom:0;border-radius:3px 3px 0 0;background:var(--mint)}
+.snapshot-symbol.document{width:16px;height:21px;text-align:center;line-height:18px;margin:0 2px}
+.snapshot-preview pre{white-space:pre-wrap;overflow-wrap:anywhere;max-height:75vh;overflow:auto;padding:15px 0;font:14px/1.65 var(--mono)}
+.snapshot-image{max-width:100%;height:auto;max-height:75vh;object-fit:contain;margin-top:12px}
+.snapshot-page{border-top:1px solid var(--line)}@media(max-width:540px){.snapshot-heading input{max-width:none}.snapshot-list li>a{gap:10px;padding:12px}}

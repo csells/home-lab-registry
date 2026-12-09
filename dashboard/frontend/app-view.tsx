@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { BackupBrowser } from './backup-browser.tsx';
 import { MachineCard, ServiceCard } from './cards.tsx';
 import { connectDashboard, refreshCatalog } from './dashboard-connection.ts';
 import { Discrepancies } from './discrepancy-view.tsx';
@@ -32,7 +33,7 @@ const placeholder: Record<ResourceView, string> = {
 const blankFilters: ResourceFilters = { health: 'all', host: '', text: '' };
 
 function urlView(): View {
-  const value = location.hash.slice(1);
+  const value = location.hash.slice(1).split('?')[0];
   return views.find(view => value === view) ?? 'machines';
 }
 
@@ -70,7 +71,10 @@ export function App({ store, leases }: { store: DashboardInventory; leases: Leas
   const discrepancy = describeDiscrepancies(inventory, now);
 
   function select(next: View, host = '') {
-    if (location.hash !== '#' + next) history.pushState(null, '', '#' + next);
+    if (location.hash !== '#' + next) {
+      history.pushState(null, '', '#' + next);
+      if (next === 'backups' && view === 'backups') window.dispatchEvent(new HashChangeEvent('hashchange'));
+    }
     setFilters({ ...blankFilters, host });
     setView(next);
   }
@@ -173,6 +177,7 @@ export function App({ store, leases }: { store: DashboardInventory; leases: Leas
       </nav>
       <div id="error" role="alert" hidden={!message}>{message}</div>
       <Discrepancies store={store} hidden={view !== 'discrepancies'} />
+      {view === 'backups' && <BackupBrowser />}
       <div id="inventory-panel" hidden={!resourceView}>
         {resourceView && result && <>
           <section className="inventory-tools" aria-label="Inventory controls">

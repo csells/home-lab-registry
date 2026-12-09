@@ -311,6 +311,18 @@ The [deployment procedure](../../deploy/README.md) uses the same release in
 staging and production. The live registry records the release ID and where it
 has been exercised.
 
+## Agent conversation archive
+
+Daily production captures retain changed source files in restic on Drive.
+The staged [cumulative collection](../plans/0011-cumulative-agent-session-files.md)
+keeps ordinary files and prior revisions outside the coding agents. The
+[tree builder](../../backup/exporters/session_tree.py) uses the UTC transcript
+start day, or `unknown-start` when the source lacks start evidence. An append
+extends the retained file. A rewrite retains its earlier bytes. The dashboard
+serves the verified tree through owner SSO. CASS search resolves hits back to
+those files. A full successor on the permanent volume exceeded the review
+guest's memory limit. The prior generation remains selected.
+
 ## Configuration backup and recovery
 
 One central Backrest controller orchestrates configuration exports using registry

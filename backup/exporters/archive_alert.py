@@ -45,7 +45,8 @@ def check_and_notify(args: argparse.Namespace) -> int:
         if "freshness window" in check.stderr:
             status = "stale"
         elif any(reason in check.stderr for reason in
-                 ("missing attachments", "deferred inputs", "no capture for its current scope")):
+                 ("missing attachments", "deferred inputs", "no capture for its current scope",
+                  "inaccessible agent profiles", "unenrolled providers", "no provider inventory")):
             status = "incomplete"
         else:
             status = "failed"
