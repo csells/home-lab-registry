@@ -236,9 +236,28 @@ policy (`allocator/rust/tests/lifecycle_contract.rs`). Slots that share a Proxmo
 share one HTTPS client (`allocator/rust/src/proxmox.rs`).
 The controller records intent before provider mutation. Exact guest and
 storage identity, provider task history and an independent ledger witness
-fence cleanup and replacement. Missing and stale witnesses were rejected until
-the current independent witness was restored. Recovery from an older backup
-and loss of all independent witnesses still need a qualified procedure.
+fence cleanup and replacement. The controller refuses to start on a ledger
+whose witness is missing, belongs to another revision or names another
+controller VM generation (`validate` and `read_seal` in
+`allocator/rust/src/ledger.rs`, `allocator/rust/tests/ledger_contract.rs`).
+
+An older backup restores as a matched pair: the ledger and witness from the
+same snapshot. Started from such a pair, the controller does not know leases
+created since, and some leases it holds may no longer match their guests. Both
+cases fail safe. A pool guest without a ledger lease still counts against
+admission, and its ID is skipped (`verify_absent` in
+`allocator/rust/src/proxmox_dynamic.rs`). A lease whose guest now has another
+name, hardware UUID or volume is refused with `slot_identity_changed` for
+inspect, renew, release and expiry. Nothing is deleted, and the stale lease row
+holds its ID until an operator edits the ledger. When no matching witness
+survives, the supported recovery keeps the old database aside as evidence and
+enrolls a fresh ledger (`lab-allocator --enroll-ledger`). That ledger treats
+every existing pool guest as occupied. The dashboard reports those guests as
+unregistered. Their owners re-acquire, and an operator deletes an abandoned
+guest by its exact `lease-<id>` name once the owner confirms. Never copy an
+old witness onto a newer ledger. A 2026-12-08 drill ran release `c7b19fbe`
+against a dedicated Lynx pool and verified all of this
+([plan 0001](../plans/0001-renewable-test-environments.md#remaining-allocator-acceptance)).
 
 Task credentials bind a principal to its leases and grant only the selected
 service dependencies. On the agent host an installed launcher holds a dedicated

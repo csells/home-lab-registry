@@ -1,7 +1,10 @@
 # Renewable test environments as a home-lab service
 
-Status: active, reconciled 2026-12-07 against main `6b3d654` and the
-deployed release `c7b19fbe`. Host pools on three Proxmox nodes admit several
+Status: active, reconciled 2026-12-08 against main `200f3bc` and the
+deployed release `c7b19fbe`. The older-backup recovery drill passed on
+2026-12-08. Once Codex onboarding passes (its usage limit resets
+2026-12-10), archive this plan and carry the deferred and on-need items to
+[plan 0009](0009-production-platform-verification.md). Host pools on three Proxmox nodes admit several
 leases at once from live headroom, every lease clones one versioned image built
 from the upstream Debian cloud image with Docker and root, release and expiry
 delete the guest without a capture, and agents on the agent host get task
@@ -10,8 +13,8 @@ fixed and the checkpoint machinery is removed. See
 [Decisions and delivery, 2026-12-06](#decisions-and-delivery-2026-12-06).
 Pi onboarding, model and voice binding isolation, the largest disk, an interrupted
 reset and delegated renewal passed in production on 2026-12-07. Other
-runtimes, cross-provider compatibility, older-backup
-recovery and recipe qualification remain open.
+runtimes, cross-provider compatibility and recipe qualification
+remain open.
 Windows and physical-device qualification are deferred.
 
 Context: [vision](../vision/home-lab.md), [current architecture](../architecture/current.md).
@@ -469,7 +472,10 @@ registry records each release, its backups and rollback.
   agent host through the launcher, including refresh with `--reuse`. 2026-12-07:
   a fresh Pi agent onboarded through the skill and launcher, acquired a
   production lease, ran Docker in it and released it. Codex is blocked by its
-  usage limit until 2026-12-10. Other runtimes and hosts remain.)*
+  usage limit until 2026-12-10; a retry on 2026-12-08 was refused for the
+  same reason. Other runtimes and hosts remain. 2026-12-08: the bb agent's
+  task credential expired during the backup drill, and `--reuse` refreshed it
+  and released the same lease.)*
 - Finish cross-provider schema, quota and API compatibility acceptance.
   Exercise the production voice and model grants with authorized workloads
   and verify isolation from other tasks. Apply the same checks to any
@@ -501,8 +507,28 @@ registry records each release, its backups and rollback.
   release's guest shutdown. An acquire during the teardown took the next pool
   ID, the destroy finished after the restart, the lease was then marked
   released, and a later acquire reused the freed ID.)*
-- Test recovery from an older catalog and ledger backup. Define supported
-  reconciliation when every independent witness is lost.
+- [x] Test recovery from an older catalog and ledger backup. Define supported
+  reconciliation when every independent witness is lost. *(2026-12-08: the
+  production registry snapshot from 2026-12-07 07:55 restored through Backrest
+  with an intact catalog and a ledger whose witness revision matched. Against
+  the live ledger it was 20 leases behind. It still held two leases as ready
+  that had since been released, one on an ID reused three times. It did not
+  know the two live leases. Release `c7b19fbe`'s allocator then ran on a
+  disposable lease VM against a dedicated Lynx pool. A matched backup was
+  taken while lease L1 held the pool's first guest ID. L1 was released, and
+  leases L3 and L2 took the first and second IDs. The older pair was then restored. The allocator
+  started and tried to reclaim the expired L1. It stopped with
+  `slot_identity_changed`, and inspect, renew and release of L1 were refused
+  the same way. L2 and L3 were `unknown_lease`, but their guests still
+  counted: a new request was refused with 78 MiB of headroom. Every guest kept
+  its name, hardware UUID and VM generation. The old ledger with the current
+  witness and with no witness were both refused, and so was enrollment over
+  an existing ledger. A fresh enrollment with guests present started with no
+  leases. After the owner removed L2's guest by exact name, a new lease
+  skipped L3's ID, took L2's and released normally. The scope, controller VM,
+  temporary credentials and restored production files were removed. The
+  supported procedure is in the
+  [architecture](../architecture/current.md#environment-allocator).)*
 - [x] Exercise bounded delegated renewal with a real job. Verify that the
   maintenance plan reports affected leases and measured overlap capacity, and
   that admission refuses a replacement when both worker generations cannot
@@ -624,8 +650,9 @@ the repository with the session evidence):
   a consistent SQLite journal and matched retained receipts. Long-duration
   renewal has staged evidence. The encrypted journal restore continued a
   real in-flight operation on the same controller. The cross-host drill
-  fenced the former provider token before adopting a live lease. Recovering
-  without a surviving independent witness still requires reconciliation.
+  fenced the former provider token before adopting a live lease. The
+  2026-12-08 drill qualified recovery from an older matched backup and from
+  loss of every witness (see the remaining acceptance list above).
   A staging drill using an isolated copy of the actual ledger rejected both
   a missing witness and an older witness. Restoring the exact current witness
   from a separate machine restored access to an existing reconciliation
@@ -684,7 +711,9 @@ each phase so capacity, provider latency and retry delays can be measured
 independently. Track renewable environment reuse, export lag and data-loss
 window, reconstruction time, orphan disk/resource count and controller overhead.
 Require zero protected-service mutations, zero cross-owner cleanup and zero
-unreserved static LAN assignments in qualification. A matching-environment claim requires a real restored workload,
+unreserved static LAN assignments in qualification. *(2026-12-08: no orphans.
+Every guest and volume in the three production pool ranges belonged to a live
+lease or a pool template.)* A matching-environment claim requires a real restored workload,
 not just a successful clone command.
 
 
