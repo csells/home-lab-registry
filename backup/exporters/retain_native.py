@@ -10,6 +10,7 @@ import re
 import shlex
 import sys
 import tempfile
+import uuid
 
 from session_files import FileState, read_exact
 from session_tree import extends
@@ -45,6 +46,13 @@ def retain(folder, path):
         return checksum
 
 
+def append_hook(folder, record):
+    with (folder / "hooks.jsonl").open("ab") as stream:
+        stream.write((json.dumps(record, ensure_ascii=False) + "\n").encode())
+        stream.flush()
+        os.fsync(stream.fileno())
+
+
 def run(agent, source_roots, spool, event):
     identity = event["session_id"]
     if not re.fullmatch(r"[a-zA-Z0-9_-]{1,180}", identity):
@@ -58,9 +66,14 @@ def run(agent, source_roots, spool, event):
     folder.mkdir(parents=True, exist_ok=True, mode=0o700)
     if folder.resolve() != folder:
         raise ValueError("Invalid hook spool directory")
-    record = {"hook": event, "observations": {}}
+    hook_id = uuid.uuid4().hex
+    record = {"phase": "finished", "hook_id": hook_id,
+              "hook": {"session_id": identity, "hook_event_name": event.get("hook_event_name")}, "observations": {}}
     with (folder / ".lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
+        append_hook(folder, {"phase": "started", "hook_id": hook_id, "hook": event, "observations": {}})
+        for directory in (folder, folder.parent, spool):
+            sync_dir(directory)
         error = False
         for field in ("transcript_path", "agent_transcript_path"):
             value = event.get(field)
@@ -86,12 +99,7 @@ def run(agent, source_roots, spool, event):
             except (OSError, RuntimeError):
                 record["observations"][field] = "incomplete"
                 error = True
-        with (folder / "hooks.jsonl").open("ab") as stream:
-            stream.write((json.dumps(record, ensure_ascii=False) + "\n").encode())
-            stream.flush()
-            os.fsync(stream.fileno())
-        for directory in (folder, folder.parent, spool):
-            sync_dir(directory)
+        append_hook(folder, record)
         if error:
             raise RuntimeError("Native observation requires retry")
 

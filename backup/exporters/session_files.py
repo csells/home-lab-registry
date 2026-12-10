@@ -267,7 +267,7 @@ def sqlite_source_copy(source: Path, scratch: Path | None = None):
         yield output / database
 
 
-def capture(root: Path, output: Path, rules: dict, previous: dict | None = None) -> dict:
+def capture(root: Path, output: Path, rules: dict, previous: dict | None = None, *, prior_retention=None) -> dict:
     required, databases, coverage = discover(root, rules)
     projection = rules.get("codex_projection_database")
     projection = relative_path(projection) if projection is not None else None
@@ -318,6 +318,11 @@ def capture(root: Path, output: Path, rules: dict, previous: dict | None = None)
             manifest["sqlite_databases"].append(rel.as_posix())
         manifest["files"].extend(files)
         manifest["revisions"].update(revisions)
+    if "native_retention_spool" in rules:
+        import native_watermarks
+        manifest["coverage"]["native_retention"] = native_watermarks.measure(
+            root, output, relative_path(rules["native_retention_spool"]), manifest, previous,
+            prior_retention or {}, rules.get("native_retention_min_free_bytes", 0))
     worker = rules.get("worker_journal")
     if worker is not None:
         import worker_journal
@@ -394,6 +399,21 @@ def verify(root: Path, *, scratch: Path | None = None) -> None:
             or read_exact(path, expected) != entry["sha256"]
         ):
             raise ValueError("Restored bytes differ from the capture")
+    retention = manifest.get("coverage", {}).get("native_retention", {})
+    for name, row in retention.get("journals", {}).items():
+        rel = relative_path(name)
+        if row["status"] != "continuous":
+            if row["previous_verified"] != row["watermark"]:
+                raise ValueError("An incomplete native journal advanced its watermark")
+            continue
+        watermark = row["watermark"]
+        if watermark["sha256"] != manifest["revisions"].get(name) or rel.name != "hooks.jsonl":
+            raise ValueError("Journal watermark differs from captured revision")
+        if rel in entries:
+            import native_watermarks
+            status, observed = native_watermarks.inspect_journal(root / rel, watermark["sha256"], row["previous_verified"])
+            if status != "continuous" or observed != watermark:
+                raise ValueError("Restored journal differs from its watermark")
     for item in manifest["sqlite_databases"]:
         rel = relative_path(item)
         if rel not in entries:
@@ -438,15 +458,17 @@ def main() -> int:
         "files": [str(path) for path in args.file], "sqlite": [str(path) for path in args.sqlite],
     }
     previous = None
+    prior_retention = None
     if args.since is not None:
         checkpoint = json.load(sys.stdin) if args.since == Path("-") else json.loads(args.since.read_bytes())
         if checkpoint.get("schema") != 1 or not isinstance(checkpoint.get("revisions"), dict):
             raise ValueError("Expected a previous capture manifest with revision digests")
         previous = checkpoint["revisions"]
+        prior_retention = checkpoint.get("coverage", {}).get("native_retention")
     root = args.root.resolve(strict=True)
     with tempfile.TemporaryDirectory() as directory:
         output = Path(directory)
-        manifest = capture(root, output, rules, previous)
+        manifest = capture(root, output, rules, previous, prior_retention=prior_retention)
         (output / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
         with tarfile.open(fileobj=sys.stdout.buffer, mode="w|") as archive:
             for entry in manifest["files"]:

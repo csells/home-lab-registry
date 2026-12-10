@@ -319,8 +319,13 @@ keeps ordinary files and prior revisions outside the coding agents. The
 [tree builder](../../backup/exporters/session_tree.py) uses the UTC transcript
 start day, or `unknown-start` when the source lacks start evidence. An append
 extends the retained file. A rewrite retains its earlier bytes. The dashboard
-serves the verified tree through owner SSO. CASS search resolves hits back to
-those files. In the [staged browser](../../dashboard/frontend/backup-browser.tsx),
+serves the verified tree through owner SSO. The separately selectable staged index
+uses [Recoll and Xapian](../../backup/recoll/recoll.conf) with stored document text
+disabled. The [receipt adapter](../../backup/index_archive_receipts.py) submits paths
+to the stock incremental indexer. The [locator catalog](../../backup/archive_index.py)
+maps hits to full snapshot IDs, member paths and content hashes. The
+[dashboard reader](../../backup/indexed_reader.py) uses the existing authorized restic reader
+to open the selected file version. The project skill uses the same dashboard endpoint. In the [staged browser](../../dashboard/frontend/backup-browser.tsx),
 the archive entry opens the cumulative tree with one folder-scoped search field.
 Existing snapshot-history URLs still open individual restic captures and receipts.
 Other backup plans open their snapshot lists. Production captures on December 8 and 9 passed independent
@@ -336,12 +341,12 @@ historical backfill. Its daily timer has been exercised in staging. The
 event content, including unchanged streams. The [worker journal reader](../../backup/exporters/worker_journal.py)
 checks sequence and exit digests, and the [native retention hook](../../backup/exporters/retain_native.py)
 keeps observed transcript versions across rewrites and deletion. The staged
-catalog contains 5,241 source IDs. Mirror identities and partial transcripts
+catalog contains 5,285 source IDs after independent Drive readback of 44 recovered native transcripts. The [BB identity comparison](../../backup/exporters/bb_native_links.py) joins provider IDs recorded on events to native catalog entries. The [journal check](../../backup/exporters/native_watermarks.py) verifies that the last acknowledged bytes remain a prefix and records unfinished hooks and source disk headroom. Mirror identities and partial transcripts
 prevent using that count as a fleet-wide conversation total. The
 [producer coverage tests](../../backup/exporters/test_producer_coverage.py)
 exercise these checks.
 
-On the permanent volume, both generations returned the historical search
+In the earlier CASS qualification on the permanent volume, both generations returned the historical search
 result. After the writer detached, readback verified the pinned catalogs and
 both versions of a changed transcript. The volume is offline. A recurring
 production index update after a daily capture still needs verification.

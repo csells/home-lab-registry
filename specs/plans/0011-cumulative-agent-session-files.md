@@ -1,7 +1,7 @@
 # Cumulative agent session files
 
 Status: active, reconciled 2026-12-09 on the dashboard candidate branch. The production daily archive stores verified incremental captures.
-The cumulative file layout and SSO backup browser are staging candidates.
+The cumulative file layout and SSO backup browser are staging candidates. Recoll search has verified partial coverage on the review VM. Full-history mapping and automatic index refresh remain open.
 
 ## Storage and collection contract
 
@@ -94,8 +94,7 @@ independently of the UI and any disposable search database.
 - [x] Open the archive folder or its existing plan bookmark in staging and browse
   by machine, agent and transcript start date. The browser opened a retained
   Pi transcript and separately opened the snapshot history route. The folder view now shows the hierarchy and one search field. Coverage lives in the verification report.
-- [ ] Verify that a production daily capture updates the cumulative search tree
-  on the qualified volume and that both generations remain searchable.
+- [ ] Verify that a naturally scheduled production receipt updates the permanent Recoll index, including catch-up after downtime, and that both versions still open from Drive.
 - [ ] Verify actual worker turns when the source begins recording them.
   The latest read of all 158 known sessions, including the three live ones,
   returned no raw or structured turns. Both worker recorder tables were empty.
@@ -109,7 +108,7 @@ independently of the UI and any disposable search database.
   days, and BB reported zero missing attachments. The independent hourly
   monitor passed after each capture.
 
-The CASS fork owns search and the overall archive qualification plan. This
+The CASS fork contains the earlier search qualification. This
 repository owns the collection hook, source exporters and registry dashboard.
 Keep private snapshot IDs, host routes, addresses and transcripts outside Git.
 
@@ -221,8 +220,27 @@ Production collection covers the operator Mac, the BB server and the production 
 - [x] Exercised the live T3 exporter twice through the review collector and restic. The first run transferred 98 files and the second transferred zero payload files. A persistent, time-limited review timer is configured for daily catch-up. These two dispatches were manual.
 - [x] Verified the shared Pi launcher against a real inference endpoint, with a real tool call and a forcibly interrupted run. The intact stream contained 52 ordered events and the interrupted stream contained two. Both matched their files on Drive. The unsealed run stays partial. This verifies the candidate launcher; historical city records still have gaps.
 - [x] Exercised Claude Code and Codex lifecycle hooks in isolated real clients. Two CLI-side test transcripts were removed before daily collection. Both survived in the retained tree, including a pre-rewrite turn. Repeating the collection emitted zero changed files.
-- [x] Reconciled 449 BB thread streams and 1,318,085 ordered events against a consistent source transaction. Checked 331 attachment associations. The review dashboard opens the T3 files. The verification receipt reports coverage at the source cutoff. The current review catalog contains 5,241 source IDs, including mirrors, partials and metadata-only histories.
+- [x] Reconciled 449 BB thread streams and 1,318,085 ordered events against a consistent source transaction. Checked 331 attachment associations. The review dashboard opens the T3 files. The verification receipt reports coverage at the source cutoff. That review catalog contained 5,241 source IDs, including mirrors, partials and metadata-only histories.
 - [x] The live registry identified four enrolled producer bindings, three separately owned staging guests and fourteen retired producer records. The running trial had 13 Codex filenames. The other two guests were powered off and their transcript counts are unknown. No transcript contents were collected from those three guests. A pre-transfer test rejected each guest. Checking a real T3-only receipt against the four enrolled bindings correctly flagged the three missing sources and omitted every excluded guest.
-- [ ] Reconcile a new, naturally occurring T3 exchange through the four-source scheduled Drive path. Verify a newly referenced T3 attachment and a new non-default production profile. Bind changes in producer inventory to alerts and the daily production receipt.
-- [ ] Verify retention through compaction, source crash and a missed upload across the actual production CLI, BB and worker launch paths, including remote worker roles outside the shared Pi launcher. Track the last acknowledged source watermark per producer and continuing disk headroom.
-- [ ] Reconcile BB/native links and remaining partial historical sessions, with source-evidenced attribution and explicit unknown start/end intervals. Leave unrecoverable history identified as such. Prove the production search generation advances from a natural Drive receipt.
+- [x] Captured all four enrolled production sources together in a manually dispatched review job. Independent restic readback verified its receipt and all four source manifests. The first run found 140 changed Mac files, 125 BB files, three worker-host files and zero T3 changes. No files were deferred and no attachment was reported missing.
+- [x] Repeated the four-source capture directly from the review VM with expiring exporter credentials. Readback verified 25 changed native files, 44 BB files, four worker-host files and zero T3 changes. No deferrals or missing attachments were reported. The review timer is enabled daily at 3 p.m. Pacific December 10–16 with catch-up. Its first dispatch is still ahead. Production collects three sources on Drive.
+- [x] Verified native recorder continuity on three real CLI journals in staging. A missed upload, journal rewrite and low-space check exercised the alert and retry paths. A separate forced termination during replay of a native compaction hook left a detectable unfinished operation after retry. The recovered transcript matched the source.
+- [x] Joined 453 provider links across 429 BB threads to native history. Of 119 links missing from the staged native catalog, 44 now have independently verified native transcripts on Drive. The cumulative browser retained every previous catalog entry and added those 44, reaching 5,285 source IDs. A complete newly added file matched its source digest through the browser.
+- [x] Verified eight older versions of the recovered native files against three daily Drive captures. Each was a byte-for-byte prefix of its retained successor. Two genuine daily Drive receipts also supplied successive versions of a growing BB thread. Both versions were searchable and readable byte-for-byte in a staged CASS index.
+
+### Remaining coverage and verification
+
+- [ ] Verify automatic four-source capture on Drive, including a natural new T3 exchange, a referenced attachment and a new non-default profile. The observed T3 store has seven threads, 39 messages, 213 turn items and no attachment. Check inventory drift and freshness alerts on the scheduled path.
+- [ ] Verify retention through a real provider compaction, interrupted capture and missed upload on the production CLI, BB and executing worker paths. Check each worker role and monitor acknowledged journal positions and source free space. The shared worker launcher passed staging tests. The production worker check found no provider messages or recorder events for 158 known city session IDs.
+- [x] Recorded observed event bounds for each of the 75 remaining Claude provider links. They map to 75 retained BB threads with linked events from August 29 through November 6 UTC. Native transcripts were absent from the inspected files and archive checkpoints. The CLI start and end times remain unknown. Track the 243 prompt-only native identities separately. Reopen historical reconciliation if another source is identified.
+- [ ] Qualify the full retained corpus and daily catch-up on permanent search storage. Reconcile raw-only receipts, database-derived transcripts, historical aliases, binary attachments and unsupported inputs with the admitted manifest. Measure index size, exact-version retrieval and query latency at full scale.
+
+### Search implementation decision
+
+Use the stock Recoll incremental file indexer and Xapian for the registry and project-scoped agent-session-search skill. Keep the encrypted restic repository authoritative. Store searchable terms and immutable file locations locally. Disable stored document text. Use the existing authenticated reader for decryption. The earlier CASS qualification remains historical evidence. CASS is optional.
+
+A real-data trial on the disposable review dashboard covered 795 file references across three verified Drive captures. The first native Recoll pass took 2 minutes 15 seconds. A repeat took 1.2 seconds and added zero documents. Two further verified daily versions of one BB transcript were searchable with the index input offline. Their opened contents matched the saved SHA-256 values. This measures a subset. Full-corpus sizing and automatic receipt coverage remain open.
+
+The 75 Claude provider links also have a verified Drive backfill of 653 BB-derived files, including retained earlier versions. These establish readable BB history for those links. Original native CLI bytes and CLI start times remain unverified.
+
+An archive-wide staged search exercised 14 queries and verified 13 selected file versions against their registered digests. A project name also appeared in unrelated tool instructions. Evaluate full-corpus search with known primary project threads and report version hits separately from distinct conversations.

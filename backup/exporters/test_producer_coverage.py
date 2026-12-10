@@ -5,14 +5,101 @@ import sqlite3
 import tempfile
 import unittest
 
+import bb_native_links
 import bb_event_ledger
 import fleet_inventory
 import t3_sessions
 import session_files
 import worker_journal
+import retain_native
+import native_watermarks
+from unittest.mock import patch
 
 
 class ProducerCoverageTests(unittest.TestCase):
+    def test_native_links_distinguish_missing_and_prompt_only_histories(self):
+        with sqlite3.connect(":memory:") as db:
+            db.executescript("""
+                CREATE TABLE threads(id, provider_id);
+                CREATE TABLE events(thread_id, provider_thread_id);
+                INSERT INTO threads VALUES ('a','codex'), ('b','codex');
+                INSERT INTO events VALUES ('a',''), ('a','match'), ('a','match'),
+                    ('a','prompt'), ('a','missing'), ('b',NULL);
+            """)
+            catalog = {
+                "mac/bb/a": {"members": {"events.json": "events-digest"}},
+                "mac/codex/match": {"members": {"rollout.jsonl": "native-digest"}, "revisions": []},
+                "mac/codex/prompt": {"members": {"prompt-history.jsonl": "prompt-digest"}, "revisions": []},
+            }
+            result = bb_native_links.compare(db, catalog, "mac", ["codex"])
+        self.assertEqual(result["threads"], 2)
+        self.assertEqual(len(result["links"]), 4)
+        self.assertEqual({r["provider_thread"]: r["native_status"] for r in result["links"]}, {
+            None: "no-provider-id", "match": "native-catalog-entry",
+            "prompt": "prompt-only-native-entry", "missing": "no-native-catalog-entry",
+        })
+        self.assertTrue(all(r["bb_events_sha256"] == "events-digest"
+                            for r in result["links"] if r["thread"] == "a"))
+
+    def test_spool_census_finds_a_journal_omitted_by_export_selectors(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            spool = root / "native-retention"
+            spool.mkdir()
+            (spool / "hooks.jsonl").write_text("{}\n")
+            capture = session_files.capture(root, root / "out", {"native_retention_spool": spool.name})
+            row = capture["coverage"]["native_retention"]["journals"]["native-retention/hooks.jsonl"]
+            self.assertEqual(row["status"], "uncollected")
+            self.assertIsNone(row["watermark"])
+
+    def test_interrupted_hook_remains_visible_after_a_later_success(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            source = root / "native.jsonl"
+            source.write_text("{}\n")
+            spool = root / "native-retention"
+            event = {"session_id": "sample", "hook_event_name": "PreCompact", "transcript_path": str(source)}
+            with patch.object(retain_native, "retain", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
+                retain_native.run("codex", [root], spool, event)
+            retain_native.run("codex", [root], spool, event)
+            path = spool / "codex/sample/hooks.jsonl"
+            sha = hashlib.sha256(path.read_bytes()).hexdigest()
+            status, mark = native_watermarks.inspect_journal(path, sha, None)
+            self.assertEqual((status, mark["unfinished_hooks"], mark["records"]), ("continuous", 1, 3))
+
+    def test_verified_journal_prefix_survives_rewrites_and_missing_captures(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            spool = root / "native-retention"
+            spool.mkdir()
+            path = spool / "hooks.jsonl"
+            rules = {"native_retention_spool": spool.name, "file_globs": ["native-retention/*.jsonl"]}
+            key = path.relative_to(root).as_posix()
+            before = b'{"hook":{"index":1},"observations":{}}\n'
+            after = b'{"hook":{"index":2},"observations":{}}\n'
+            checkpoint = {}
+            for i, (payload, status, records) in enumerate([
+                (before, "continuous", 1), (before + after, "continuous", 2),
+                (after, "verified-prefix-missing", 2), (after, "verified-prefix-missing", 2),
+                (None, "missing", 2), (before + after + b"{", "invalid-record", 2),
+                (before + after + after, "continuous", 3),
+            ]):
+                if payload is None:
+                    path.unlink()
+                else:
+                    path.write_bytes(payload)
+                target = root / str(i)
+                target.mkdir()
+                checkpoint = session_files.capture(root, target, rules, checkpoint.get("revisions"),
+                    prior_retention=checkpoint.get("coverage", {}).get("native_retention"))
+                (target / "manifest.json").write_text(json.dumps(checkpoint))
+                session_files.verify(target)
+                metric = checkpoint["coverage"]["native_retention"]
+                self.assertGreater(metric["free_bytes"], 0)
+                self.assertEqual(metric["spool_bytes"], len(payload or b""))
+                row = metric["journals"][key]
+                self.assertEqual((row["status"], row["watermark"]["records"]), (status, records))
+
     def test_staging_cannot_be_collected_even_if_another_binding_claims_it(self):
         inventory = {"host": {"status": "enrolled", "sources": ["one", "two"]},
                      "stage": {"status": "excluded-staging", "sources": ["two"]},

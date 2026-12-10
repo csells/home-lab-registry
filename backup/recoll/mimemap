@@ -1,0 +1,8 @@
+.json = text/plain
+.jsonl = text/plain
+.ndjson = text/plain
+.md = text/plain
+.txt = text/plain
+.log = text/plain
+.yaml = text/plain
+.yml = text/plain

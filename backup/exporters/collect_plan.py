@@ -261,6 +261,21 @@ def check(config: dict, staging: Path, max_age_hours: int) -> None:
                     problems.append(f"{name} has no provider inventory")
                 elif set(coverage["server_provider_threads"]) - set(source["enrolled_provider_ids"]):
                     problems.append(f"{name} has unenrolled providers")
+            retention = coverage.get("native_retention")
+            if retention is not None:
+                if not retention["present"]:
+                    problems.append(f"{name} native retention spool is missing")
+                if retention["free_bytes"] < retention["minimum_free_bytes"]:
+                    problems.append(f"{name} native retention spool is below its free-space threshold")
+                gaps = sum(row["status"] != "continuous" for row in retention["journals"].values())
+                if gaps:
+                    problems.append(f"{name} has {gaps} native journals with unverified continuity")
+                interrupted = sum((row["watermark"] or {}).get("unfinished_hooks", 0)
+                                  for row in retention["journals"].values())
+                incomplete = sum((row["watermark"] or {}).get("incomplete_observations", 0)
+                                 for row in retention["journals"].values())
+                if interrupted or incomplete:
+                    problems.append(f"{name} has {interrupted} unfinished hooks and {incomplete} incomplete native observations")
             runs = coverage.get("worker_runs", {})
             partial = sum(run["status"] != "sealed" for run in runs.values())
             if partial:

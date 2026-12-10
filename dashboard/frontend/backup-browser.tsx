@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 
-type Location = { history?: string; collection?: string; query?: string; repo?: string; plan?: string; snapshot?: string; path?: string; member?: string; file?: string; chunk?: string };
-type Row = { name: string; kind: string; repo?: string; plan?: string; id?: string; time?: string; tags?: string[]; root?: string; path?: string; bytes?: number };
+type Location = { pin?: string; history?: string; collection?: string; query?: string; repo?: string; plan?: string; snapshot?: string; path?: string; member?: string; file?: string; chunk?: string };
+type Row = { pin?: string; name: string; kind: string; repo?: string; plan?: string; id?: string; time?: string; tags?: string[]; root?: string; path?: string; bytes?: number };
 type Result = { entries?: Row[]; total?: number; kind?: string; text?: string; more?: boolean; bytes?: number; data?: string; mime?: string; message?: string; error?: string };
 
 const archive = 'agent-conversation-archive';
@@ -15,7 +15,7 @@ function isSessionArchive(row: Location | Row) {
 function readLocation(): Location {
   const query = new URLSearchParams(location.hash.split('?')[1]);
   const state: Location = {};
-  for (const key of ['history','collection','query','repo','plan','snapshot','path','member','file','chunk'] as const) {
+  for (const key of ['pin','history','collection','query','repo','plan','snapshot','path','member','file','chunk'] as const) {
     const value = query.get(key);
     if (value !== null) state[key] = value;
   }
@@ -43,10 +43,10 @@ function crumbTrail(at: Location): [string, Location][] {
   const crumbs: [string, Location][] = [['All backups', {}]];
   if (at.collection) {
     let path = '';
-    crumbs.push(['agent-sessions', collectionRoot]);
+    crumbs.push(['agent-sessions', { ...collectionRoot, collection: at.collection }]);
     for (const part of parts(at.path)) {
       path += '/' + part;
-      crumbs.push([part, { collection: '1', path }]);
+      crumbs.push([part, { collection: at.collection, path }]);
     }
     if (at.query) crumbs.push(['Search results', at]);
     return crumbs;
@@ -78,7 +78,7 @@ function destination(at: Location, row: Row): Location {
   const target: Location = at.member !== undefined ? { ...at, member: row.path! } : { ...at, path: row.path! };
   delete target.query;
   if (row.kind === 'archive') target.member = '/';
-  if (row.kind === 'file') target.file = '1';
+  if (row.kind === 'file') { target.file = '1'; if (row.pin) target.pin = row.pin; }
   return target;
 }
 
@@ -154,7 +154,7 @@ export function BackupBrowser() {
       {!at.file && (at.collection ? <form role="search" onSubmit={e => {
         e.preventDefault();
         const term = query.trim();
-        if (!term || term.length >= 2) location.hash = href({ collection: '1', path: at.path, ...(term && { query: term }) });
+        if (!term || term.length >= 2) location.hash = href({ collection: at.collection, path: at.path, ...(term && { query: term }) });
       }}><input type="search" aria-label="Search conversations in this folder" placeholder="Search conversations…"
         enterKeyHint="search" minLength={2} maxLength={256} value={query} onChange={e => setQuery(e.target.value)} /></form> :
         <input type="search" aria-label="Filter backup entries" placeholder={op === 'versions' ? 'Filter dates, tags or IDs…' : 'Filter names…'}
@@ -169,13 +169,13 @@ export function BackupBrowser() {
         <ul className="snapshot-list">{result.entries.map(row => {
           const isFile = row.kind === 'file';
           const main = row.time ? new Date(row.time).toLocaleString() : row.name;
-          const subtitle = row.id ? [row.id.slice(0, 8), ...(row.tags || [])].join(' · ') : row.repo ? 'Repository · ' + row.repo : '';
+          const subtitle = row.pin ? 'File version ' + row.pin.slice(0, 12) : row.id ? [row.id.slice(0, 8), ...(row.tags || [])].join(' · ') : row.repo ? 'Repository · ' + row.repo : '';
           const linked = ['plan', 'manual', 'dir', 'archive', 'file', 'snapshot'].includes(row.kind);
           const body = <><span className={'snapshot-symbol ' + (isFile ? 'document' : 'folder')} aria-hidden="true">{isFile ? '≡' : ''}</span>
             <span className="snapshot-name"><b>{main}</b>{subtitle && <small>{subtitle}</small>}</span>
             <span className="snapshot-detail">{row.kind === 'dir' ? 'Folder' : row.kind === 'archive' ? 'Archive' : size(row.bytes) || (linked ? '' : row.kind)}</span>
             {linked && <span aria-hidden="true">›</span>}</>;
-          return <li key={row.id || row.path || row.name}>{linked ? <a href={href(destination(at, row))}>{body}</a> : <span>{body}</span>}</li>;
+          return <li key={row.pin ? row.path + row.pin : row.id || row.path || row.name}>{linked ? <a href={href(destination(at, row))}>{body}</a> : <span>{body}</span>}</li>;
         })}</ul>
         {(offset > 0 || offset + result.entries.length < (result.total || 0)) && <div className="snapshot-page">
           <button disabled={!offset} className="button secondary" onClick={() => setOffset(Math.max(0,offset-200))}>Previous</button>

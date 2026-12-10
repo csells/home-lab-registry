@@ -532,3 +532,28 @@ missing enrolled sources require reconciliation.
 The T3 exporter matches message attachments by ID, checks the size and any
 supplied SHA-256, and retains matching files alongside the thread. Missing
 or ambiguous references remain visible as coverage gaps.
+
+For native lifecycle retention, deploy `native_watermarks.py` beside
+`session_files.py`. Set `native_retention_spool` to the enrolled spool's
+relative path. An optional `native_retention_min_free_bytes` sets the
+source's free-space alert threshold. Each verified manifest records journal
+bytes, record counts and SHA-256. The next export checks the acknowledged prefix
+and compares the spool's journals to the selected files. Missing or omitted
+journals, rewritten prefixes, unfinished hooks and incomplete reads remain
+visible to the freshness checker. The recorder syncs a start record before
+reading the transcript and syncs a completion record afterward.
+
+To audit BB/native overlap, run `bb_native_links.py --bb-db <database>
+--catalog <session-catalog.json> --machine <machine> --provider claude-code
+--provider codex --output <private-report.json>`. It reads provider IDs in a
+consistent BB read transaction and reports native matches, prompt-only entries
+and gaps. Keep the private identity report with the catalog digest and source
+cutoff. A missing native match can still have a complete BB timeline.
+
+### Indexed conversation search
+
+The staged dashboard uses the stock Recoll file indexer, Xapian and Recoll's Python query API. Install the distribution's `recollcmd` and `python3-recoll` packages. Give the indexer a private Recoll configuration based on `backup/recoll/`. Set `topdirs` to the actual read-only input mount before creating the index. `indexStoreDocText = 0` applies when the index is created. The index contains sensitive terms, positions and file metadata. Restrict its storage and serve queries through the existing authenticated registry endpoint.
+
+Use the receipt's full snapshot ID, capture root and SHA-256 to resolve files. The snapshot mount must expose a stable directory named for each full ID. Run `index_archive_receipts.py --help` for the verified cumulative-catalog adapter. It submits paths to `recollindex -i`, which handles tokenization, file changes and posting updates. Files with the same content digest can share an indexed path. The separate SQLite catalog contains only paths, checksums, sizes, timestamps and snapshot references. Keep the locator catalog and Recoll index together when rebuilding. Raw-only receipts require explicit source-member mapping and coverage reconciliation.
+
+Configure the dashboard helper with `indexed_reader.py --database <locations> --recoll-config <confdir> -- <existing-authorized-reader-command>`. The helper queries Recoll, resolves a selected version against its receipt and uses the existing restic reader for each preview page. All other backup operations go to the existing reader. A staging-only selector allows qualification alongside the existing archive. The project skill is `agent-session-search`.

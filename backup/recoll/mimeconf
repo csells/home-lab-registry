@@ -1,0 +1,2 @@
+[index]
+application/json = exec /bin/cat -- %f
