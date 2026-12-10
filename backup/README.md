@@ -560,4 +560,20 @@ For earlier captures that predate the verification marker, use `--history-plan` 
 
 The [search timer](systemd/agent-session-search.timer) checks hourly for completed receipts and catches up after downtime. It indexes daily captures on their own schedule. The [service](systemd/agent-session-search.service) reads `/etc/agent-session-search/index.env`. Set `SNAPSHOT_MOUNT` to the authorized reader's read-only mount with full snapshot IDs, `VERIFIED_MARKERS` to its atomically refreshed JSON output from `restic snapshots --json --tag archive-verified:agent-conversation-archive`, and `CAPTURE_ROOT` to the capture root inside each daily snapshot. Set `SOURCE_PROFILES`, `REFERENCE_CATALOG` and `REFERENCE_SHA256` for raw mapping. Install the Recoll configuration in the service state directory and set its `topdirs` to that mount. The index service needs read access to these inputs and write access to its own state directory. The dashboard reader continues to handle decryption.
 
+For a populated index on a separate machine, the backup controller runs the
+[delivery timer](systemd/agent-session-search-delivery.timer). Its [sender](search_receipt_feed.py)
+reads the destination's applied markers before opening a capture. The
+[receiver](receive_search_receipt.py) verifies the capture against its receipt,
+publishes the latest searchable files, and records the marker and any unmapped
+inputs. Use one delivery service for that index. Keep the prebuilt Xapian
+database, locator, source profiles, and indexed absolute paths together when
+migrating it.
+
+The [remote dashboard reader](remote_search_reader.py) accepts the existing
+browse API. Its adjacent private `routes.json` supplies two command argument
+arrays. `index` performs conversation lookups. `files` opens the resulting
+pinned snapshot member and serves other backup folders. Each command can use
+its own restricted SSH identity. The project search skill discovers the
+dashboard's SSO URL from the search service in the registry.
+
 Configure the dashboard helper with `indexed_reader.py --database <locations> --recoll-config <confdir> -- <existing-authorized-reader-command>`. The helper queries Recoll, resolves a selected version against its receipt and uses the existing restic reader for each preview page. All other backup operations go to the existing reader. A staging-only selector allows qualification alongside the existing archive. The project skill is `agent-session-search`.

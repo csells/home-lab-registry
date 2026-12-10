@@ -319,18 +319,22 @@ keeps ordinary files and prior revisions outside the coding agents. The
 [tree builder](../../backup/exporters/session_tree.py) uses the UTC transcript
 start day, or `unknown-start` when the source lacks start evidence. An append
 extends the retained file. A rewrite retains its earlier bytes. The dashboard
-serves the verified tree through owner SSO. The separately selectable staged index
+serves the verified tree through owner SSO. The production session index
 uses [Recoll and Xapian](../../backup/recoll/recoll.conf) with stored document text
 disabled. The [receipt adapter](../../backup/index_archive_receipts.py) verifies source
 members against their manifest hashes. The [latest-version publisher](../../backup/latest_search.py)
 selects the current members, updates the stock index and checks its membership
 before publishing the lookup table. Earlier versions remain readable by pin.
-The [hourly staging timer](../../backup/systemd/agent-session-search.timer) catches up
-after downtime. An importer error can report unclassified inputs even when
-the admitted files have been published. The [locator catalog](../../backup/archive_index.py)
+The [delivery timer](../../backup/systemd/agent-session-search-delivery.timer) checks
+every 15 minutes. The [sender](../../backup/search_receipt_feed.py) skips applied
+receipts. The [receiver](../../backup/receive_search_receipt.py) requires an existing
+populated index, records unclassified files and publishes the verified members.
+The December 10 receipt added a net 204 indexed locations. A repeat transferred
+zero files. Off-host readback verified the encrypted pre-update index checkpoint.
+A fresh-VM recovery drill and recurring checkpoint verification remain open. The [locator catalog](../../backup/archive_index.py)
 maps hits to full snapshot IDs, member paths and content hashes. The
 [dashboard reader](../../backup/indexed_reader.py) uses the existing authorized restic reader
-to open the selected file version. The project skill uses the same dashboard endpoint. In the [staged browser](../../dashboard/frontend/backup-browser.tsx),
+to open the selected file version. The [dashboard adapter](../../backup/remote_search_reader.py) routes session queries to the permanent index and full reads to the backup controller. The project skill discovers the same SSO dashboard from the registry. In the [production browser](../../dashboard/frontend/backup-browser.tsx),
 the archive entry opens the cumulative tree with one folder-scoped search field.
 Existing snapshot-history URLs still open individual restic captures and receipts.
 Other backup plans open their snapshot lists. Production captures on December 8 and 9 passed independent
@@ -341,7 +345,7 @@ source bindings against the [producer inventory](../../backup/exporters/fleet_in
 before running exporters. Separately owned staging guests have inventory-only
 coverage in the verification report. The [T3 exporter](../../backup/exporters/t3_sessions.py)
 retains scoped projection rows and linked files. Drive readback verified the
-historical backfill. Its daily timer has been exercised in staging. The
+historical backfill. The staging timer rejected its retired source binding on December 10, before capture. The
 [BB event ledger](../../backup/exporters/bb_event_ledger.py) checks ordered
 event content, including unchanged streams. The [worker journal reader](../../backup/exporters/worker_journal.py)
 checks sequence and exit digests, and the [native retention hook](../../backup/exporters/retain_native.py)
@@ -353,8 +357,7 @@ exercise these checks.
 
 In the earlier CASS qualification on the permanent volume, both generations returned the historical search
 result. After the writer detached, readback verified the pinned catalogs and
-both versions of a changed transcript. The volume is offline. A recurring
-production index update after a daily capture still needs verification.
+both versions of a changed transcript. The volume is offline. Production dashboard search uses the persistent Recoll index described above.
 
 ## Configuration backup and recovery
 

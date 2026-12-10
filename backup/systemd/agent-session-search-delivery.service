@@ -1,0 +1,13 @@
+[Unit]
+Description=Deliver verified conversation backups to the persistent search index
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=/opt/agent-search-delivery/target
+ExecStart=/usr/bin/flock -x delivery.lock /usr/bin/python3 -u search_receipt_feed.py config.json
+TimeoutStartSec=infinity
+UMask=0077
+PrivateTmp=yes
+NoNewPrivileges=yes

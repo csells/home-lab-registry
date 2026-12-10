@@ -1,12 +1,12 @@
 # Cumulative agent session files
 
-Status: active, reconciled 2026-12-10 on the dashboard candidate branch.
-Production has two verified scheduled three-source Drive receipts. The staged
-browser searched all four machine folders and opened files by digest. Recoll
-held all 14,149 selected file locations and covered 5,037 of 5,285 reference
-IDs. The hourly staging job reports an error for 110 unclassified daily files
-after publishing the admitted files. Permanent refresh and four-source
-scheduled capture still require independent verification.
+Status: active, reconciled 2026-12-10. The production dashboard and project
+skill search the migrated Recoll index. The December 10 receipt advanced the
+copied index to 14,353 distinct text locations. Search and pinned Drive reads
+passed with the former worker offline. The production delivery timer is active.
+Historical coverage, unattended ingestion of the next changed receipt, failure
+recovery and full-session read latency remain open. The scheduled four-source
+review stopped before capture after T3 retired.
 
 ## Storage and collection contract
 
@@ -99,7 +99,7 @@ independently of the UI and any disposable search database.
 - [x] Open the archive folder or its existing plan bookmark in staging and browse
   by machine, agent and transcript start date. The browser opened a retained
   Pi transcript and separately opened the snapshot history route. The folder view now shows the hierarchy and one search field. Coverage lives in the verification report.
-- [ ] Verify that a naturally scheduled production receipt updates the permanent Recoll index, including catch-up after downtime, and that only the latest transcript is indexed while both retained pins still open from Drive.
+- [ ] Observe the production delivery timer ingest a new changed daily receipt unattended and catch up after downtime. The December 10 handoff applied a genuine receipt, verified latest-only search and pinned reads, and replayed it without a transfer. Subsequent scheduled deliveries succeeded with that receipt already applied.
 - [ ] Verify actual worker turns when the source begins recording them.
   The latest read of all 158 known sessions, including the three live ones,
   returned no raw or structured turns. Both worker recorder tables were empty.
@@ -228,14 +228,15 @@ Production collection covers the operator Mac, the BB server and the production 
 - [x] Reconciled 449 BB thread streams and 1,318,085 ordered events against a consistent source transaction. Checked 331 attachment associations. The review dashboard opens the T3 files. The verification receipt reports coverage at the source cutoff. That review catalog contained 5,241 source IDs, including mirrors, partials and metadata-only histories.
 - [x] The live registry identified four enrolled producer bindings, three separately owned staging guests and fourteen retired producer records. The running trial had 13 Codex filenames. The other two guests were powered off and their transcript counts are unknown. No transcript contents were collected from those three guests. A pre-transfer test rejected each guest. Checking a real T3-only receipt against the four enrolled bindings correctly flagged the three missing sources and omitted every excluded guest.
 - [x] Captured all four enrolled production sources together in a manually dispatched review job. Independent restic readback verified its receipt and all four source manifests. The first run found 140 changed Mac files, 125 BB files, three worker-host files and zero T3 changes. No files were deferred and no attachment was reported missing.
-- [x] Repeated the four-source capture directly from the review VM with expiring exporter credentials. Readback verified 25 changed native files, 44 BB files, four worker-host files and zero T3 changes. No deferrals or missing attachments were reported. The review timer is enabled daily at 3 p.m. Pacific December 10–16 with catch-up. Its first dispatch is still ahead. Production collects three sources on Drive.
+- [x] Repeated the four-source capture directly from the review VM with expiring exporter credentials. Readback verified 25 changed native files, 44 BB files, four worker-host files and zero T3 changes. No deferrals or missing attachments were reported. The review timer is enabled daily at 3 p.m. Pacific December 10–16 with catch-up. Production collects three sources on Drive.
 - [x] Verified native recorder continuity on three real CLI journals in staging. A missed upload, journal rewrite and low-space check exercised the alert and retry paths. A separate forced termination during replay of a native compaction hook left a detectable unfinished operation after retry. The recovered transcript matched the source.
 - [x] Joined 453 provider links across 429 BB threads to native history. Of 119 links missing from the staged native catalog, 44 now have independently verified native transcripts on Drive. The cumulative browser retained every previous catalog entry and added those 44, reaching 5,285 source IDs. A complete newly added file matched its source digest through the browser.
 - [x] Verified eight older versions of the recovered native files against three daily Drive captures. Each was a byte-for-byte prefix of its retained successor. Two genuine daily Drive receipts also supplied successive versions of a growing BB thread. Both versions were searchable and readable byte-for-byte in a staged CASS index.
 
 ### Remaining coverage and verification
 
-- [ ] Verify automatic four-source capture on Drive, including a natural new T3 exchange, a referenced attachment and a new non-default profile. The observed T3 store has seven threads, 39 messages, 213 turn items and no attachment. Check inventory drift and freshness alerts on the scheduled path.
+- [x] Verify the first scheduled four-source review dispatch. On December 10 the timer fired at 3:00:02 p.m. Pacific and stopped five seconds later at source validation. The live registry had retired T3 at 7:27 a.m. Pacific. No scheduled snapshot or receipt was written. An independent read of the prior manual snapshot and verification receipt confirmed all four manifest hashes and file counts (Mac 25, BB 44, Gwen 4, T3 0), zero deferrals and zero reported missing attachments. These are the prior manual counts. The failed dispatch produced no counts of its own.
+- [ ] Verify automatic capture against the current active producers. Retain historical T3 evidence. A new T3 exchange or referenced attachment can only be qualified if a live successor is enrolled. Verify new non-default profiles against an active source. The observed T3 store has seven threads, 39 messages, 213 turn items and no attachment. Check inventory drift and freshness alerts on the scheduled path.
 - [ ] Verify retention through a real provider compaction, interrupted capture and missed upload on the production CLI, BB and executing worker paths. Check each worker role and monitor acknowledged journal positions and source free space. The shared worker launcher passed staging tests. The production worker check found no provider messages or recorder events for 158 known city session IDs.
 - [x] Recorded observed event bounds for each of the 75 remaining Claude provider links. They map to 75 retained BB threads with linked events from August 29 through November 6 UTC. Native transcripts were absent from the inspected files and archive checkpoints. The CLI start and end times remain unknown. Track the 243 prompt-only native identities separately. Reopen historical reconciliation if another source is identified.
 - [ ] Qualify the full retained corpus and daily catch-up on permanent search storage. Reconcile raw-only receipts, database-derived transcripts, historical aliases, binary attachments and unsupported inputs with the admitted manifest. Measure index size, exact-version retrieval and query latency at full scale.
@@ -309,3 +310,77 @@ thread. Direct Drive previews of its December 8 and 9 pins matched all
   database files and journals, memory notes, session indexes and event or
   orchestration records. Determine which contain unique searchable content.
   The 374 historical unclassified observations require separate reconciliation.
+
+### Migrate the existing Recoll index without rebuilding it
+
+- [x] Move the wider search worker off the decommissioning host to a persistent
+  production VM on a different physical host. Confirm placement, resources and
+  release ownership in the private registry. The separately migrated offline
+  CASS volume holds a different index. Preserve it independently.
+- [x] Keep the source available for reads. Under its existing writer lock,
+  capture the populated Xapian database, consistent SQLite locator and receipt
+  state, Recoll configuration, schema and package versions, source profiles,
+  path layout, last verified input and outstanding classifications. Exclude
+  credentials. Preserve absolute indexed URLs with identical private mount
+  paths or bind mounts. Verify the source file manifest and destination hashes.
+  Do not initialize an empty index, replay the historical archive, or run a
+  full Recoll build. A copy failure or incompatible package stops cutover.
+  The destination matched the file checksums, all 14,149 baseline search
+  locations and the location-table digest. Search and pinned-file reads passed
+  with the destination indexer disabled.
+- [ ] Read the copied index with the target isolated from the source worker
+  and with indexing disabled. Compare actual Recoll membership and session
+  IDs, representative scoped searches, and full Drive reads by pin for all
+  four machine folders and both daily versions. Benchmark dashboard and
+  skill searches and single- and multi-page reads. Keep the old reader
+  available until the verified handoff; compensate for receipts that arrive
+  during copying before assigning the destination sole writer ownership.
+  Serve at verified parity once the destination successfully consumes a newly
+  verified daily receipt. Known historical gaps remain visible and can be
+  filled incrementally after cutover. Preserve historical files from retired
+  producers; report their lifecycle explicitly for ongoing capture.
+- [ ] Discover newly verified daily Drive receipts from the live inventory.
+  Persist the receipt, member and content-hash checkpoints. Process missed
+  receipts in order on restart. Index only new or changed latest members,
+  reuse postings for identical bytes and prune superseded postings after a
+  successful publication. Preserve earlier pins and sessions deleted at the
+  source. Checkpoint partial receipts separately and retry gaps without
+  rescanning all prior raw manifests. Alert on delay, failed import, omissions,
+  and low space. Exercise a real daily change, a repeated receipt, a missed
+  run, and interruption during publication. Measure added and removed postings.
+  The December 10 production receipt raised the index from 14,149 to 14,353
+  text locations. Both workers published the same 16,332 logical file entries
+  and removed 45 superseded locations. Replaying that receipt sent zero files.
+  Of the 440 files in that capture, 30 Mac files and three Gwen files still
+  lack a search classification. The permanent sender checks for new verified
+  receipts every 15 minutes.
+- [ ] Keep recoverable, consistent encrypted checkpoints of the derived index
+  and locator off-host through the existing backup pipeline. Verify an
+  independent VM can open a saved checkpoint and apply only subsequent receipts
+  with all source agents offline. Keep temporary decrypted inputs bounded
+  and avoid a second permanent plaintext conversation collection.
+- [ ] Provide an authenticated single-stream read of a selected session by
+  path and pin. Verify the digest, paging equivalence, access controls,
+  latency and failure handling. Use this for agent deep reads so a long
+  transcript only needs one restic read. Retain existing browser paging,
+  search SSO and server-side decryption.
+- [x] After verifying the off-host checkpoint, confirm the old worker has
+  no readers, writers or competing hold. Gracefully shut down that guest and
+  retain its disk under the owner’s lease. Verify a production search and
+  pinned read with the guest offline. Record the handoff and checkpoint in
+  the private registry. On December 10 the independent readback verified all
+  35,798,159,360 bytes against the checkpoint SHA-256. With the old VM stopped
+  and its disk retained, both dashboard collection selectors passed search
+  and pinned-read checks. The production reader also verified a new daily
+  transcript. The source handoff and checkpoint were read back from the registry.
+- [x] Publish the verified review search URL in the search service's private
+  registry record and have the project skill discover its collection there.
+  A root search and a pinned file read passed through the review dashboard.
+- [x] At cutover, change the same `resources.dashboard_search` record to
+  the verified production URL and environment. Repeat discovery, search
+  and a pinned transcript read using that URL. Restore the review route in
+  the record if the reader rolls back.
+  The production folder and the previously issued collection selector returned
+  the same results from the persistent index. A rendered browser search opened
+  a complete pinned transcript. A separate search opened a 16,485-byte BB
+  transcript newly indexed from the December 10 receipt and verified its digest.

@@ -1,0 +1,10 @@
+[Unit]
+Description=Check for new verified conversation backups
+
+[Timer]
+OnCalendar=*:0/15
+Persistent=true
+Unit=agent-session-search-delivery.service
+
+[Install]
+WantedBy=timers.target
