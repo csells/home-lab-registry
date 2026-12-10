@@ -1,16 +1,25 @@
 import { useEffect, useState } from 'react';
 
-type Location = { collection?: string; query?: string; repo?: string; plan?: string; snapshot?: string; path?: string; member?: string; file?: string; chunk?: string };
+type Location = { history?: string; collection?: string; query?: string; repo?: string; plan?: string; snapshot?: string; path?: string; member?: string; file?: string; chunk?: string };
 type Row = { name: string; kind: string; repo?: string; plan?: string; id?: string; time?: string; tags?: string[]; root?: string; path?: string; bytes?: number };
 type Result = { entries?: Row[]; total?: number; kind?: string; text?: string; more?: boolean; bytes?: number; data?: string; mime?: string; message?: string; error?: string };
+
+const archive = 'agent-conversation-archive';
+const collectionRoot = { collection: '1', path: '/' };
+const snapshotHistory = { repo: archive, plan: archive, history: '1' };
+
+function isSessionArchive(row: Location | Row) {
+  return row.repo === archive && row.plan === archive;
+}
 
 function readLocation(): Location {
   const query = new URLSearchParams(location.hash.split('?')[1]);
   const state: Location = {};
-  for (const key of ['collection','query','repo','plan','snapshot','path','member','file','chunk'] as const) {
+  for (const key of ['history','collection','query','repo','plan','snapshot','path','member','file','chunk'] as const) {
     const value = query.get(key);
     if (value !== null) state[key] = value;
   }
+  if (isSessionArchive(state) && !state.snapshot && !state.history) return collectionRoot;
   return state;
 }
 
@@ -34,7 +43,7 @@ function crumbTrail(at: Location): [string, Location][] {
   const crumbs: [string, Location][] = [['All backups', {}]];
   if (at.collection) {
     let path = '';
-    crumbs.push(['Agent sessions', { collection: '1', path: '/' }]);
+    crumbs.push(['agent-sessions', collectionRoot]);
     for (const part of parts(at.path)) {
       path += '/' + part;
       crumbs.push([part, { collection: '1', path }]);
@@ -43,8 +52,9 @@ function crumbTrail(at: Location): [string, Location][] {
     return crumbs;
   }
   if (!at.repo) return crumbs;
-  const plan = { repo: at.repo, plan: at.plan ?? '' };
-  crumbs.push([at.plan || at.repo + ' · other', plan]);
+  const plan = isSessionArchive(at) ? snapshotHistory : { repo: at.repo, plan: at.plan ?? '' };
+  if (isSessionArchive(at)) crumbs.push(['agent-sessions', collectionRoot]);
+  crumbs.push([isSessionArchive(at) ? 'Snapshot history' : at.plan || at.repo + ' · other', plan]);
   if (!at.snapshot) return crumbs;
   const snapshot = { ...plan, snapshot: at.snapshot };
   crumbs.push([at.snapshot.slice(0, 8), { ...snapshot, path: '/' }]);
@@ -62,6 +72,7 @@ function crumbTrail(at: Location): [string, Location][] {
 }
 
 function destination(at: Location, row: Row): Location {
+  if (isSessionArchive(row)) return collectionRoot;
   if (row.repo) return { repo: row.repo, plan: row.plan ?? '' };
   if (row.id) return { repo: at.repo!, plan: at.plan ?? '', snapshot: row.id, path: row.root || '/' };
   const target: Location = at.member !== undefined ? { ...at, member: row.path! } : { ...at, path: row.path! };
@@ -95,35 +106,54 @@ export function BackupBrowser() {
     return () => window.removeEventListener('hashchange', restore);
   }, []);
   const op = at.collection ? (at.file ? 'collection-preview' : at.query ? 'collection-search' : 'collection-list') : !at.repo ? 'roots' : !at.snapshot ? 'versions' : at.file ? 'preview' : 'list';
-  const request = JSON.stringify({ op, ...at, chunk: Number(at.chunk || 0), filter, offset });
+  const rootList = op === 'roots';
+  const serverFilter = rootList ? '' : filter;
+  const request = JSON.stringify({ op, ...at, chunk: Number(at.chunk || 0), filter: serverFilter, offset: rootList ? 0 : offset });
   const key = request + ':' + retry;
   useEffect(() => {
     const controller = new AbortController();
     const task = window.setTimeout(async () => {
       try {
-        const res = await fetch('api/backups/browse', { method: 'POST', headers: { 'Content-Type': 'application/json' },
-          cache: 'no-store', body: request, signal: controller.signal });
-        if (!res.ok) throw new Error(res.status === 404 ? 'The backup browser is not configured on this dashboard.' :
-          res.status === 429 ? 'Other backup reads are in progress. Try again shortly.' : 'The backup service could not complete this request.');
-        const value: Result = await res.json();
+        async function fetchPage(body: string): Promise<Result> {
+          const res = await fetch('api/backups/browse', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+            cache: 'no-store', body, signal: controller.signal });
+          if (!res.ok) throw new Error(res.status === 404 ? 'The backup browser is not configured on this dashboard.' :
+            res.status === 429 ? 'Other backup reads are in progress. Try again shortly.' : 'The backup service could not complete this request.');
+          return res.json();
+        }
+        const value = await fetchPage(request);
+        if (rootList && value.entries) {
+          while (value.entries.length < (value.total ?? 0)) {
+            const more = await fetchPage(JSON.stringify({ ...JSON.parse(request), offset: value.entries.length }));
+            if (!more.entries?.length) throw new Error(more.error || 'Backup folder list changed. Try again.');
+            value.entries.push(...more.entries);
+          }
+        }
         if (!controller.signal.aborted) setResponse({ key, value });
       } catch (e) {
         if (!controller.signal.aborted) setResponse({ key, value: { error: e instanceof Error ? e.message : 'Backup read failed.' } });
       }
-    }, filter ? 300 : 0);
+    }, serverFilter ? 300 : 0);
     return () => { clearTimeout(task); controller.abort(); };
-  }, [key, request, filter]);
-  const result = response?.key === key ? response.value : undefined;
+  }, [key, request, rootList, serverFilter]);
+  let result = response?.key === key ? response.value : undefined;
+  if (rootList && result?.entries) {
+    const term = filter.toLowerCase();
+    const entries = result.entries.map(row => isSessionArchive(row) ? { ...row, name: 'agent-sessions' } : row)
+      .filter(row => row.name.toLowerCase().includes(term) || (isSessionArchive(row) && archive.includes(term)))
+      .sort((a, b) => a.name.localeCompare(b.name));
+    result = { ...result, entries: entries.slice(offset, offset + 200), total: entries.length };
+  }
   const crumbs = crumbTrail(at);
   const chunk = Number(at.chunk || 0);
   const name = crumbs[crumbs.length - 1][0];
   return <section className="snapshot-browser" aria-label="Backup file browser">
     <div className="snapshot-heading"><div><h2>Backup files</h2>
-      <p>{at.collection ? 'Browse retained conversations and their earlier versions.' : op === 'roots' ? 'Browse retained snapshots by backup plan.' : op === 'versions' ? 'Choose a snapshot to inspect its captured files.' :
+      <p>{at.collection ? 'Browse retained conversations and their earlier versions.' : op === 'roots' ? 'Choose a backup folder to browse.' : op === 'versions' ? 'Choose a snapshot to inspect its captured files.' :
         'Viewing files from the selected snapshot.'}</p></div>
       {!at.file && !at.query && <input type="search" aria-label="Filter backup entries" placeholder={op === 'versions' ? 'Filter dates, tags or IDs…' : 'Filter names…'}
         value={filter} onChange={e => { setFilter(e.target.value); setOffset(0); }} />}</div>
-    {op === 'roots' && <p><a href={href({ collection: '1', path: '/' })}>Agent sessions</a></p>}
+    {at.collection && at.path === '/' && !at.query && <p><a href={href(snapshotHistory)}>Snapshot history</a></p>}
     {at.collection && !at.file && <form onSubmit={e => {
       e.preventDefault();
       if (query.trim().length >= 2) location.hash = href({ collection: '1', path: at.path, query: query.trim() });

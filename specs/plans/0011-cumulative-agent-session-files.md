@@ -81,7 +81,7 @@ independently of the UI and any disposable search database.
   30.94 GiB, counting shared file inodes once.
 - [x] Reserve a persistent volume for the ordinary-file collection, index and
   capture scratch space. Record its ownership independently of the review VM.
-- [ ] Verify two complete, independently searchable publications on that volume
+- [x] Verify two complete, independently searchable publications on that volume
   while the capture scratch files remain present. Check both publications after
   admitting a changed transcript from a subsequent verified daily capture.
 - [x] Verify recurring discovery of enrolled root patterns, nested subagents,
@@ -91,19 +91,46 @@ independently of the UI and any disposable search database.
   roots with both enrolled accounts. All six open candidate files on the
   workstation matched existing selectors. The city declared no additional
   observation directories. Staging reports new declarations for enrollment.
+- [x] Open the archive folder or its existing plan bookmark in staging and browse
+  by machine, agent and transcript start date. The browser opened a retained
+  Pi transcript and separately opened a snapshot through Snapshot history.
+- [ ] Verify that a production daily capture updates the cumulative search tree
+  on the qualified volume and that both generations remain searchable.
 - [ ] Verify actual worker turns when the source begins recording them.
   The latest read of all 158 known sessions, including the three live ones,
   returned no raw or structured turns. Both worker recorder tables were empty.
 - [x] Read the first naturally scheduled capture and its verification receipt
   from Drive. All three source manifests matched their recorded SHA-256 values
   and the subsequent hourly freshness check passed.
-- [ ] Verify the second natural production dispatch and its freshness report.
-  The installed follow-up is scheduled after that dispatch.
+- [x] Verify the second natural production dispatch and its freshness report.
+  The controller journal matched both December 8 and 9 starts to previously
+  scheduled jobs. Drive readback matched each capture and all six source
+  manifest hashes. Both native sources reported zero deferred files on both
+  days, and BB reported zero missing attachments. The independent hourly
+  monitor passed after each capture.
 
 The CASS fork owns search and the overall archive qualification plan. This
 repository owns the collection hook, source exporters and registry dashboard.
 Keep private snapshot IDs, host routes, addresses and transcripts outside Git.
 
+
+## Full-corpus memory and independent readback
+
+Use an allocator-admitted worker with physical RAM for the measured workload.
+The 2.5 GiB service limit was imposed during recovery and is not a product
+requirement. On December 9, the full run started in a dedicated 24 GiB
+guest. The live service reported an unlimited memory setting. The previous
+writer released the volume before transfer, and the dashboard retained its
+review lease. Both publications returned the historical search result and each
+covered all 5,181 archive IDs. An unchanged retry kept the successor selected.
+Independent read-only verification on the storage host matched the two pinned
+catalog digests and the earlier and later bytes of the changed transcript.
+Peak service memory including file cache was 22.73 GiB. With both generations
+and capture scratch present, 66.31 GiB was used and 42.24 GiB remained free.
+The temporary transport and access were removed and the allocator released
+the dedicated worker. The permanent volume is offline under its own owner.
+The scheduled three-source Drive check passed. The first durable Gwen worker
+transcript is a separate acceptance check.
 
 ## Qualification evidence
 
@@ -125,20 +152,14 @@ left the committed snapshot and served tree intact. A separate three-capture
 regression read two changed session files on the rewrite and zero on retry.
 The source-side full-profile capture, plain-file search and CASS connector index
 have distinct coverage. Staging verified the complete lexical index, small overlapping generations,
-full-corpus path-only reuse and recurring publication. Permanent volume
-qualification remains open. The recovered review VM passed the offline filesystem
-check and the authenticated browser opened retained Claude and BB transcripts.
-After 74 minutes the full successor reached the 2.5 GiB RAM and swap limits
-and the kernel killed the indexer. The baseline remains selected. Qualify the
-changed publication within measured memory headroom, verify searches against
-both generations, detach the writer, read back the file digest independently,
-and verify removal of temporary credentials, block transport and swap.
+full-corpus path-only reuse and recurring publication. The December 8 attempt exhausted the shared review VM's
+memory. The dedicated-worker run on December 9 completed the independent
+readback described above.
 
 The production plan runs daily and retains all snapshots. The initial manual
-run and the first natural daily run each have an independently verified Drive
-receipt. After the daily run, restic verified repository structure and sampled
-two data packs. A prune simulation found zero removable blobs. The next
-scheduled receipt has a separate verification.
+run and both December 8 and 9 scheduled runs have independently verified Drive
+receipts. After the first daily run, restic verified repository structure and sampled
+two data packs. A prune simulation found zero removable blobs.
 
 The three-source readback verified all 5,181 IDs along with 24 BB export files,
 7,341 native files from the operator machine and 1,535 files from the production

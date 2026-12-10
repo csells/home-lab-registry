@@ -12,7 +12,7 @@ the public repository and this index.
 | [0004 Platform source consolidation](0004-platform-source-consolidation.md) | The backup collector and allocator run in production. Reusable Mac tooling packaging and additional component provenance remain open. |
 | [0005 Inventory coverage and change delivery](0005-inventory-coverage-and-change-delivery.md) | Production verified a connected catalog feed, six guest collectors and fresh hardware from five publishers. A benign registry change reached the reconnected production dashboard. All five installed collectors deliver guest changes event-assisted within about a second. Docker deployment sync shipped, and production publishers verify eleven native deployments; the remaining services' presence and deployment-tool coverage stay open. |
 | [0009 Production platform verification](0009-production-platform-verification.md) | Dashboard reconnection, live discrepancies and an idle performance sample passed in production. Release `c7b19fbe` shipped the dashboard fixes, shared allocator clients and unpolled release cleanup. An off-host OpenBao restore drill passed on 2026-12-08. Tracks the empty Drive folder, deferred drills and plan 0001's on-need remainder. |
-| [0011 Cumulative agent session files](0011-cumulative-agent-session-files.md) | Daily capture and the first scheduled Drive receipt passed. Full successor indexing on the permanent volume exhausted the review guest’s memory. |
+| [0011 Cumulative agent session files](0011-cumulative-agent-session-files.md) | Two scheduled Drive captures and offline verification of both searchable generations passed. Production search and worker transcript coverage remain open. |
 
 ## Archived
 

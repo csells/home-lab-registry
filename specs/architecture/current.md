@@ -320,8 +320,16 @@ keeps ordinary files and prior revisions outside the coding agents. The
 start day, or `unknown-start` when the source lacks start evidence. An append
 extends the retained file. A rewrite retains its earlier bytes. The dashboard
 serves the verified tree through owner SSO. CASS search resolves hits back to
-those files. A full successor on the permanent volume exceeded the review
-guest's memory limit. The prior generation remains selected.
+those files. In the [staged browser](../../dashboard/frontend/backup-browser.tsx),
+the archive entry opens the cumulative tree. Snapshot history opens the
+individual restic captures and verification receipts. Other plans open their
+snapshot lists. Production captures on December 8 and 9 passed independent
+Drive manifest and freshness checks.
+
+On the permanent volume, both generations returned the historical search
+result. After the writer detached, readback verified the pinned catalogs and
+both versions of a changed transcript. The volume is offline. A recurring
+production index update after a daily capture still needs verification.
 
 ## Configuration backup and recovery
 
