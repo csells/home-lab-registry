@@ -100,8 +100,11 @@ These lines remain, each waiting on a need rather than on work:
 
 - [x] `lab-lease-alert.service` failed on every run with "Alert recipient did
   not accept delivery". The worker was retired with the checkpoint machinery
-  in release `1f3f85a8` (2026-12-06). Its sender mailbox can no longer sign in
-  or send; the account and its mail are kept.
+  in release `1f3f85a8` (2026-12-06). Its sender mailbox kept its mail. Removing
+  its sign-in left the webmail client retrying the old password until the mail
+  server blocked the webmail VM's address, which stopped every webmail account
+  syncing from 2026-12-07 until 2026-12-09. The mailbox now has a new
+  read-only credential for the webmail client, and nothing sends from it.
 - [x] The Apple slot reported unverified: nothing listened on the local Tart
   worker tunnel, and the voice relay to the same Mac restarted continuously.
   Both still targeted the Mac's former LAN address. They now target its current
@@ -159,6 +162,13 @@ These lines remain, each waiting on a need rather than on work:
   (2026-12-07). The Tart worker was rebuilt from the same commit. Older
   releases `1f3f85a8` and `83d2ef2a` and the retired workers' archives were
   removed from the registry VM.
+- Remove Badger from the lease pools. The owner decided on 2026-12-09 that
+  test VMs no longer run on Badger, which hosts production services. The
+  `badger` pool now admits no new leases: its range is narrowed to guest 3400,
+  which holds another task's lease awaiting review. The allocator refuses to
+  start while an active lease names a slot missing from its configuration, so
+  removing the pool, its template and its credentials waits until that lease
+  is released.
 
 ## Deferred verification
 
