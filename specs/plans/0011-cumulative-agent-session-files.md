@@ -1,7 +1,12 @@
 # Cumulative agent session files
 
-Status: active, reconciled 2026-12-09 on the dashboard candidate branch. The production daily archive stores verified incremental captures.
-The cumulative file layout and SSO backup browser are staging candidates. Recoll search has verified partial coverage on the review VM. Full-history mapping and automatic index refresh remain open.
+Status: active, reconciled 2026-12-10 on the dashboard candidate branch.
+Production has two verified scheduled three-source Drive receipts. The staged
+browser searched all four machine folders and opened files by digest. Recoll
+held all 14,149 selected file locations and covered 5,037 of 5,285 reference
+IDs. The hourly staging job reports an error for 110 unclassified daily files
+after publishing the admitted files. Permanent refresh and four-source
+scheduled capture still require independent verification.
 
 ## Storage and collection contract
 
@@ -94,7 +99,7 @@ independently of the UI and any disposable search database.
 - [x] Open the archive folder or its existing plan bookmark in staging and browse
   by machine, agent and transcript start date. The browser opened a retained
   Pi transcript and separately opened the snapshot history route. The folder view now shows the hierarchy and one search field. Coverage lives in the verification report.
-- [ ] Verify that a naturally scheduled production receipt updates the permanent Recoll index, including catch-up after downtime, and that both versions still open from Drive.
+- [ ] Verify that a naturally scheduled production receipt updates the permanent Recoll index, including catch-up after downtime, and that only the latest transcript is indexed while both retained pins still open from Drive.
 - [ ] Verify actual worker turns when the source begins recording them.
   The latest read of all 158 known sessions, including the three live ones,
   returned no raw or structured turns. Both worker recorder tables were empty.
@@ -244,3 +249,63 @@ A real-data trial on the disposable review dashboard covered 795 file references
 The 75 Claude provider links also have a verified Drive backfill of 653 BB-derived files, including retained earlier versions. These establish readable BB history for those links. Original native CLI bytes and CLI start times remain unverified.
 
 An archive-wide staged search exercised 14 queries and verified 13 selected file versions against their registered digests. A project name also appeared in unrelated tool instructions. Evaluate full-corpus search with known primary project threads and report version hits separately from distinct conversations.
+
+
+### December 10 historical search qualification
+
+The review dashboard admitted 2,023 references to 508 distinct BB transcript
+versions across 418 threads in six historical Drive snapshots. All 508 versions
+passed Recoll membership checks with the index input offline. Source manifests identified
+each machine, session and member. Recoll initially returned success while
+skipping historical paths containing `var/tmp`. The importer now explicitly
+indexes the manifest-selected files and checks Recoll membership before
+recording them.
+
+With the index input offline, dashboard searches found the primary Gwen,
+allocator, Acquire and archive threads. Their full Drive previews matched
+the source SHA-256 at 2,227,128, 149,101, 269,422 and 113,739 bytes,
+respectively. The Gwen readback covered all five preview pages.
+
+The wider historical inventory mapped 54,921 file references to 16,853
+distinct payloads and left 374 source observations unclassified. These are
+input counts. Full Recoll membership, daily catch-up, permanent availability
+and producer coverage have separate verification gates.
+
+
+### Latest-only transcript search
+
+Search indexes the latest retained version of each transcript, including the
+last version of a deleted thread. An initial backfill selects current text
+before submitting files to Recoll. A later receipt replaces superseded postings.
+Earlier transcript versions remain in the encrypted archive for exact pinned reads.
+The earlier all-version search measurements above describe the previous candidate.
+
+The review index selected 418 different BB transcripts for 418 BB thread IDs.
+All selected SHA-256 values matched an independent comparison of receipt
+history. A dashboard search returned only the December 9 pin for a growing
+thread. Direct Drive previews of its December 8 and 9 pins matched all
+116,544 and 124,351 bytes. The wider staged index passed this same two-day search and pinned readback.
+
+- [x] Compared the wider staged index to the cumulative reference catalog and
+  searched all four machine folders in Chromium. One full result per machine
+  opened from Drive and matched its digest. The separate T3 and linked-native
+  backfills are included. Recoll contained exactly the 14,149 distinct latest
+  file locations selected for indexing. Both genuine daily receipt markers
+  matched, covering 1,573 and 581 verified source files respectively.
+- [x] Reconciled searchable session IDs against the 5,285 reference IDs.
+  Search covered 5,037. Of the remaining 248, 243 Claude IDs had prompts
+  recovered byte-for-byte from a verified Drive history file. Five BB threads
+  began after the December 9 cutoff and opened from the cumulative review
+  archive. These two daily receipts establish no Drive claim for those five.
+- [ ] Make the 243 prompt-only records individually searchable with verified
+  reads from their shared archive member. Preserve their partial-history label.
+  Check the five later BB threads against the next applicable receipt.
+- [ ] Finish source classification. Of 110 daily files omitted from indexing,
+  84 are paired Codex projections for 38 sessions. All 504 distinct dialogue
+  text parts occurred in the corresponding indexed transcripts after whitespace
+  normalization. All 2,403 distinct nonempty command outputs matched, as did
+  2,678 of 2,683 command strings after decoding the shell wrapper. Reconcile
+  the five unmatched strings and other structured tool fields. The other 26 files include
+  database files and journals, memory notes, session indexes and event or
+  orchestration records. Determine which contain unique searchable content.
+  The 374 historical unclassified observations require separate reconciliation.

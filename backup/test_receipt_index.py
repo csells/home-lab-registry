@@ -1,0 +1,83 @@
+import hashlib
+import sqlite3
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from index_archive_receipts import index_rows, raw_members
+from latest_search import publish_latest, select_latest
+
+
+class ReceiptIndexTests(unittest.TestCase):
+    def test_shared_bytes_do_not_create_cross_session_aliases(self):
+        checksum = "a" * 64
+        known = {}
+        files = []
+        for thread, day in (("thr_A", "2026-10-02"), ("thr_B", "2026-11-01")):
+            known["mac/bb/" + thread] = {
+                "date": day, "members": {"transcript.md": checksum}, "revisions": {}
+            }
+            files.append({"path": thread + "/transcript.md", "sha256": checksum})
+        rows = list(raw_members({"machine": "mac", "kind": "bb"}, {"files": files}, Path("/src"), known))
+        self.assertEqual([(r[0], r[1]) for r in rows], [
+            ("/mac/bb/2026-10-02/thr_A/current/transcript.md", "/src/thr_A/transcript.md"),
+            ("/mac/bb/2026-11-01/thr_B/current/transcript.md", "/src/thr_B/transcript.md"),
+        ])
+
+    def test_previously_unseen_thread_uses_transcript_start_from_sibling_metadata(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            thread = root / "thr_new"
+            thread.mkdir()
+            (thread / "transcript.md").write_text("hello")
+            (thread / "thread.json").write_text('{"thread":{"createdAt":"2026-11-30T23:15:00-08:00"}}')
+            files = [
+                {"path": "thr_new/" + name, "sha256": hashlib.sha256((thread / name).read_bytes()).hexdigest()}
+                for name in ("transcript.md", "thread.json")
+            ]
+            source = {"machine": "mac", "kind": "bb"}
+            rows = list(raw_members(source, {"files": files}, Path("/src"), {}, root))
+            self.assertEqual(rows[0][0], "/mac/bb/2026-12-01/thr_new/current/transcript.md")
+
+    def test_full_backfill_indexes_one_head_and_preserves_pins(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            db, conf = root / "locations.db", root / "config"
+            pins = []
+            for sid, day, content in [("a"*64, 1, b"old-only"), ("b"*64, 2, b"new-only")]:
+                file = root / sid / "session.md"
+                file.parent.mkdir()
+                file.write_bytes(content)
+                checksum = hashlib.sha256(content).hexdigest()
+                pins.append(checksum)
+                args = (db, conf, root, sid, "c"*64, f"2026-12-0{day}T00:00:00Z")
+                with self.assertRaisesRegex(ValueError, "differs"):
+                    index_rows(*args, [("/one.md", "/session.md", "d"*64)])
+                index_rows(*args, [("/one.md", "/session.md", checksum)])
+            old = str(root / ("a"*64) / "session.md")
+            new = str(root / ("b"*64) / "session.md")
+            postings = {old}
+            def edit(_, flags, paths):
+                if "-e" in flags:
+                    postings.difference_update(paths)
+                else:
+                    postings.update(paths)
+            with patch("latest_search.recoll_files", side_effect=lambda _: set(postings)), patch("latest_search.edit_index", side_effect=edit):
+                publish_latest(db, conf, root)
+                publish_latest(db, conf, root)
+            self.assertEqual(postings, {new})
+            with sqlite3.connect(db) as conn:
+                self.assertEqual(conn.execute("SELECT hash FROM search_files").fetchall(), [(pins[1],)])
+                self.assertEqual({r[0] for r in conn.execute("SELECT hash FROM files")}, set(pins))
+
+    def test_mixed_checkpoint_and_raw_receipts(self):
+        base = "/mac/bb/2026-11-01/thr_A/"
+        def row(display, physical, stamp, digest):
+            return dict(path=base+display, member=physical, stamp=stamp, snapshot=stamp, hash=digest, bytes=10)
+        raw = row("versions/old/transcript.md", "/bb-current/thr_A/transcript.md", "1", "old")
+        older_db = row("current/transcript.md", "/bb-separate-history/thr_A/transcript.md", "4", "checkpoint")
+        current = row("current/transcript.md", "/bb-latest/thr_A/transcript.md", "3", "latest")
+        saved = row("versions/old/transcript.md", "/agent-sessions"+base+"versions/old/transcript.md", "5", "old")
+        self.assertEqual(list(select_latest([older_db, raw, saved])), [raw])
+        self.assertEqual(list(select_latest([current, older_db, saved, raw])), [current])

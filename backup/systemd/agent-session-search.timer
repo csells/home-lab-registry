@@ -1,0 +1,10 @@
+[Unit]
+Description=Check for new verified conversation receipts and catch up after downtime
+
+[Timer]
+OnCalendar=hourly
+Persistent=true
+Unit=agent-session-search.service
+
+[Install]
+WantedBy=timers.target

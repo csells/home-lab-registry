@@ -321,8 +321,13 @@ start day, or `unknown-start` when the source lacks start evidence. An append
 extends the retained file. A rewrite retains its earlier bytes. The dashboard
 serves the verified tree through owner SSO. The separately selectable staged index
 uses [Recoll and Xapian](../../backup/recoll/recoll.conf) with stored document text
-disabled. The [receipt adapter](../../backup/index_archive_receipts.py) submits paths
-to the stock incremental indexer. The [locator catalog](../../backup/archive_index.py)
+disabled. The [receipt adapter](../../backup/index_archive_receipts.py) verifies source
+members against their manifest hashes. The [latest-version publisher](../../backup/latest_search.py)
+selects the current members, updates the stock index and checks its membership
+before publishing the lookup table. Earlier versions remain readable by pin.
+The [hourly staging timer](../../backup/systemd/agent-session-search.timer) catches up
+after downtime. An importer error can report unclassified inputs even when
+the admitted files have been published. The [locator catalog](../../backup/archive_index.py)
 maps hits to full snapshot IDs, member paths and content hashes. The
 [dashboard reader](../../backup/indexed_reader.py) uses the existing authorized restic reader
 to open the selected file version. The project skill uses the same dashboard endpoint. In the [staged browser](../../dashboard/frontend/backup-browser.tsx),

@@ -1,0 +1,18 @@
+[Unit]
+Description=Index verified conversation archive receipts with Recoll
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=agent-session-search
+Group=agent-session-search
+StateDirectory=agent-session-search
+StateDirectoryMode=0700
+UMask=0077
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=true
+EnvironmentFile=/etc/agent-session-search/index.env
+ExecStart=/usr/bin/python3 /opt/agent-conversation-archive/index_archive_receipts.py /var/lib/agent-session-search/locations.db --recoll-config /var/lib/agent-session-search/recoll --snapshot-mount ${SNAPSHOT_MOUNT} --marker-inventory ${VERIFIED_MARKERS} --capture-root ${CAPTURE_ROOT} --source-profiles ${SOURCE_PROFILES} --reference-catalog ${REFERENCE_CATALOG} --reference-sha256 ${REFERENCE_SHA256}

@@ -13,7 +13,7 @@ REPO = "agent-conversation-archive"
 HEX = re.compile(r"[0-9a-f]{64}")
 
 
-def register(database, snapshot, manifest, stamp, members, mounted_snapshot):
+def register(database, snapshot, manifest, stamp, members, mounted_snapshot, indexed_locations=None, proof="legacy"):
     """Store file locations and receipt metadata only. Recoll owns all text indexing."""
     if not HEX.fullmatch(snapshot) or not HEX.fullmatch(manifest):
         raise ValueError("Expected full snapshot and manifest digests")
@@ -27,17 +27,22 @@ def register(database, snapshot, manifest, stamp, members, mounted_snapshot):
             CREATE TABLE IF NOT EXISTS publications(snapshot TEXT PRIMARY KEY, manifest TEXT NOT NULL, stamp TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS files(path TEXT NOT NULL, hash TEXT NOT NULL, bytes INTEGER NOT NULL,
                 snapshot TEXT NOT NULL, member TEXT NOT NULL, local TEXT NOT NULL, PRIMARY KEY(path,snapshot,member));
+            CREATE TABLE IF NOT EXISTS attestations(snapshot TEXT NOT NULL, proof TEXT NOT NULL, manifest TEXT NOT NULL,
+                PRIMARY KEY(snapshot,proof));
             CREATE INDEX IF NOT EXISTS by_local ON files(local);
             CREATE INDEX IF NOT EXISTS by_hash ON files(hash);
         """)
         db.execute("BEGIN IMMEDIATE")
         old = db.execute(
-            "SELECT manifest FROM publications WHERE snapshot=?", (snapshot,)
+            "SELECT manifest FROM attestations WHERE snapshot=? AND proof=?", (snapshot, proof)
         ).fetchone()
-        if old:
-            if old != (manifest,):
-                raise ValueError("Conflicting immutable manifest")
-            return
+        if old is None and proof == "legacy":
+            old = db.execute("SELECT manifest FROM publications WHERE snapshot=?", (snapshot,)).fetchone()
+        if old and old != (manifest,):
+            raise ValueError("Conflicting immutable manifest")
+        indexed_locations = indexed_locations or {}
+        for checksum, location in indexed_locations.items():
+            db.execute("UPDATE files SET local=? WHERE hash=? AND local<>?", (location, checksum, location))
         for path, member, digest in members:
             if (
                 absolute(path) == "/"
@@ -48,16 +53,24 @@ def register(database, snapshot, manifest, stamp, members, mounted_snapshot):
             local = mounted_snapshot / member.lstrip("/")
             if local.resolve(strict=True) != local or not local.is_file():
                 raise ValueError("Expected a regular immutable snapshot member")
+            prior = db.execute(
+                "SELECT hash FROM files WHERE path=? AND snapshot=? AND member=?", (path, snapshot, member)
+            ).fetchone()
+            if prior:
+                if prior != (digest,):
+                    raise ValueError("Conflicting immutable member")
+                continue
             existing = db.execute(
                 "SELECT local FROM files WHERE hash=? LIMIT 1", (digest,)
             ).fetchone()
-            indexed_path = existing[0] if existing else str(local)
+            indexed_path = indexed_locations.get(digest) or (existing[0] if existing else str(local))
             db.execute(
                 "INSERT INTO files VALUES(?,?,?,?,?,?)",
                 (path, digest, local.stat().st_size, snapshot, member, indexed_path),
             )
+        db.execute("INSERT OR IGNORE INTO attestations VALUES(?,?,?)", (snapshot, proof, manifest))
         db.execute(
-            "INSERT INTO publications VALUES(?,?,?)", (snapshot, manifest, stamp)
+            "INSERT OR IGNORE INTO publications VALUES(?,?,?)", (snapshot, manifest, stamp)
         )
 
 
@@ -66,7 +79,8 @@ def search_paths(confdir, text):
 
     engine = recoll.connect(confdir=str(confdir))
     query = engine.query()
-    query.execute(text)
+    if query.execute(text) < 0:
+        raise BrowseError("Recoll could not execute the query.")
     for doc in query:
         url = urlsplit(doc.url)
         if url.scheme == "file" and not url.netloc:
@@ -121,7 +135,7 @@ def indexed(req, database, reader, confdir=None):
                 "INSERT OR IGNORE INTO matches VALUES(?)", search_paths(confdir, query)
             )
             sql = f"""SELECT DISTINCT f.path, f.hash AS pin, f.bytes, 'file' AS kind,
-                substr(f.path,{len(prefix) + 1}) AS name FROM matches JOIN files f USING(local) WHERE {where}"""
+                substr(f.path,{len(prefix) + 1}) AS name FROM matches JOIN search_files f USING(local) WHERE {where}"""
         elif req["op"] == "collection-list":
             sql = f"""WITH descendants AS (SELECT substr(f.path,{len(prefix) + 1}) AS tail,f.bytes,p.stamp,
                 f.snapshot FROM files f JOIN publications p USING(snapshot) WHERE {where}),

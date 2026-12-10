@@ -1,0 +1,128 @@
+"""Keep Recoll postings for the newest retained transcript members."""
+import hashlib
+import sqlite3
+import subprocess
+from contextlib import closing
+from pathlib import Path
+
+from archive_index import HEX, search_paths
+
+TEXT_SUFFIXES = {".json", ".jsonl", ".ndjson", ".md", ".txt", ".log", ".yaml", ".yml"}
+
+
+def select_latest(rows):
+    """Identify a session independently of its start-date folder or singleton layout."""
+    heads = {}
+    layouts = {}
+    bb_exports = {}
+    for row in rows:
+        path, physical, stamp, snapshot = (row[k] for k in ("path", "member", "stamp", "snapshot"))
+        parts = path.lstrip("/").split("/")
+        if len(parts) < 4:
+            session, leaf, single = (path,), path, True
+        else:
+            machine, agent, _, name, *tail = parts
+            single = not tail
+            identity = Path(name).stem if single else name
+            session = (machine, agent, identity)
+            if tail[:1] == ["bb-checkpoints"]:
+                continue
+            if tail[:1] == ["versions"]:
+                # A cumulative snapshot carries its old files alongside current/.
+                # A raw receipt can instead be the only observation of this member:
+                # its display path was classified using a newer reference catalog.
+                if "agent-sessions" in Path(physical).parts or len(tail) < 3:
+                    continue
+                tail = ["current", *tail[2:]]
+            leaf = "/".join(tail[1:] if tail[:1] == ["current"] else tail)
+            if HEX.fullmatch(Path(leaf).stem) and Path(leaf).suffix == ".jsonl":
+                continue  # retention hook's content-addressed prior stream
+            if single or (agent in {"pi", "codex", "claude-code"} and (
+                    leaf in {"latest.jsonl", "session.jsonl", "rollout.jsonl"}
+                    or leaf.startswith("streams/") and leaf.endswith(".jsonl"))):
+                leaf = "@primary"
+        physical_parts = Path(physical).parts
+        source_rank = 1
+        if len(session) == 3 and session[1] == "bb" and session[2] in physical_parts:
+            slot = physical_parts.index(session[2])
+            source = physical_parts[slot-1]
+            if source.startswith("bb-upgrade-") or source == "bb-separate-history":
+                source_rank = 0
+        revision = (source_rank, stamp, snapshot)
+        # Folder promotion replaces an earlier flat representation of the same ID.
+        layout = (revision, not single)
+        layouts[session] = max(layout, layouts.get(session, layout))
+        if len(session) == 3 and session[1] == "bb" and not single:
+            # A BB thread export is complete. Drop outputs omitted by a later export.
+            bb_exports[session] = max(revision, bb_exports.get(session, revision))
+        key = (session, leaf)
+        rank = (revision, not single, physical, path)
+        if key not in heads or rank > heads[key][0]:
+            heads[key] = rank, single, row
+    for (session, _), (rank, single, row) in heads.items():
+        newest_uses_folder = layouts[session][1]
+        if newest_uses_folder != (not single) or rank[0] < bb_exports.get(session, rank[0]):
+            continue
+        if row["bytes"] and Path(row["path"]).suffix.lower() in TEXT_SUFFIXES:
+            yield row
+
+
+def path_list(paths):
+    return "".join(path + "\n" for path in sorted(set(paths))).encode()
+
+
+def recoll_files(confdir):
+    if not (confdir / "xapiandb").exists():
+        return set()
+    return {path for path, in search_paths(confdir, "mime:*")}
+
+
+def edit_index(confdir, flags, paths):
+    if paths:
+        subprocess.run(["recollindex", "-c", str(confdir), *flags], input=path_list(paths),
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
+
+
+def publish_latest(database, confdir, mount):
+    """Stage missing postings, switch the visible heads together, then prune obsolete postings.
+
+    Each retry inventories Recoll itself, including abandoned work from a previous process.
+    The receipt importer serializes writers with its file lock.
+    """
+    with closing(sqlite3.connect(database, timeout=60)) as db:
+        db.row_factory = sqlite3.Row
+        rows = list(db.execute("SELECT f.*,p.stamp FROM files f JOIN publications p USING(snapshot)"))
+        existing = recoll_files(confdir)
+        by_hash = {}
+        for row in rows:
+            if row["local"] in existing:
+                by_hash[row["hash"]] = row["local"]
+        selected, added = [], set()
+        for row in select_latest(rows):
+            checksum = row["hash"]
+            if checksum not in by_hash:
+                source = mount / row["snapshot"] / row["member"].lstrip("/")
+                if source.resolve(strict=True) != source or not source.is_file():
+                    raise ValueError("Latest immutable archive member unavailable")
+                with source.open("rb") as inp:
+                    if hashlib.file_digest(inp, "sha256").hexdigest() != checksum:
+                        raise ValueError("Latest archive file differs from its receipt")
+                by_hash[checksum] = str(source)
+                added.add(str(source))
+            selected.append((row["path"], checksum, row["bytes"], by_hash[checksum]))
+        wanted = {r[3] for r in selected}
+        edit_index(confdir, ["-i", "-f"], added)
+        actual = recoll_files(confdir)
+        if wanted - actual:
+            raise ValueError("Recoll skipped a latest text member")
+        with db:
+            db.execute("CREATE TABLE IF NOT EXISTS search_files(path TEXT PRIMARY KEY,hash TEXT NOT NULL,bytes INTEGER NOT NULL,local TEXT NOT NULL)")
+            db.execute("CREATE INDEX IF NOT EXISTS search_by_location ON search_files(local)")
+            db.execute("DELETE FROM search_files")
+            db.executemany("INSERT INTO search_files VALUES(?,?,?,?)", selected)
+            db.executemany("UPDATE files SET local=? WHERE hash=? AND local<>?",
+                           [(loc, h, loc) for h, loc in by_hash.items() if loc in added])
+        edit_index(confdir, ["-e"], actual - wanted)
+        if recoll_files(confdir) != wanted:
+            raise ValueError("Physical Recoll inventory differs from the latest text members")
+        return {"members": len(selected), "indexed_locations": len(wanted), "purged_locations": len(actual - wanted)}
