@@ -1,9 +1,9 @@
 # Production platform verification
 
-Status: active, reconciled 2026-12-08. The combined registry release
-`c7b19fbe` (main `6b3d654`) runs in production; the registry VM keeps it and the
-previous release `2735f8c4`. The live
-registry records the exact release, rollback and encrypted restore evidence.
+Status: active, reconciled 2026-12-10. The combined production release is
+`e85a47e2` with `c7b19fbe` retained for rollback. The installed release
+and registry record matched after the [session search handoff](0011-cumulative-agent-session-files.md#migrate-the-existing-recoll-index-without-rebuilding-it).
+The live registry records the full release ID and encrypted recovery evidence.
 
 ## Carried from archived plans
 
