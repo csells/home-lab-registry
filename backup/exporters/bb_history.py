@@ -150,6 +150,17 @@ def verify(root: Path) -> int:
     if manifest["schema"] != 1 or files != manifest["files"]:
         raise RuntimeError("BB capture does not match its manifest")
     count = sum(entry["path"].endswith("/thread.json") for entry in files)
+    if "event_ledgers" in manifest:
+        import bb_event_ledger
+        hashes = {entry["path"]: entry["sha256"] for entry in files}
+        for entry in files:
+            path = Path(entry["path"])
+            if len(path.parts) == 2 and path.name == "thread.json":
+                thread = path.parts[0]
+                bb_event_ledger.verify(root / thread / "events.json", thread, manifest["event_ledgers"][thread])
+                for member, checksum in manifest.get("attachment_ledgers", {}).get(thread, {}).items():
+                    if hashes.get(f"{thread}/{member}") != checksum:
+                        raise ValueError("BB attachment differs from its source ledger")
     if count != manifest["threads"]:
         raise RuntimeError("BB capture thread count differs from its manifest")
     print(f"Verified {count} BB threads and {len(files)} files")

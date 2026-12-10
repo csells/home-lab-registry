@@ -489,3 +489,46 @@ archive scope permits it. When a scoped ranked query returns no hits, the
 archive client also checks the selected canonical messages for that literal
 text. The JSON response identifies literal matches. Dashboard folder search
 includes additional readable files outside the canonical message index.
+
+### Producer coverage and retention
+
+Merge the applicable keys from the [T3 source profile](profiles/t3-code.json),
+[worker profile](profiles/worker-journal.json) and [native retention profile](profiles/native-retention.json)
+into each private source configuration. A T3 source requires the active v2
+projection schema. The exporter emits per-thread JSONL rows, including the
+source payload fields, and preserves the raw native CLI files. The attachment
+directory is captured as source evidence. An empty event table is possible on
+an imported database.
+
+The Pi worker launcher owns its private launch and event journals. The collector
+reads them daily and compares every sequence and the SHA-256 of the exact stream
+with the producer exit record. A missing exit record identifies an open or
+interrupted run. A damaged sequence or unmatched seal also raises a coverage
+warning. The collector keeps the available bytes in each case.
+
+For an enrolled Claude Code or Codex profile, `retain_native.py --print-hooks`
+generates the native hook definitions. Set `--agent`, repeat `--source-root`
+for the allowed transcript directories and supply an absolute private `--spool`
+ending in `native-retention`. Merge the generated handlers with existing hooks.
+Use the normal provider review and trust process. The recorder retains each
+observed transcript and preserves its previous contents across a non-prefix
+change. The journal and version files remain on the source across missed uploads.
+A client that omits hooks or deletes unobserved turns still has unknown coverage.
+
+Configure `expected_source_ids` on the controller from the independent producer
+inventory. The freshness checker alerts if an expected source disappears from
+the verified receipt. The coverage report records each source measurement
+and its UTC capture date. BB SQLite captures carry one ordered event digest per
+thread. Cumulative verification reads unchanged as well as changed streams.
+
+Set `producer_inventory` to a registry list command, producer and staging
+capabilities, and explicit producer-to-source bindings. The controller checks
+those bindings before running any source command. Mark separately owned trial
+guests as staging. The coverage report records these inventory observations separately
+and excludes them from capture totals and missing-source alerts.
+A powered-off trial has an unknown transcript count. Unknown producers and
+missing enrolled sources require reconciliation.
+
+The T3 exporter matches message attachments by ID, checks the size and any
+supplied SHA-256, and retains matching files alongside the thread. Missing
+or ambiguous references remain visible as coverage gaps.

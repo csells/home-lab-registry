@@ -1,0 +1,8 @@
+{
+  "t3_database": ".t3/userdata/statev2.sqlite",
+  "agent_profiles": [
+    {"agent":"t3-code","root":".t3/userdata/attachments","files":["**/*"]},
+    {"agent":"codex","root":".codex","files":["sessions/**/*.jsonl","archived_sessions/**/*.jsonl"]},
+    {"agent":"claude-code","root":".claude/projects","files":["**/*.jsonl","**/tool-results/**/*"]}
+  ]
+}

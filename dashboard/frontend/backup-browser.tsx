@@ -149,16 +149,16 @@ export function BackupBrowser() {
   const name = crumbs[crumbs.length - 1][0];
   return <section className="snapshot-browser" aria-label="Backup file browser">
     <div className="snapshot-heading"><div><h2>Backup files</h2>
-      <p>{at.collection ? 'Browse retained conversations and their earlier versions.' : op === 'roots' ? 'Choose a backup folder to browse.' : op === 'versions' ? 'Choose a snapshot to inspect its captured files.' :
-        'Viewing files from the selected snapshot.'}</p></div>
-      {!at.file && !at.query && <input type="search" aria-label="Filter backup entries" placeholder={op === 'versions' ? 'Filter dates, tags or IDs…' : 'Filter names…'}
-        value={filter} onChange={e => { setFilter(e.target.value); setOffset(0); }} />}</div>
-    {at.collection && at.path === '/' && !at.query && <p><a href={href(snapshotHistory)}>Snapshot history</a></p>}
-    {at.collection && !at.file && <form onSubmit={e => {
-      e.preventDefault();
-      if (query.trim().length >= 2) location.hash = href({ collection: '1', path: at.path, query: query.trim() });
-    }}><label>Search conversations in this folder <input type="search" value={query} maxLength={256}
-      onChange={e => setQuery(e.target.value)} /></label> <button disabled={query.trim().length < 2}>Search</button></form>}
+      {!at.collection && <p>{op === 'roots' ? 'Choose a backup folder to browse.' : op === 'versions' ? 'Choose a snapshot to inspect its captured files.' :
+        'Viewing files from the selected snapshot.'}</p>}</div>
+      {!at.file && (at.collection ? <form role="search" onSubmit={e => {
+        e.preventDefault();
+        const term = query.trim();
+        if (!term || term.length >= 2) location.hash = href({ collection: '1', path: at.path, ...(term && { query: term }) });
+      }}><input type="search" aria-label="Search conversations in this folder" placeholder="Search conversations…"
+        enterKeyHint="search" minLength={2} maxLength={256} value={query} onChange={e => setQuery(e.target.value)} /></form> :
+        <input type="search" aria-label="Filter backup entries" placeholder={op === 'versions' ? 'Filter dates, tags or IDs…' : 'Filter names…'}
+          value={filter} onChange={e => { setFilter(e.target.value); setOffset(0); }} />)}</div>
     <div className="snapshot-panel">
       <div className="snapshot-crumbs" aria-label="Backup path">{crumbs.map(([label, target], i) =>
         <span key={i}>{i > 0 && <span aria-hidden="true"> / </span>}{i + 1 === crumbs.length ? <strong>{label}</strong> : <a href={href(target)}>{label}</a>}</span>)}</div>

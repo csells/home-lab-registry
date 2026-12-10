@@ -1,0 +1,6 @@
+{
+  "agent_profiles": [
+    {"agent":"codex","root":".local/share/agent-archive/native-retention/codex","files":["**/*.jsonl"]},
+    {"agent":"claude-code","root":".local/share/agent-archive/native-retention/claude-code","files":["**/*.jsonl"]}
+  ]
+}

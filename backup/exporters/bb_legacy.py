@@ -13,6 +13,7 @@ import sys
 import tarfile
 import tempfile
 
+import bb_event_ledger
 import bb_history
 import session_files
 
@@ -76,7 +77,7 @@ EVENTS = '''
 '''
 
 
-def revision(db, metadata: tuple, tables: set[str]) -> str:
+def revision(db, metadata: tuple, tables: set[str], ledger) -> str:
     thread = metadata[0]
     digest = hashlib.sha256()
 
@@ -88,6 +89,7 @@ def revision(db, metadata: tuple, tables: set[str]) -> str:
     add(metadata)
     for row in db.execute(EVENTS, (thread,)):
         add(row)
+        ledger.add(row[0], row[1], row[2], json.loads(row[3]))
     if {'project_attachments', 'project_attachment_threads'} <= tables:
         for row in db.execute('''
             SELECT a.id, a.stored_path, a.original_name, a.size_bytes, a.ready_at, a.deletion_claimed_at
@@ -110,6 +112,8 @@ def export(database: Path, output: Path, attachments: list[Path], previous: dict
     omitted_assets = 0
     captured = 0
     revisions = {}
+    ledgers = {}
+    attachment_ledgers = {}
     with (session_files.sqlite_source_copy(database, output.parent) as source,
           closing(sqlite3.connect(source.as_uri() + '?mode=ro', uri=True)) as db):
         db.execute('BEGIN')
@@ -129,9 +133,12 @@ def export(database: Path, output: Path, attachments: list[Path], previous: dict
             thread, project, provider, title, created, updated, environment, workspace, archived, deleted, visibility = metadata
             project_key = bb_history.identifier(project)
             attachments_before, missing_before = captured_assets(db, thread, project_key, None, attachments, tables)
+            attachment_ledgers[thread] = {a['path']: a['sha256'] for a in attachments_before}
+            ledger = bb_event_ledger.Ledger()
             current = hashlib.sha256(json.dumps(
-                [revision(db, metadata, tables), attachments_before], ensure_ascii=False,
+                [revision(db, metadata, tables, ledger), attachments_before], ensure_ascii=False,
             ).encode('utf-8')).hexdigest()
+            ledgers[thread] = ledger.receipt()
             if not missing_before and previous.get(thread) == current:
                 revisions[thread] = current
                 continue
@@ -183,7 +190,7 @@ def export(database: Path, output: Path, attachments: list[Path], previous: dict
             if count % 25 == 0 or count == len(threads):
                 print(f'[{count}/{len(threads)}] Historical BB threads captured', file=sys.stderr, flush=True)
     write_json(output / 'manifest.json', {'schema': 1, 'threads': captured, 'observed_threads': len(threads),
-               'coverage': {'server_provider_threads': providers}, 'missing_attachments': omitted_assets, 'revisions': revisions, 'files': bb_history.manifest_files(output)})
+               'event_ledgers': ledgers, 'attachment_ledgers': attachment_ledgers, 'coverage': {'server_provider_threads': providers}, 'missing_attachments': omitted_assets, 'revisions': revisions, 'files': bb_history.manifest_files(output)})
     bb_history.verify(output)
     print(f'{omitted_assets} historical attachment references lack source bytes')
 

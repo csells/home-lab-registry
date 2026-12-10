@@ -15,6 +15,10 @@ from urllib.parse import quote
 # as distinct members when a projection and native stream identify the same session.
 UUID = r"[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}"
 NATIVE_RULES = [
+    ("pi-worker", rf"(?:.*/)?worker-transcripts/(?P<id>{UUID})/(?P<member>launch\.json|events\.jsonl|exit\.json)", None),
+    *[(agent, rf"(?:.*/)?native-retention/{agent}/(?P<id>[a-zA-Z0-9_-]+)/(?P<member>(?:subagents/[a-zA-Z0-9_-]+/)?(?:latest|hooks|[a-f0-9]{{64}})\.jsonl)", None)
+      for agent in ("codex", "claude-code")],
+    ("t3-code", r"t3-code/threads/(?P<id>[^/]+)/(?P<member>[a-z0-9_]+\.jsonl|attachments/[^/]+)", None),
     ("codex", rf"(?:.*/)?(?:sessions/|archived_sessions/)(?:.*/)?rollout-(?P<date>\d{{4}}-\d{{2}}-\d{{2}})T[^/]*-(?P<id>{UUID})\.jsonl", "rollout.jsonl"),
     ("codex", rf"codex-projection/(?P<id>{UUID})/(?P<member>projection\.jsonl|transcript\.md)", None),
     ("claude-code", rf"(?:.*/)?\.claude/projects/[^/]+/(?P<id>{UUID})\.jsonl", "session.jsonl"),
@@ -266,7 +270,9 @@ UNKNOWN_START = "unknown-start"
 def member_start(path, agent, member, identity):
     """Return a UTC day only for evidence of the start of this transcript."""
     metadata = {
+        ("pi-worker", "launch.json"): (None, "started_at"),
         ("bb", "thread.json"): ("thread", "createdAt"),
+        ("t3-code", "threads.jsonl"): (None, "created_at"),
         ("goose", "session.json"): ("session", "created_at"),
         ("vscode-chat", "session.json"): (None, "creationDate"),
     }
@@ -282,7 +288,7 @@ def member_start(path, agent, member, identity):
             row = row.get(parent)
         return timestamp_day(row.get(field)) if isinstance(row, dict) else None
 
-    native = member in ("session.jsonl", "rollout.jsonl") or (
+    native = member in ("session.jsonl", "rollout.jsonl", "latest.jsonl") or (
         member.startswith("streams/") and member.endswith(".jsonl"))
     worker = agent == "worker-recorder" and member == "records.jsonl"
     if not worker and not (native and agent in ("claude-code", "codex", "pi", "vscode-chat")
@@ -362,7 +368,7 @@ def date_sessions(root, catalog):
         session["date_basis"] = "transcript-start" if dates else UNKNOWN_START
 
 
-def build(incoming, current, sources, day, seed=None):
+def build(incoming, current, sources, day, seed=None, expected_sources=(), inventory=None):
     root = incoming / "agent-sessions"
     catalog_path = current / "session-catalog.json"
     if seed and not catalog_path.exists():
@@ -407,6 +413,44 @@ def build(incoming, current, sources, day, seed=None):
                 report["session_files"] += 1
             else:
                 report["other_files"].append(file["path"])
+        progress = report["reconciliation"] = {"source": source["id"], "day": day,
+            "measurement": "No independent transcript count", "partial": len(manifest.get("deferred", []))}
+        if "t3_v2_rows" in manifest.get("coverage", {}):
+            counts = manifest["coverage"]["t3_v2_rows"]
+            progress.update(measurement="T3 projection", observed=counts["threads"], messages=counts["messages"],
+                            missing_attachments=manifest.get("missing_attachments", 0))
+        if "worker_runs" in manifest.get("coverage", {}):
+            runs = manifest["coverage"]["worker_runs"].values()
+            sealed = sum(run["status"] == "sealed" for run in runs)
+            progress.update(measurement="Worker launch journals", observed=len(runs), verified=sealed,
+                            partial=len(runs) - sealed)
+        if "event_ledgers" in manifest:
+            import bb_event_ledger
+            for thread, expected in manifest["event_ledgers"].items():
+                session = catalog.get("/".join((profile["machine"], "bb", component(thread))))
+                if session is None or "events.json" not in session["members"]:
+                    raise ValueError("An observed BB thread has no retained timeline")
+                folder = root / profile["machine"] / "bb" / session["date"]
+                path = folder / session["single"] if "single" in session else folder / thread / "current/events.json"
+                bb_event_ledger.verify(path, thread, expected)
+                for member, checksum in manifest.get("attachment_ledgers", {}).get(thread, {}).items():
+                    if session["members"].get(member) != checksum:
+                        raise ValueError("A BB attachment differs from its source inventory")
+            report["verified_event_streams"] = len(manifest["event_ledgers"])
+            report["verified_events"] = sum(v["events"] for v in manifest["event_ledgers"].values())
+            progress.update(measurement="BB ordered event streams", observed=len(manifest["event_ledgers"]),
+                            verified=report["verified_event_streams"], events=report["verified_events"],
+                            missing_attachments=manifest.get("missing_attachments", 0))
+    for name, producer in (inventory or {}).items():
+        if producer["status"] == "retired":
+            continue
+        if producer["status"] == "enrolled":
+            expected_sources = set(expected_sources) | set(producer["sources"])
+        else:
+            coverage["producer:" + name] = {"reconciliation": {"source": name, "day": day,
+                "status": producer["status"], "measurement": producer.get("reason") or producer["status"]}}
+    for name in set(expected_sources) - coverage.keys():
+        coverage[name] = {"reconciliation": {"source": name, "day": day, "measurement": "No source capture in this generation"}}
     (incoming / "session-coverage.json").write_text(json.dumps(coverage, sort_keys=True) + "\n")
     date_sessions(root, catalog)
     out = incoming / "session-catalog.json"
@@ -465,6 +509,8 @@ def publish_verified(staging, snapshot, generation, expected):
             next_gen.mkdir()
             shutil.copytree(generation / "agent-sessions", next_gen / "agent-sessions", copy_function=link_or_copy)
             shutil.copyfile(generation / "session-catalog.json", next_gen / "session-catalog.json")
+            if (generation / "session-coverage.json").is_file():
+                shutil.copyfile(generation / "session-coverage.json", next_gen / "session-coverage.json")
             next_gen.rename(dest)
     with tempfile.TemporaryDirectory(dir=base) as tmp:
         receipt = Path(tmp) / "verification.json"

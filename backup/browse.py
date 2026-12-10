@@ -224,7 +224,13 @@ def collection(req, configured):
                 continue
             rows.append({"name": item.name, "path": "/" + item.relative_to(root).as_posix(),
                          "kind": "dir" if item.is_dir() else "file", "bytes": item.stat().st_size})
-        return page(sorted(rows, key=order), req)
+        result = page(sorted(rows, key=order), req)
+        if target == root:
+            report = root.parent / "session-coverage.json"
+            if report.is_file() and not report.is_symlink():
+                result["coverage"] = [v["reconciliation"] for v in json.loads(report.read_bytes()).values()
+                                      if "reconciliation" in v]
+        return result
     if op != "collection-search":
         raise BrowseError("Unknown session operation.")
     query = req.get("query")

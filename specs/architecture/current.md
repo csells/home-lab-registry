@@ -321,10 +321,25 @@ start day, or `unknown-start` when the source lacks start evidence. An append
 extends the retained file. A rewrite retains its earlier bytes. The dashboard
 serves the verified tree through owner SSO. CASS search resolves hits back to
 those files. In the [staged browser](../../dashboard/frontend/backup-browser.tsx),
-the archive entry opens the cumulative tree. Snapshot history opens the
-individual restic captures and verification receipts. Other plans open their
-snapshot lists. Production captures on December 8 and 9 passed independent
+the archive entry opens the cumulative tree with one folder-scoped search field.
+Existing snapshot-history URLs still open individual restic captures and receipts.
+Other backup plans open their snapshot lists. Production captures on December 8 and 9 passed independent
 Drive manifest and freshness checks.
+
+The candidate [collector](../../backup/exporters/collect_plan.py) validates
+source bindings against the [producer inventory](../../backup/exporters/fleet_inventory.py)
+before running exporters. Separately owned staging guests have inventory-only
+coverage in the verification report. The [T3 exporter](../../backup/exporters/t3_sessions.py)
+retains scoped projection rows and linked files. Drive readback verified the
+historical backfill. Its daily timer has been exercised in staging. The
+[BB event ledger](../../backup/exporters/bb_event_ledger.py) checks ordered
+event content, including unchanged streams. The [worker journal reader](../../backup/exporters/worker_journal.py)
+checks sequence and exit digests, and the [native retention hook](../../backup/exporters/retain_native.py)
+keeps observed transcript versions across rewrites and deletion. The staged
+catalog contains 5,241 source IDs. Mirror identities and partial transcripts
+prevent using that count as a fleet-wide conversation total. The
+[producer coverage tests](../../backup/exporters/test_producer_coverage.py)
+exercise these checks.
 
 On the permanent volume, both generations returned the historical search
 result. After the writer detached, readback verified the pinned catalogs and

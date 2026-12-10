@@ -287,6 +287,15 @@ def capture(root: Path, output: Path, rules: dict, previous: dict | None = None)
     if projection in goose:
         raise ValueError("A database cannot be exported by both Goose and Codex")
     databases -= goose
+    t3 = rules.get("t3_database")
+    if t3 is not None:
+        t3 = relative_path(t3)
+        if t3 == projection or t3 in goose:
+            raise ValueError("Conflicting T3 database selector")
+        databases.discard(t3)
+        required.difference_update({t3, *(Path(f"{t3}{suffix}") for suffix in ("-wal", "-shm", "-journal"))})
+        if any(path.is_relative_to("t3-code/threads") for path in required):
+            raise ValueError("T3 generated paths overlap native inputs")
     groups = {
         db: {Path(f"{db}{suffix}") for suffix in ("-wal", "-journal")}
         for db in databases
@@ -309,6 +318,20 @@ def capture(root: Path, output: Path, rules: dict, previous: dict | None = None)
             manifest["sqlite_databases"].append(rel.as_posix())
         manifest["files"].extend(files)
         manifest["revisions"].update(revisions)
+    worker = rules.get("worker_journal")
+    if worker is not None:
+        import worker_journal
+        directory = relative_path(worker)
+        if any(path.is_relative_to(directory) for path in required):
+            raise ValueError("Worker journal overlaps a native input")
+        worker_journal.capture(root, directory, output, previous, manifest)
+    if t3 is not None:
+        import t3_sessions
+        files, revisions, counts, missing = t3_sessions.capture(root / t3, output, previous, root, manifest["revisions"])
+        manifest["missing_attachments"] = missing
+        manifest["files"].extend(files)
+        manifest["revisions"].update(revisions)
+        manifest["coverage"]["t3_v2_rows"] = counts
     if goose:
         import goose_sessions
     for db in sorted(goose):

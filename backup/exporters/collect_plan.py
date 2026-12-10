@@ -232,6 +232,12 @@ def check(config: dict, staging: Path, max_age_hours: int) -> None:
     if not 0 <= age <= max_age_hours:
         raise RuntimeError(f"Last verified capture is outside the {max_age_hours}-hour freshness window")
     problems = []
+    if "producer_inventory" in config:
+        import fleet_inventory
+        problems.extend(fleet_inventory.problems(fleet_inventory.discover(config["producer_inventory"]), receipt["sources"]))
+    expected = set(config.get("expected_source_ids", ()))
+    for name in sorted(expected - receipt["sources"].keys()):
+        problems.append(f"{name} is missing from the independently expected source inventory")
     for source in config["sources"]:
         name = source["id"]
         if not re.fullmatch(r"[A-Za-z0-9_-]+", name):
@@ -255,6 +261,10 @@ def check(config: dict, staging: Path, max_age_hours: int) -> None:
                     problems.append(f"{name} has no provider inventory")
                 elif set(coverage["server_provider_threads"]) - set(source["enrolled_provider_ids"]):
                     problems.append(f"{name} has unenrolled providers")
+            runs = coverage.get("worker_runs", {})
+            partial = sum(run["status"] != "sealed" for run in runs.values())
+            if partial:
+                problems.append(f"{name} has {partial} incomplete worker journals")
             if manifest.get("deferred"):
                 problems.append(f"{name} has deferred inputs")
             if manifest.get("missing_attachments"):
@@ -312,6 +322,11 @@ def prepare(config: dict, staging: Path) -> None:
             raise ValueError("Incremental sources require a stable scope and a restic checkpoint command")
     if config.get("restic_command") and not config.get("archive_id"):
         raise ValueError("Checkpointed archives require an archive ID")
+    inventory = None
+    if "producer_inventory" in config:
+        import fleet_inventory
+        inventory = fleet_inventory.discover(config["producer_inventory"])
+        fleet_inventory.validate_sources(inventory, (source["id"] for source in sources))
     marker = staging / ".session-capture-staging"
     try:
         staging.mkdir(mode=0o700, parents=True)
@@ -369,11 +384,13 @@ def prepare(config: dict, staging: Path) -> None:
                         for source in sources
                     },
                 }
+                if inventory is not None:
+                    receipt["producer_inventory"] = inventory
                 if layout:
                     receipt["parent_session_catalog"] = prior.get("session_catalog_sha256")
                     receipt["session_catalog_sha256"] = session_tree.build(
                         incoming, current, sources, datetime.now(timezone.utc).date().isoformat(),
-                        config.get("session_layout_seed"))
+                        config.get("session_layout_seed"), config.get("expected_source_ids", ()), receipt.get("producer_inventory"))
                     receipt["session_coverage_sha256"] = session_tree.digest(incoming / "session-coverage.json")
                 (incoming / "capture.json").write_text(json.dumps(receipt) + "\n")
             if previous.exists():
