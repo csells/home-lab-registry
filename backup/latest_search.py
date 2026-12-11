@@ -11,6 +11,19 @@ from prompt_history import VIRTUAL
 TEXT_SUFFIXES = {".json", ".jsonl", ".ndjson", ".md", ".txt", ".log", ".yaml", ".yml"}
 
 
+def supplemental_member(agent, identity, physical):
+    """Return the named adjunct to a native transcript, independent of its layout."""
+    parts = Path(physical).parts
+    if agent == "codex" and len(parts) >= 3 and parts[-3:-1] == ("codex-projection", identity):
+        if parts[-1] in {"projection.jsonl", "transcript.md"}:
+            return parts[-1]
+    if agent == "claude-code" and identity in parts:
+        start = parts.index(identity) + 1
+        if parts[start:start + 1] in (("tool-results",), ("workflows",), ("subagents",)):
+            return "/".join(parts[start:])
+    return None
+
+
 def select_latest(rows):
     """Identify a session independently of its start-date folder or singleton layout."""
     heads = {}
@@ -44,6 +57,9 @@ def select_latest(rows):
                     or leaf.startswith("streams/") and leaf.endswith(".jsonl"))):
                 leaf = "@primary"
         physical_parts = Path(physical).parts
+        supplement = supplemental_member(session[1], session[2], physical) if len(session) == 3 else None
+        if supplement:
+            leaf = supplement
         source_rank = 0 if prompt_projection else 1
         if len(session) == 3 and session[1] == "bb" and session[2] in physical_parts:
             slot = physical_parts.index(session[2])
@@ -53,17 +69,20 @@ def select_latest(rows):
         revision = (source_rank, stamp, snapshot)
         # Folder promotion replaces an earlier flat representation of the same ID.
         layout = (revision, not single)
-        layouts[session] = max(layout, layouts.get(session, layout))
+        if not supplement:
+            layouts[session] = max(layout, layouts.get(session, layout))
         if len(session) == 3 and session[1] == "bb" and not single:
             # A BB thread export is complete. Drop outputs omitted by a later export.
             bb_exports[session] = max(revision, bb_exports.get(session, revision))
         key = (session, leaf)
         rank = (revision, not single, physical, path)
         if key not in heads or rank > heads[key][0]:
-            heads[key] = rank, single, row
-    for (session, _), (rank, single, row) in heads.items():
-        newest_uses_folder = layouts[session][1]
-        if newest_uses_folder != (not single) or rank[0] < bb_exports.get(session, rank[0]):
+            heads[key] = rank, single, supplement, row
+    for (session, _), (rank, single, supplement, row) in heads.items():
+        newest_uses_folder = layouts.get(session, (None, not single))[1]
+        if not supplement and newest_uses_folder != (not single):
+            continue
+        if rank[0] < bb_exports.get(session, rank[0]):
             continue
         if row["bytes"] and Path(row["path"]).suffix.lower() in TEXT_SUFFIXES:
             yield row

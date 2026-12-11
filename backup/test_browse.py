@@ -7,6 +7,30 @@ from browse import BrowseError, TEXT_LIMIT, browse, preview
 
 
 class RepositoryUnlock(unittest.TestCase):
+    def test_standalone_reader_projects_exact_prompt_bytes(self):
+        import hashlib
+        import json
+        import subprocess
+        import sys
+        from pathlib import Path
+
+        reader = Path(__file__).with_name("browse.py")
+        script = """
+import io, json, runpy, sys
+reader = runpy.run_path(sys.argv[1])
+data, identity, original, pin = json.load(sys.stdin)
+result = io.BytesIO()
+reader['project'](io.BytesIO(data.encode()), result, identity, original, pin)
+sys.stdout.buffer.write(result.getvalue())
+"""
+        identity = "12345678-1234-1234-1234-123456789abc"
+        first = json.dumps({"display": "first", "sessionId": identity}) + "\n"
+        raw = first + '{"display":"unrelated"}\n'
+        pin = lambda text: hashlib.sha256(text.encode()).hexdigest()
+        result = subprocess.check_output([sys.executable, "-I", "-c", script, str(reader.resolve())],
+                                         input=json.dumps([raw, identity, pin(raw), pin(first)]).encode())
+        self.assertEqual(result, first.encode())
+
     def test_reads_use_the_configured_repository_credential(self):
         repo = {"id": "repo", "password": "controller-only"}
         config = {"repos": [repo], "plans": []}

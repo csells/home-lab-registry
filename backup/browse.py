@@ -2,6 +2,7 @@
 """Read one JSON browse request on stdin in the Backrest controller's trust boundary."""
 import base64
 import codecs
+import hashlib
 from contextlib import contextmanager
 import json
 import os
@@ -301,9 +302,38 @@ def browse(req, config):
         return result
 
 
+UUID = re.compile(r"[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}")
+DIGEST = re.compile(r"[0-9a-f]{64}")
+
+
+def prompt_id(line):
+    try:
+        row = json.loads(line)
+    except (ValueError, UnicodeError, RecursionError):
+        return None
+    if isinstance(row, dict) and "display" in row:
+        identity = row.get("sessionId")
+        if isinstance(identity, str) and UUID.fullmatch(identity):
+            return identity
+    return None
+
+
+def project(stream, destination, identity, source_pin, pin):
+    if not UUID.fullmatch(identity) or not DIGEST.fullmatch(source_pin) or not DIGEST.fullmatch(pin):
+        raise ValueError("Invalid prompt history pin")
+    source = hashlib.sha256()
+    selected = hashlib.sha256()
+    for line in stream:
+        source.update(line)
+        if prompt_id(line) == identity:
+            selected.update(line)
+            destination.write(line)
+    if not destination.tell() or source.hexdigest() != source_pin or selected.hexdigest() != pin:
+        raise ValueError("Prompt history differs from verified source")
+
+
 @contextmanager
 def prompt_bytes(repo, sid, path, descriptor):
-    from prompt_history import project
     if repo["id"] != "agent-conversation-archive" or descriptor["path"] != path or PurePosixPath(path).name != "history.jsonl":
         raise BrowseError("Invalid prompt history source.")
     with tempfile.TemporaryFile() as part:

@@ -1,24 +1,9 @@
 """Locate exact Claude prompt records inside a retained aggregate without storing a second archive."""
-import hashlib
-import json
-import re
 from pathlib import Path
 
+from browse import DIGEST, UUID, prompt_id
+
 VIRTUAL = "/.session-search/claude-prompts/"
-UUID = re.compile(r"[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}")
-DIGEST = re.compile(r"[0-9a-f]{64}")
-
-
-def prompt_id(line):
-    try:
-        row = json.loads(line)
-    except (ValueError, UnicodeError, RecursionError):
-        return None
-    if isinstance(row, dict) and "display" in row:
-        identity = row.get("sessionId")
-        if isinstance(identity, str) and UUID.fullmatch(identity):
-            return identity
-    return None
 
 
 def location(member):
@@ -28,20 +13,6 @@ def location(member):
     if not UUID.fullmatch(identity) or not DIGEST.fullmatch(checksum) or Path(original).name != "history.jsonl":
         raise ValueError("Malformed prompt history location")
     return {"path": "/" + original, "identity": identity, "source_pin": checksum}
-
-
-def project(stream, destination, identity, source_pin, pin):
-    if not UUID.fullmatch(identity) or not DIGEST.fullmatch(source_pin) or not DIGEST.fullmatch(pin):
-        raise ValueError("Invalid prompt history pin")
-    source = hashlib.sha256()
-    selected = hashlib.sha256()
-    for line in stream:
-        source.update(line)
-        if prompt_id(line) == identity:
-            selected.update(line)
-            destination.write(line)
-    if not destination.tell() or source.hexdigest() != source_pin or selected.hexdigest() != pin:
-        raise ValueError("Prompt history differs from verified source")
 
 
 def rows(machine, catalog, snapshot_root, physical, checksum):

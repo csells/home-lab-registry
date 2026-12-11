@@ -4,13 +4,23 @@ function sessionArchive() {
   if (!collection) throw new Error('Open the registered conversation search URL first.');
 
   async function post(endpoint, fields) {
-    const response = await fetch(endpoint, {
+    const request = {
       method: 'POST', mode: 'same-origin', redirect: 'error',
       headers: {'Content-Type': 'application/json'},
       body: JSON.stringify({...fields, collection}),
-    });
-    if (!response.ok) throw new Error('Archive request failed: ' + response.status);
-    return response;
+    };
+    // The dashboard returns 429 before starting a reader when its slot is busy.
+    const deadline = Date.now() + 20_000;
+    let delay = 250;
+    for (;;) {
+      const response = await fetch(endpoint, request);
+      if (response.ok) return response;
+      if (response.status !== 429 || Date.now() + delay > deadline)
+        throw new Error('Archive request failed: ' + response.status);
+      await response.body?.cancel();
+      await new Promise(resolve => setTimeout(resolve, delay));
+      delay = Math.min(2_000, delay * 2);
+    }
   }
   async function browse(fields) {
     const response = await post('/api/backups/browse', fields);

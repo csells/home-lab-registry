@@ -1,14 +1,16 @@
 # Cumulative agent session files
 
-Status: active, reconciled 2026-12-10. The production dashboard and project
+Status: active, reconciled 2026-12-11. The production dashboard and project
 skill search the migrated Recoll index. The December 10 receipt advanced the
 copied index to 14,353 distinct text locations. Search and pinned Drive reads
 passed after the former worker and its disks were released. A fresh VM
 restored the encrypted baseline without rebuilding. Its interrupted update
 never published. The temporary worker and scratch disk have been released.
 The production delivery timer is active.
-Historical coverage, unattended ingestion of the next changed receipt, failure
-recovery and full-session read latency remain open. The scheduled four-source
+Staging verified 331 additional searchable files and single-request reads from
+encrypted Drive. Production still uses paged reads. Outstanding checks cover
+production search membership and read latency, unattended ingestion and catch-up,
+recurring checkpoints and publication after an interruption. The scheduled four-source
 review stopped before capture after T3 retired.
 
 ## Storage and collection contract
@@ -316,7 +318,7 @@ thread. Direct Drive previews of its December 8 and 9 pins matched all
   archive. These two daily receipts establish no Drive claim for those five.
 - [x] Verified all five later BB threads in the December 10 Drive capture.
   All five transcript digests matched on independent readback (200,082 bytes).
-- [ ] Make the 243 prompt-only records individually searchable with verified
+- [x] Make the 243 prompt-only records individually searchable in staging with verified
   reads from their shared archive member. The review index returned every
   expected session ID, with all 243 per-session hashes matching the retained
   prompt records. One result was also read through the authenticated endpoint.
@@ -324,9 +326,9 @@ thread. Direct Drive previews of its December 8 and 9 pins matched all
   per-session hashes. Running the candidate selection against the production
   locator in read-only mode reproduced all 16,332 published members. Including
   the staged prompt rows selected 16,575, with exactly 243 additions and zero
-  removals. Verify publication and retrieval on the full index and keep the
-  partial-history label. Prefer the native transcript if one later appears.
-- [ ] Finish source classification. Of 110 daily files omitted from indexing,
+  removals. Full-index publication and retrieval are tracked in the closeout
+  below. Keep the partial-history label. Prefer the native transcript if one later appears.
+- Initial classification before the December 10 closeout covered 110 daily files omitted from indexing. Of these,
   84 are paired Codex projections for 38 sessions. All 504 distinct dialogue
   text parts occurred in the corresponding indexed transcripts after whitespace
   normalization. All 2,403 distinct nonempty command outputs matched, as did
@@ -341,7 +343,47 @@ thread. Direct Drive previews of its December 8 and 9 pins matched all
   249 Claude identities and 17 Codex identities. Six Claude and all 17 Codex
   identities already appear in production search. The other 243 Claude IDs
   exactly match the staged prompt set. File integrity and session membership
-  have been verified. Unique searchable content in the other formats remains open.
+  had been verified at that point. The closeout below records the subsequent findings.
+
+### December 10 historical search and full-read review
+
+Three genuine daily receipts supplied 49 structured Codex files, 49 rendered
+transcripts, two Claude tool results and one Claude prompt aggregate. The review
+rechecked the corresponding Drive bytes against their capture and source
+manifests. A singleton in the older reference catalog had caused the importer
+to discard additional files from the same session. The candidate retains the
+native transcript and the newest separately exported members.
+
+- [x] Search for words from each of the 243 prompt-only records in the staged
+  Recoll index. Every record matched a body-text query. The per-session digest
+  and aggregate digest identify exactly which bytes to open on Drive.
+- [x] Cover structured fields from all 49 Codex exports across 41 sessions.
+  Comparing older and latest structured exports per session found all 4,997
+  distinct command values, 4,589 command-output values and 25,033 other
+  field values in their latest exports. This covers the five commands that
+  could not be matched to a native rollout. The two Claude tool-result text
+  files have their own pins and leave their native sessions searchable.
+- [x] Compare the resulting selection with all 16,332 production search
+  entries in a read-only transaction. The candidate selected 16,663 entries
+  with 331 additions and zero removals. The existing full native session
+  took precedence over one partial prompt record. After applying that rule
+  to the review index, its locator and search index each held exactly the
+  331 additions. Repeating publication preserved the selection.
+- [x] Classify all 374 previously flagged historical observations by source
+  and format. They include project memory, controller activity, session
+  indexes, provider databases and their sidecars. Four Goose request logs
+  contain model inputs and streamed responses. Two had an exact message ID
+  match in the retained Goose database. A third contained 15 input messages
+  unique to one retained Goose session. The fourth returned a title unique to one
+  retained session and its input contained text unique to the same session.
+  The staging index attached all four exact source logs to the corresponding
+  Goose sessions. A scan of 185 retained text objects found
+  references to missing Claude IDs in memory and scanner metadata. Those
+  references did not recover any of the 75 original native transcripts.
+- [ ] Verify the additional search entries and single-request reads on the
+  stable release. Check all 331 members against the then-current baseline,
+  verify pinned reads through both the dashboard and the project skill, and
+  measure production latency. The staged checks used real Drive receipts.
 
 ### Migrate the existing Recoll index without rebuilding it
 
@@ -415,7 +457,7 @@ thread. Direct Drive previews of its December 8 and 9 pins matched all
   outcome is inconclusive. The verified baseline and the production receipt
   remain available. The temporary disk was unmounted and disconnected, the
   worker released, and its scratch file removed. The drill watch was deleted.
-- [ ] Provide an authenticated single-stream read of a selected session by
+- [ ] Verify the authenticated single-stream reader on the stable release by
   path and pin. Verify the digest, paging equivalence, access controls,
   latency and failure handling. Use this for agent deep reads so a long
   transcript only needs one restic read. Retain existing browser paging,
@@ -434,6 +476,19 @@ thread. Direct Drive previews of its December 8 and 9 pins matched all
   bytes in 22.86 seconds (two pages). These are individual dashboard API
   measurements inside the authenticated route. External sign-in time and
   production single-request read latency remain unmeasured.
+  On December 10 an authenticated staging run used the real encrypted Drive repository.
+  A BB transcript (1,109,717 bytes) opened in 13.31 seconds, a partial Claude
+  prompt (2,522 bytes) in 11.18 seconds and a structured Codex session
+  (12,879,941 bytes) in 13.21 seconds. Each completed in a single dashboard
+  read and matched its pinned SHA-256. The BB lookup queried the
+  production index read-only. The other two queried the incremental staging
+  index. The staged controller ran Python in isolated mode and verified the
+  prompt against its immutable aggregate without a sibling-module dependency.
+  After cleanup of temporary plaintext inputs, the browser skill verified the
+  same three hashes with three full-read requests. Searches took 157–1,747 ms
+  and full reads took 11.28–13.31 seconds. The skill retries an explicit
+  rate-limit response before read admission. Two Claude tool results and four
+  Goose logs also opened by pin from Drive in 11.16–12.41 seconds.
 - [x] After verifying the off-host checkpoint, confirm the old worker has
   no readers, writers or competing hold. Gracefully shut down that guest and
   retain its disk under the owner’s lease. Verify a production search and

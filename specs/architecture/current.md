@@ -344,6 +344,16 @@ The project [session reader](../../.bb/skills/agent-session-search/scripts/sessi
 verifies the SHA-256 of the bytes it returns. It follows paged previews on the
 current production dashboard. The staged dashboard advertises a single-request
 read in its search response and verifies the pinned bytes before serving them.
+The staged [member selection](../../backup/latest_search.py) keeps the newest
+Codex projection and rendered transcript alongside the native rollout. Claude
+tool results keep their own entries. A verified native transcript takes
+precedence over a prompt-only record for the same identity. For a prompt-only
+hit, the [controller](../../backup/browse.py) checks both the encrypted archive
+member’s plaintext hash and the selected prompt bytes before returning them.
+The skill retries a busy reader slot after HTTP 429 for up to 20 seconds.
+The [receipt tests](../../backup/test_receipt_index.py) cover member selection,
+and the [reader tests](../../backup/test_browse.py) exercise prompt extraction in
+the isolated controller process.
 Existing snapshot-history URLs still open individual restic captures and receipts.
 Other backup plans open their snapshot lists. Production captures on December 8 and 9 passed independent
 Drive manifest and freshness checks.

@@ -10,6 +10,36 @@ from latest_search import publish_latest, select_latest
 
 
 class ReceiptIndexTests(unittest.TestCase):
+    def test_claude_tool_result_preserves_the_native_session(self):
+        identity = "12345678-1234-1234-1234-123456789abc"
+        name = f".claude/projects/project/{identity}/tool-results/result.txt"
+        catalog = {f"mac/claude-code/{identity}": {"date": "2026-12-01", "members": {"session.jsonl": "a"*64},
+                   "single": identity + ".jsonl", "revisions": {}}}
+        [(path, member, _)] = raw_members({"machine": "mac", "kind": "native"},
+                                         {"files": [{"path": name, "sha256": "b"*64}]}, Path("/src"), catalog)
+        base = "/mac/claude-code/2026-12-01/" + identity
+        self.assertEqual(path, base + "/current/tool-results/result.txt")
+        native = dict(path=base + ".jsonl", member="/original/session.jsonl", bytes=10, stamp="1", snapshot="1")
+        tool = dict(path=path, member=member, bytes=20, stamp="2", snapshot="2")
+        self.assertCountEqual(select_latest([native, tool]), [native, tool])
+
+    def test_codex_projection_and_native_singleton_survive_in_either_order(self):
+        identity = "12345678-1234-1234-1234-123456789abc"
+        folder = "codex-projection/" + identity + "/"
+        known = {"mac/codex/" + identity: {"date": "2026-12-01", "single": identity + ".jsonl",
+                 "members": {"rollout.jsonl": "a" * 64}, "revisions": {}}}
+        files = [{"path": folder + leaf, "sha256": checksum * 64}
+                 for leaf, checksum in (("projection.jsonl", "b"), ("transcript.md", "c"))]
+        mapped = list(raw_members({"machine": "mac", "kind": "native"},
+                                  {"files": files}, Path("/src"), known))
+        rows = [dict(path=path, member=member, hash=pin, bytes=30, stamp="2", snapshot="2")
+                for path, member, pin in mapped]
+        for stamp in ("1", "3"):
+            native = dict(path="/mac/codex/2026-12-01/" + identity + ".jsonl",
+                          member="/native/rollout.jsonl", bytes=100, stamp=stamp, snapshot=stamp)
+            old = dict(rows[0], stamp="0", snapshot="0")
+            self.assertCountEqual(select_latest([old, *rows, native]), [native, *rows])
+
     def test_native_transcript_supersedes_newer_prompt_projection(self):
         prompt = dict(path="/mac/claude-code/unknown-start/A/current/prompt-history.jsonl",
                       member="/.session-search/claude-prompts/A/hash/history.jsonl",

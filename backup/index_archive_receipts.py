@@ -13,7 +13,7 @@ from pathlib import Path
 from urllib.parse import quote
 
 from archive_index import HEX, REPO, register
-from latest_search import publish_latest
+from latest_search import publish_latest, supplemental_member
 from browse import CONFIG, absolute, complete, restic
 
 from exporters.session_tree import catalog_files, component, digest as file_digest, identify, identify_stream, matchers, member_start, UNKNOWN_START
@@ -102,13 +102,19 @@ def raw_members(source, manifest, root, catalog, mounted_root=None):
         key, member = pair
         _, agent, identity = key.split("/")
         known = catalog.get(key) or discovered.get(key)
-        if known is None or (member not in known["members"] and "single" in known):
+        if known is None:
             yield None
             continue
+        if "single" in known and member not in known["members"]:
+            recovered_native = (agent == "claude-code" and set(known["members"]) == {"prompt-history.jsonl"}
+                                and (member in {"session.jsonl", "latest.jsonl"} or member.startswith("streams/")))
+            if not recovered_native and not supplemental_member(agent, identity, row["path"]):
+                yield None
+                continue
         base = Path("/") / source["machine"] / agent / component(known["date"])
         if row["sha256"] in known["revisions"].get(member, []):
             path = base / identity / "versions" / row["sha256"] / member
-        elif "single" in known:
+        elif "single" in known and member in known["members"]:
             path = base / component(known["single"])
         else:
             path = base / identity / "current" / member
