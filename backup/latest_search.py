@@ -6,6 +6,7 @@ from contextlib import closing
 from pathlib import Path
 
 from archive_index import HEX, search_paths
+from prompt_history import VIRTUAL
 
 TEXT_SUFFIXES = {".json", ".jsonl", ".ndjson", ".md", ".txt", ".log", ".yaml", ".yml"}
 
@@ -17,6 +18,7 @@ def select_latest(rows):
     bb_exports = {}
     for row in rows:
         path, physical, stamp, snapshot = (row[k] for k in ("path", "member", "stamp", "snapshot"))
+        prompt_projection = physical.startswith(VIRTUAL)
         parts = path.lstrip("/").split("/")
         if len(parts) < 4:
             session, leaf, single = (path,), path, True
@@ -37,12 +39,12 @@ def select_latest(rows):
             leaf = "/".join(tail[1:] if tail[:1] == ["current"] else tail)
             if HEX.fullmatch(Path(leaf).stem) and Path(leaf).suffix == ".jsonl":
                 continue  # retention hook's content-addressed prior stream
-            if single or (agent in {"pi", "codex", "claude-code"} and (
+            if single or prompt_projection or (agent in {"pi", "codex", "claude-code"} and (
                     leaf in {"latest.jsonl", "session.jsonl", "rollout.jsonl"}
                     or leaf.startswith("streams/") and leaf.endswith(".jsonl"))):
                 leaf = "@primary"
         physical_parts = Path(physical).parts
-        source_rank = 0 if physical.startswith("/.session-search/claude-prompts/") else 1
+        source_rank = 0 if prompt_projection else 1
         if len(session) == 3 and session[1] == "bb" and session[2] in physical_parts:
             slot = physical_parts.index(session[2])
             source = physical_parts[slot-1]

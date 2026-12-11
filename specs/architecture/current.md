@@ -340,6 +340,10 @@ maps hits to full snapshot IDs, member paths and content hashes. The
 [dashboard reader](../../backup/indexed_reader.py) uses the existing authorized restic reader
 to open the selected file version. The [dashboard adapter](../../backup/remote_search_reader.py) routes session queries to the permanent index and full reads to the backup controller. The project skill discovers the same SSO dashboard from the registry. In the [production browser](../../dashboard/frontend/backup-browser.tsx),
 the archive entry opens the cumulative tree with one folder-scoped search field.
+The project [session reader](../../.bb/skills/agent-session-search/scripts/session-archive.js)
+verifies the SHA-256 of the bytes it returns. It follows paged previews on the
+current production dashboard. The staged dashboard advertises a single-request
+read in its search response and verifies the pinned bytes before serving them.
 Existing snapshot-history URLs still open individual restic captures and receipts.
 Other backup plans open their snapshot lists. Production captures on December 8 and 9 passed independent
 Drive manifest and freshness checks.
@@ -361,7 +365,7 @@ exercise these checks.
 
 In the earlier CASS qualification on the permanent volume, both generations returned the historical search
 result. After the writer detached, readback verified the pinned catalogs and
-both versions of a changed transcript. The volume is offline. Production dashboard search uses the persistent Recoll index described above.
+both versions of a changed transcript. The volume is offline. The archive uses Recoll/Xapian as its sole supported index for dashboard and agent searches. The qualification volume is independent of daily capture, search and recovery.
 
 ## Configuration backup and recovery
 

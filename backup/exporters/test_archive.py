@@ -1,42 +1,13 @@
-"""Regression checks for archive receipt admission and projection deltas."""
+"""Regression checks for Codex projection deltas."""
 
 from contextlib import closing
 import json
 from pathlib import Path
 import sqlite3
-import subprocess
 import tempfile
 import unittest
-from unittest.mock import patch
 
 import codex_projection
-import index_archive
-
-
-class VerificationReceiptTests(unittest.TestCase):
-    def test_only_qualified_capture_is_selected(self):
-        good, rejected = "a" * 64, "b" * 64
-        records = [
-            {"paths": ["/archive-verified.json"], "tags": [f"archive-capture:{good}"]},
-        ]
-        listing = [
-            {"id": snapshot, "paths": ["/archive/current"], "time": "2026-01-01T00:00:00Z"}
-            for snapshot in (good, rejected)
-        ]
-        config = {
-            "restic_command": ["restic"],
-            "capture_plans": [{"root": "/archive/current", "tag": "daily", "verification_archive": "test"}],
-        }
-        with (patch.object(index_archive.subprocess, "check_output", return_value=json.dumps(records)),
-              patch.object(index_archive.subprocess, "run",
-                           return_value=subprocess.CompletedProcess(["restic"], 0, json.dumps(listing)))):
-            self.assertEqual(set(index_archive.archive_snapshots(config)), {good})
-
-    def test_invalid_receipt_cannot_qualify_capture(self):
-        bad = [{"paths": ["/different-file"], "tags": ["archive-capture:" + "a" * 64]}]
-        with patch.object(index_archive.subprocess, "check_output", return_value=json.dumps(bad)):
-            with self.assertRaisesRegex(ValueError, "Invalid archive verification snapshot"):
-                index_archive.qualified_snapshots(["restic"], "test")
 
 
 class CodexProjectionTests(unittest.TestCase):

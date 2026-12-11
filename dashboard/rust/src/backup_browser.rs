@@ -166,7 +166,13 @@ async fn browse(private: &Path, request: Request) -> Result<Response, StatusCode
         if data.len() as u64 > RESPONSE_LIMIT || !child.wait().await.is_ok_and(|s| s.success()) {
             return Err(StatusCode::BAD_GATEWAY);
         }
-        Ok(([(header::CONTENT_TYPE, "application/json")], data).into_response())
+        let mut response = ([(header::CONTENT_TYPE, "application/json")], data).into_response();
+        if object["op"] == "collection-search" {
+            response
+                .headers_mut()
+                .insert("x-session-read", "1".parse().unwrap());
+        }
+        Ok(response)
     })
     .await
     .map_err(|_| StatusCode::GATEWAY_TIMEOUT)?

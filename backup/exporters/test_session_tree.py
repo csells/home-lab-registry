@@ -190,26 +190,6 @@ class ArchiveIdentityConflict(unittest.TestCase):
             self.assertEqual((root / "m/a/2026-12-01/same.md").read_bytes(), b"first transcript")
 
 
-class IndexFormat(unittest.TestCase):
-    def test_changed_reader_or_catalog_invalidates_derived_index(self):
-        from index_session_tree import INDEX_FORMAT, reusable
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            (root / "index").mkdir()
-            (root / "index/agent_search.db").touch()
-            receipt = root / "coverage.json"
-            receipt.write_text(json.dumps({"catalog_sha256": "old"}))
-            self.assertFalse(reusable(root, "old"))
-            receipt.write_text(json.dumps({"catalog_sha256": "old", "index_format": INDEX_FORMAT}))
-            self.assertFalse(reusable(root, "new"))
-            self.assertFalse(reusable(root, "old"))
-            layout = root / "index/index/format"
-            layout.mkdir(parents=True)
-            (layout / "lexical-generation-manifest.json").touch()
-            (layout / "MANIFEST").touch()
-            self.assertTrue(reusable(root, "old"))
-
-
 class ProfileDiscovery(unittest.TestCase):
     def test_city_override_requires_an_enrolled_profile(self):
         from session_files import discover
@@ -272,25 +252,3 @@ class SingleNestedTranscript(unittest.TestCase):
             self.assertEqual((root / "m/pi/2026-12-01/id/versions" / checksum / member).read_bytes(), b"old turn")
             add(root, cat, "m", "pi", "second", "2026-12-02", member, source, digest(source))
             self.assertEqual((root / "m/pi/2026-12-02/second.jsonl").read_bytes(), b"summary")
-
-
-class ArchivedSearchScope(unittest.TestCase):
-    def test_canonical_literal_respects_sources_and_treats_sql_wildcards_as_text(self):
-        import sqlite3
-        from contextlib import closing
-        from search_session_tree import source_scope, scoped_literal_hits
-
-        with tempfile.TemporaryDirectory() as directory:
-            index = Path(directory).resolve()
-            with closing(sqlite3.connect(index / "agent_search.db")) as db:
-                db.executescript("""
-                    CREATE TABLE conversations(id INTEGER, source_id TEXT, source_path TEXT, title TEXT);
-                    CREATE TABLE messages(conversation_id INTEGER, idx INTEGER, content TEXT);
-                    INSERT INTO conversations VALUES(1,'host','first','a'),(2,'host-revision','earlier','b');
-                    INSERT INTO messages VALUES(1,0,'shared words'),(2,0,'shared words and 100%_done');
-                """)
-            self.assertEqual(source_scope(index, {"first"}), ("host", True))
-            self.assertEqual(source_scope(index, {"first", "earlier"}), (None, False))
-            self.assertFalse(scoped_literal_hits(index, {"first"}, "%_", 5))
-            self.assertEqual([row["source_path"] for row in scoped_literal_hits(index, {"earlier"}, "%_", 5)],
-                             ["earlier"])

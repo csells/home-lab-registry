@@ -204,7 +204,10 @@ async fn handle(State(dashboard): State<Dashboard>, request: Request) -> Respons
             .into_response();
     }
     if request.method() == Method::POST {
-        if matches!(request.uri().path(), "/api/backups/browse" | "/api/backups/session") {
+        if matches!(
+            request.uri().path(),
+            "/api/backups/browse" | "/api/backups/session"
+        ) {
             if !trusted_stream(headers, &dashboard).await {
                 return StatusCode::FORBIDDEN.into_response();
             }

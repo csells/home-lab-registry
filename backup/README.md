@@ -87,9 +87,7 @@ directory is memory-backed and the capture contains large databases.
 Set `goose_databases` to the source-relative Goose stores to export as files.
 Each session folder includes its transcript, metadata, original message rows
 in JSONL, and embedded image attachments and tool outputs when present.
-Exported databases and their journals are omitted from the new capture. Use a
-fresh archive search workspace when switching an enrolled Goose source from
-database capture to folder export to rebuild its canonical conversation index.
+Exported databases and their journals are omitted from the new capture. When switching a Goose source to folder export, verify the new receipt and its searchable members.
 Deploy `goose_sessions.py` beside `session_files.py` on an exporter that uses
 this policy.
 
@@ -190,7 +188,7 @@ containing one folder per conversation. Each folder has a readable
 `transcript.md` and a `projection.jsonl` with the exact SQLite row values for
 thread turns, items, realtime items and projection state. JSONL uses base64
 for SQLite BLOB values. The manifest records file digests and source row
-counts. Native rollouts remain the input to CASS search. Keep them and the
+counts. The receipt importer indexes verified native rollouts. Keep them and the
 original captured database and journals with the derived folders.
 
 ```sh
@@ -205,73 +203,7 @@ An unchanged database and journal reuse the prior projection inventory.
 
 ### Search and archive readback
 
-Run `index_archive.py --config CONFIG --work WORK --from-restic` in a separate
-Backrest plan. The index config supplies the `cass` and `cass_native_backup`
-binaries, `restic_command`, a list `capture_plans`, and a `sources` object keyed
-by capture source ID. Each capture plan supplies an absolute `root` and one
-selector. Use `tag` for scheduled captures or a full `snapshot` ID for an
-individually qualified capture, such as an on-demand backfill or follow-up. Include each source's
-`kind` and `host`. Native entries also specify `platform`, with optional
-`index_roots` relative to the captured home for stores that need a dedicated
-CASS scan root. CASS reads a private copy of SQLite with the journal applied.
-The verified restic input keeps the original database and journal bytes.
-For a Codex JSONL rollout above CASS's 1 GiB source limit, the search copy
-omits top-level `compacted` records that the connector skips. Every other
-record stays in order. Exact retrieval always uses the original rollout in
-restic. If the search copy still exceeds the limit, the index job reports the
-coverage failure and leaves the raw capture available.
-
-Enable `preserve_revisions` on a native index source to use a separate
-CASS source for each retained snapshot that emitted files. The archive CLI
-groups those sources under the enrolled source filter. Each hit maps to the
-verified bytes in the original snapshot. Allow space for the historical
-native mirrors and measure the footprint before enabling it on large sources.
-
-For a recurring replay, add `--published` to the `--from-restic` command.
-With that option `WORK` holds generation directories and an atomic
-`current-generation.json` pointer. Search and open use the same `--work` and
-`--published` options. The publisher builds in a fresh workspace when the
-snapshot set or configuration changes. It reuses verified raw readback files
-through hard links. A failed replay leaves the previous index available.
-An unchanged snapshot set and configuration skip the build. Use
-`--keep-generations 2` to retain the current and previous managed generation.
-During a rebuild, both completed generations and the new index can coexist.
-Size the volume for the shared readback cache, all three indexes, staging
-scratch space, and growth. Set `--min-free-bytes BYTES` to the measured
-additional space a rebuild needs. The publisher checks the workspace
-filesystem after detecting new work and before writing a new generation.
-A refusal leaves the existing search generation available.
-Retirement waits for active search and open operations. Already opened
-results live outside generation directories. Older result links require a new
-search after retirement. The option leaves unmanaged workspaces and raw
-restic conversation captures intact. Set `cache_readback` to `false` in the
-index config to discard each restored snapshot after indexing its inputs.
-Search results still open from restic. This limits the unpacked readback
-cache to one snapshot at a time, with the native mirror and indexes sized
-separately. Rebuilds with this setting fetch the retained snapshots again.
-
-The index plan can back up `index/` and `indexed-snapshots.json` from the
-published generation (or directly from `WORK` in single-workspace mode), while
-excluding that index's `remotes/` input mirror. Configure `index_plan` with the plan `tag` and
-its absolute work `root`. `index_archive.py --config CONFIG --work DEST
---restore-index SNAPSHOT` restores both index paths with restic verification.
-It updates the verified CASS v9 Quill checkpoints for the new path and lets
-CASS check the restored canonical fingerprint. The destination has `DEST/index`.
-Search and open results through the same archive CLI.
-
-```sh
-index_archive.py --config CONFIG --work DEST --search QUERY --source SOURCE_ID
-index_archive.py --config CONFIG --work DEST --search QUERY --workspace PROJECT_PATH --days 30
-index_archive.py --config CONFIG --work DEST --open SOURCE_PATH
-index_archive.py --config CONFIG --work DEST --open SOURCE_PATH --asset RELATIVE_ASSET_PATH
-```
-
-Use a search result's `source_path`. The open command prints the path of the
-verified transcript, asset, or result directory in the private archive
-workspace. It uses a previously read archive copy when available and otherwise
-reads the recorded encrypted snapshot. Every opened file is checked against
-its capture-time digest. A SQLite result includes its captured journal. For a fresh rebuild, replay the capture snapshots into an
-empty private workspace.
+Use the registry dashboard or the project [agent-session-search skill](../.bb/skills/agent-session-search/SKILL.md) to search the latest retained transcripts and open a pinned version. The [indexed search procedure](#indexed-conversation-search) covers daily updates and encrypted readback.
 
 Run unit checks with `cargo test --locked --manifest-path backup/rust/Cargo.toml`.
 Real admission, credential and recovery acceptance must additionally run against
@@ -395,7 +327,7 @@ false for a transport that permits full readback only.
 
 Set `publish_session_files` on the collector to expose verified ordinary files
 at `STAGING/verified-session-files/current/agent-sessions`. Configure that
-absolute path as `CASS_SESSION_COLLECTION` in the trusted dashboard reader
+absolute path as `ARCHIVE_SESSION_COLLECTION` in the trusted ordinary-file dashboard reader
 and install ripgrep. The Backups tab links to the collection directly. Folder
 search matches literal text in current and previous revisions, including
 readable tool outputs. Binary attachments can be opened from their folder.
@@ -424,71 +356,19 @@ the directories inspected by `agent_profiles`. A new location appears in
 the private manifest and raises an incomplete-coverage alert. Enroll its
 transcript file patterns to start capturing from it.
 
-### Scheduled CASS search
-
-The optional [index publisher](exporters/index_session_tree.py) verifies the
-collector's readback receipt, pins ordinary input files inside an index
-generation and builds the native CASS mirrors. The fork's
-`cass-native-backup import-session-text` adds readable projections, individual
-prompt histories, title records, retained CLI streams and their prior versions
-under their source machine and provider. For a session with no readable
-projection it also indexes the available JSON, JSONL, Markdown or text files.
-These entries retain the archive role so an unparsed stream or metadata record
-cannot masquerade as a user or assistant message. The resulting `coverage.json` compares canonical CASS
-rows with the source catalog and lists the IDs without an indexed row. Folder
-search continues to scan all readable files, including tool output.
-
-Install the [service](systemd/cass-session-index.service) and
-[timer](systemd/cass-session-index.timer) on the index host. Give the service
-account read access to the verified collection and an index volume sized for
-two generations. In its private environment file set `VERIFIED_COLLECTION`
-to the verified generation pointer, `CASS` and `CASS_NATIVE_BACKUP` to the
-installed absolute binary paths, and `MIN_FREE_BYTES` to the measured build
-headroom. The timer runs daily with catch-up. An identical catalog skips the
-rebuild. Failed builds leave the previous published generation available.
-
-Search the published generation with its archive provider names, including BB
-and Pi. Each result includes an `archive_path` pointing at the exact retained
-file. Native CASS hits also identify their search mirror in `source_path`.
-
-```sh
-python3 exporters/search_session_tree.py --published /var/lib/cass-session-index \
-  --cass /usr/local/bin/cass --agent pi 'search terms'
-```
-
-Use `--machine` for a single source or omit both filters for the whole
-collection. The catalog and native mirror map determine which files belong to
-each machine and agent. A new index generation reuses the unchanged bytes of
-the previous generation on the index volume.
-
-A sole transcript stays flat even if its source name includes nested
-directories. The collector upgrades those singletons on its next run. If only
-file placement changes, the index publisher verifies every new path against the
-catalog and reuses the existing search postings. Search results expose the
-new ordinary-file path, including a corrected date folder.
-A change in session membership, source identity,
-digest or revision history still requires a new search generation.
-
-For a layout-only update, `active-layout.json` records the newly verified
-catalog and the catalog used to build the index. The original
-`coverage.json` and indexed source paths remain available for audit.
-
 ### Runtime ownership
 
 The dashboard route runs in the existing Rust service. It calls the configured
 reader over the private command interface. TypeScript owns the browser. The
 controller-side reader, source exporters and Backrest hooks use Python's
 standard library alongside the deployed restic and ripgrep binaries. The
-collector and index publisher run outside the registry process. CASS owns its
-Rust import and search binaries. The controller and disposable Linux candidate
-were checked on Python 3.13, and the Mac exporter was checked on Python 3.14.
+collector and index publisher run outside the registry process. Recoll and
+Xapian maintain the session index. The dashboard and project skill use its
+locator to retrieve the selected version through the authorized restic reader.
 
-Use `--literal` to search for exact text in canonical CASS messages and retained
-text revisions. Ranked searches use CASS's native source filter when the
-archive scope permits it. When a scoped ranked query returns no hits, the
-archive client also checks the selected canonical messages for that literal
-text. The JSON response identifies literal matches. Dashboard folder search
-includes additional readable files outside the canonical message index.
+For upgrades of the ordinary-file reader, move the existing collection path
+from `CASS_SESSION_COLLECTION` to `ARCHIVE_SESSION_COLLECTION` before replacing
+the reader. The indexed production reader uses its locator database.
 
 ### Producer coverage and retention
 
@@ -552,7 +432,7 @@ cutoff. A missing native match can still have a complete BB timeline.
 
 ### Indexed conversation search
 
-The staged dashboard uses the stock Recoll file indexer, Xapian and Recoll's Python query API. Install the distribution's `recollcmd` and `python3-recoll` packages. Give the indexer a private Recoll configuration based on `backup/recoll/`. Set `topdirs` to the actual read-only input mount before creating the index. `indexStoreDocText = 0` applies when the index is created. The index contains sensitive terms, positions and file metadata. Restrict its storage and serve queries through the existing authenticated registry endpoint.
+Conversation search on the production and staged dashboards uses the stock Recoll file indexer, Xapian and Recoll's Python query API. Install the distribution's `recollcmd` and `python3-recoll` packages. Give the indexer a private Recoll configuration based on `backup/recoll/`. Set `topdirs` to the actual read-only input mount before creating the index. `indexStoreDocText = 0` applies when the index is created. The index contains sensitive terms, positions and file metadata. Restrict its storage and serve queries through the existing authenticated registry endpoint.
 
 Use the receipt's full snapshot ID, capture root and SHA-256 to resolve files. The snapshot mount must expose a stable directory named for each full ID. Run `index_archive_receipts.py --help` for the verified cumulative-catalog adapter. It submits paths to `recollindex -i`, which handles tokenization, file changes and posting updates. Files with the same content digest can share an indexed path. The separate SQLite catalog contains only paths, checksums, sizes, timestamps and snapshot references. Keep the locator catalog and Recoll index together when rebuilding. For raw receipts, provide source profiles keyed by capture source ID and pin the reference session catalog by its receipt SHA-256. Mapping uses the machine, provider, session ID and member name. Historical content versions carry their own digest and exact snapshot location. A previously unseen session can use its own start metadata. The adapter reports unclassified inputs separately. Every admitted file must match its manifest digest. After collecting receipt locations, the adapter selects the latest retained text members, indexes missing ones with Recoll, switches search results to that set and removes superseded postings. It checks the physical index against the selected files. A thread deleted at its source remains searchable at its last retained version. Previous versions stay readable by snapshot and content pin. Binary attachments remain available by path.
 

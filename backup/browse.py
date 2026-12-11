@@ -350,7 +350,7 @@ def main():
             write_session_member(req, json.loads(CONFIG.read_bytes()), sys.stdout.buffer)
             return
         if req.get("op") in ("collection-list", "collection-search", "collection-preview"):
-            result = collection(req, os.environ.get("CASS_SESSION_COLLECTION"))
+            result = collection(req, os.environ.get("ARCHIVE_SESSION_COLLECTION"))
         else:
             result = browse(req, json.loads(CONFIG.read_bytes()))
     except BrowseError as err:

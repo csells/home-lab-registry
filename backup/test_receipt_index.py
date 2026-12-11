@@ -10,6 +10,17 @@ from latest_search import publish_latest, select_latest
 
 
 class ReceiptIndexTests(unittest.TestCase):
+    def test_native_transcript_supersedes_newer_prompt_projection(self):
+        prompt = dict(path="/mac/claude-code/unknown-start/A/current/prompt-history.jsonl",
+                      member="/.session-search/claude-prompts/A/hash/history.jsonl",
+                      stamp="2026-12-10", snapshot="later", bytes=24)
+        self.assertEqual(list(select_latest([prompt])), [prompt])
+        for name in ("A.jsonl", "A/current/streams/native.jsonl"):
+            with self.subTest(name=name):
+                native = dict(path="/mac/claude-code/2026-10-01/" + name, member="/native/A.jsonl",
+                              stamp="2026-12-09", snapshot="earlier", bytes=100)
+                self.assertEqual(list(select_latest([native, prompt])), [native])
+
     def test_shared_bytes_do_not_create_cross_session_aliases(self):
         checksum = "a" * 64
         known = {}

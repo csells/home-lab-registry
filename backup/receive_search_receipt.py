@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Apply one verified capture to a populated search index without retaining a raw mirror."""
 import argparse
+import errno
 import fcntl
 import json
 import os
@@ -49,6 +50,8 @@ def capture_files(stream, directory, root):
                     break
             target = directory / name
             target.parent.mkdir(parents=True, exist_ok=True)
+            if entry.size > shutil.disk_usage(target.parent).free:
+                raise OSError(errno.ENOSPC, "Insufficient space for the next archive member")
             with target.open("xb") as out, archive.extractfile(entry) as inp:
                 shutil.copyfileobj(inp, out, 1024 * 1024)
 

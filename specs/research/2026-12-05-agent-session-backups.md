@@ -2,7 +2,7 @@
 
 The first section records the original recovery investigation. The adopted
 [conversation archive plan](../plans/0011-cumulative-agent-session-files.md)
-keeps files for external reading and search. Verification reads backup bytes
+uses restic for retained files and Recoll/Xapian for search. The alternatives below record the investigation that preceded that decision. Verification reads backup bytes
 into an isolated location and compares them with the capture manifests.
 
 
@@ -108,7 +108,7 @@ Scrollback is the first capture-and-search candidate to qualify. Compare its res
 
 Acceptance requires an actual encrypted Drive round trip to an isolated restore root, then CLI queries with live source roots unavailable. Search a BB-only thread by phrase, a native-only session by project/provider, and a captured conversation whose source has gone away. Confirm the matching transcript and linked output and attachment open from the archive. Check an older revision after a later update where revision preservation is required. These comparisons are based on upstream documentation and source spot checks. No candidate has yet been installed or exercised against the real corpus.
 
-## CASS-first capture and byte-for-byte recovery
+## Historical CASS capture evaluation (superseded)
 
 The requirement is to cover the union of local CASS connector sources, local Gas City transcript sources, and BB's available history. This supersedes the Scrollback-first recommendation. Pi is in scope both as a native harness and when BB or Gas City stores Pi history in a different directory. CASS v0.11.0 explicitly indexes Pi durable-harness sessions. Gas City has its own keyed transcript discovery for Pi, Gemini, Codex, Copilot, Cursor, Kiro, Kimi, Grok, Antigravity, Amp, Auggie, Zcode and OpenCode, with other paths for Claude-family and ACP data. Use the actual registered connectors and effective local roots as the inventory. A configured harness with no files, an unreadable root, a file captured without a parser, and a successful indexed capture are distinct outcomes. Inventory BB Pi bridge and configured Pi session directories independently. Preserve local Gas City transcript mirrors and wire captures even if their native source is also available. [CASS release notes](https://github.com/Dicklesworthstone/coding_agent_session_search/releases) · [Gas City reader implementations](https://github.com/gastownhall/gascity/tree/main/internal/sessionlog) · [Gas City transcript discovery](https://github.com/gastownhall/gascity/blob/main/internal/worker/transcript/discovery.go)
 

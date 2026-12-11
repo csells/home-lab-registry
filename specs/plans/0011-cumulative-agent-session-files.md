@@ -116,14 +116,14 @@ independently of the UI and any disposable search database.
   days, and BB reported zero missing attachments. The independent hourly
   monitor passed after each capture.
 
-The CASS fork contains the earlier search qualification. This
-repository owns the collection hook, source exporters and registry dashboard.
+This repository owns archive capture, search and recovery. The earlier fork
+qualification is complete. Its remaining work is tracked here.
 Keep private snapshot IDs, host routes, addresses and transcripts outside Git.
 
 
-## Full-corpus memory and independent readback
+## Historical CASS qualification and independent readback
 
-Use an allocator-admitted worker with physical RAM for the measured workload.
+The qualification used an allocator-admitted worker sized for the measured workload.
 The 2.5 GiB service limit was imposed during recovery and is not a product
 requirement. On December 9, the full run started in a dedicated 24 GiB
 guest. The live service reported an unlimited memory setting. The previous
@@ -244,14 +244,22 @@ Production collection covers the operator Mac, the BB server and the production 
   inventory. A manual run on December 10 verified 134 changed Mac files,
   168 BB files and three worker-host files against their source manifests.
   All three reported zero deferrals and zero missing attachments. A natural
-  dispatch with the revised selection is still due.
+  dispatch with the revised selection is still due. The installed timer targets
+  the verified collector on December 11 at 3 p.m. Pacific. Its independent
+  readback is scheduled for 3:25 p.m. The production receipt check is at 5:10 p.m.
 - [ ] Verify retention through a real provider compaction, interrupted capture and missed upload on the production CLI, BB and executing worker paths. Check each worker role and monitor acknowledged journal positions and source free space. The shared worker launcher passed staging tests. The production worker check found no provider messages or recorder events for 158 known city session IDs.
 - [x] Recorded observed event bounds for each of the 75 remaining Claude provider links. They map to 75 retained BB threads with linked events from August 29 through November 6 UTC. Native transcripts were absent from the inspected files and archive checkpoints. The CLI start and end times remain unknown. Track the 243 prompt-only native identities separately. Reopen historical reconciliation if another source is identified.
 - [ ] Qualify the full retained corpus and daily catch-up on permanent search storage. Reconcile raw-only receipts, database-derived transcripts, historical aliases, binary attachments and unsupported inputs with the admitted manifest. Measure index size, exact-version retrieval and query latency at full scale.
 
+### Remaining work from the former companion plan
+
+- Discover provider profile overrides and new readable database stores on enrolled accounts. Report metadata-only and inaccessible stores separately.
+- Measure headroom for index growth and working files during real updates. Verify low-space alerts, including exhaustion during publication.
+- After verification of the remaining staged features, retire their dedicated review resources under the existing ownership and retention instructions.
+
 ### Search implementation decision
 
-Use the stock Recoll incremental file indexer and Xapian for the registry and project-scoped agent-session-search skill. Keep the encrypted restic repository authoritative. Store searchable terms and immutable file locations locally. Disable stored document text. Use the existing authenticated reader for decryption. The earlier CASS qualification remains historical evidence. CASS is optional.
+Use the stock Recoll incremental file indexer and Xapian for the registry and project-scoped agent-session-search skill. Keep the encrypted restic repository authoritative. Store searchable terms and immutable file locations locally. Disable stored document text. Use the existing authenticated reader for decryption. Recoll/Xapian is the sole supported archive index. The former CASS trial and its offline volume remain historical evidence. On December 10 the obsolete review timer and publisher were removed. The separate capture timer stayed active. Production returned 179 matches and verified two pinned Drive reads. The review reader verified a 738,273-byte session and the ordinary-file browser listed all four roots.
 
 A real-data trial on the disposable review dashboard covered 795 file references across three verified Drive captures. The first native Recoll pass took 2 minutes 15 seconds. A repeat took 1.2 seconds and added zero documents. Two further verified daily versions of one BB transcript were searchable with the index input offline. Their opened contents matched the saved SHA-256 values. This measures a subset. Full-corpus sizing and automatic receipt coverage remain open.
 
@@ -312,7 +320,12 @@ thread. Direct Drive previews of its December 8 and 9 pins matched all
   reads from their shared archive member. The review index returned every
   expected session ID, with all 243 per-session hashes matching the retained
   prompt records. One result was also read through the authenticated endpoint.
-  Verify integration with the populated index and keep the partial-history label.
+  The December 10 Drive aggregate contains all 243 records with identical
+  per-session hashes. Running the candidate selection against the production
+  locator in read-only mode reproduced all 16,332 published members. Including
+  the staged prompt rows selected 16,575, with exactly 243 additions and zero
+  removals. Verify publication and retrieval on the full index and keep the
+  partial-history label. Prefer the native transcript if one later appears.
 - [ ] Finish source classification. Of 110 daily files omitted from indexing,
   84 are paired Codex projections for 38 sessions. All 504 distinct dialogue
   text parts occurred in the corresponding indexed transcripts after whitespace
@@ -321,7 +334,14 @@ thread. Direct Drive previews of its December 8 and 9 pins matched all
   the five unmatched strings and other structured tool fields. The other 26 files include
   database files and journals, memory notes, session indexes and event or
   orchestration records. Determine which contain unique searchable content.
-  The 374 historical unclassified observations require separate reconciliation.
+  The 374 historical observations resolve to 219 distinct source digests.
+  Independent reads verified 215 from retained local objects and four from
+  Drive (135,327,064 bytes). They include 150 observations of memory notes,
+  39 event logs and 39 intent files. Three distinct prompt aggregates contain
+  249 Claude identities and 17 Codex identities. Six Claude and all 17 Codex
+  identities already appear in production search. The other 243 Claude IDs
+  exactly match the staged prompt set. File integrity and session membership
+  have been verified. Unique searchable content in the other formats remains open.
 
 ### Migrate the existing Recoll index without rebuilding it
 
@@ -360,8 +380,16 @@ thread. Direct Drive previews of its December 8 and 9 pins matched all
   text locations. Both workers published the same 16,332 logical file entries
   and removed 45 superseded locations. Replaying that receipt sent zero files.
   Of the 440 files in that capture, 30 Mac files and three Gwen files still
-  lack a search classification. The permanent sender checks for new verified
-  receipts every 15 minutes.
+  lack a search classification. Manifest-to-locator comparison identified
+  seven pairs of Codex projection files, six memory notes, five database or
+  sidecar files, two event logs, two prompt histories, two text files, a
+  session index and one beads file among those 33. The permanent sender checks for new verified
+  receipts every 15 minutes. In staging, the receiver rejected a verified
+  daily manifest larger than the 64 KiB available on its isolated scratch
+  filesystem. All 244 published members remained searchable, the receipt
+  stayed unacknowledged and the importer removed all partial inputs.
+  This checks intake failure. Alert delivery and disk exhaustion during
+  publication remain open.
 - [ ] Keep recoverable, consistent encrypted checkpoints of the derived index
   and locator off-host through the existing backup pipeline. Verify an
   independent VM can open a saved checkpoint and apply only subsequent receipts
@@ -397,7 +425,15 @@ thread. Direct Drive previews of its December 8 and 9 pins matched all
   reads matched the original digest. A 624-byte prompt result took 1.56 and
   1.42 seconds respectively. The review used its local restic repository.
   Production's existing search and pinned read separately passed for a
-  16,485-byte transcript. Production single-read latency is still unmeasured.
+  16,485-byte transcript. The project skill now uses the single-request
+  endpoint when the dashboard advertises it and verifies the returned digest
+  in both modes. Through the staged dashboard, the skill found one scoped
+  match in 115 ms and read its 738,273 bytes in 1.56 seconds. Through the
+  production dashboard, a scoped search returned 179 matches in 469 ms.
+  Paged Drive reads verified 293,413 bytes in 11.88 seconds and 585,771
+  bytes in 22.86 seconds (two pages). These are individual dashboard API
+  measurements inside the authenticated route. External sign-in time and
+  production single-request read latency remain unmeasured.
 - [x] After verifying the off-host checkpoint, confirm the old worker has
   no readers, writers or competing hold. Gracefully shut down that guest and
   retain its disk under the owner’s lease. Verify a production search and
