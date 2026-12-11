@@ -76,3 +76,13 @@ fn changed_or_locked_guests_refuse_power_or_storage_operations() {
         "slot_identity_changed"
     );
 }
+
+#[test]
+fn a_release_shutdown_falls_back_to_a_stop_and_a_kept_disk_does_not() {
+    use lab_allocator::proxmox::shutdown_parameters;
+    assert_eq!(
+        shutdown_parameters(true),
+        &[("timeout", "20"), ("forceStop", "1")]
+    );
+    assert_eq!(shutdown_parameters(false), &[("timeout", "20")]);
+}

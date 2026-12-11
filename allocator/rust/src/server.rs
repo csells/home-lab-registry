@@ -23,7 +23,7 @@ mod provider;
 pub use provider::{Provider, ProviderKind, Slot};
 mod credentials;
 pub use credentials::TaskCredentials;
-pub use lifecycle::{LeasePhase, Lifecycle, ReclaimAction};
+pub use lifecycle::{FailedStop, LeasePhase, Lifecycle, ReclaimAction};
 mod journal;
 pub use journal::{Intent, LeaseJournal};
 mod review;

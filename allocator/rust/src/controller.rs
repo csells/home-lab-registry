@@ -652,6 +652,24 @@ impl Controller {
                     })?;
                     return self.public(&row, Some("resize-failed"));
                 }
+                Err(error)
+                    if matches!(begin, LeasePhase::Stopping | LeasePhase::ExportStopping)
+                        && error.code() == "provider_task_failed" =>
+                {
+                    // A shutdown that outlives its timeout fails the task even
+                    // when the guest stops moments later. Decide from the guest.
+                    let mut observe = provider_shape(&row, "guest-observation")?;
+                    observe["include_address"] = json!(false);
+                    let stopped = self.provider.call(observe)?["status"] == "stopped";
+                    match begin.after_failed_stop(stopped) {
+                        crate::lifecycle::FailedStop::Continue => {}
+                        crate::lifecycle::FailedStop::StopAgain => {
+                            row = self.dispatch(&row, "stopping")?;
+                            return self.public(&row, None);
+                        }
+                        crate::lifecycle::FailedStop::Preserve => return Err(error),
+                    }
+                }
                 Err(error) => return Err(error),
             }
         }

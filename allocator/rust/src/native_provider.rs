@@ -858,7 +858,7 @@ impl Linux {
                     "stopping" | "export-stopping" => api.modify(
                         Method::POST,
                         &format!("{route}/status/shutdown"),
-                        Some(&[("timeout", "20")]),
+                        Some(crate::proxmox::shutdown_parameters(phase == "stopping")),
                     )?,
                     "resetting" => {
                         let LinuxMode::Fixed { snapshot, .. } = &self.mode else {

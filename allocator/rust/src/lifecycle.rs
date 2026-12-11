@@ -40,6 +40,28 @@ pub enum ReclaimAction {
     Discard,
 }
 
+/// What a lease does when the provider reports its stop task failed.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum FailedStop {
+    /// The guest is stopped anyway (a slow shutdown finished after the task
+    /// gave up), so removal continues.
+    Continue,
+    /// A release whose guest still runs sends the stop again.
+    StopAgain,
+    /// Keep the guest and its disk for an operator.
+    Preserve,
+}
+
+impl LeasePhase {
+    pub fn after_failed_stop(self, guest_stopped: bool) -> FailedStop {
+        match self {
+            Self::Stopping | Self::ExportStopping if guest_stopped => FailedStop::Continue,
+            Self::Stopping => FailedStop::StopAgain,
+            _ => FailedStop::Preserve,
+        }
+    }
+}
+
 pub struct Lifecycle<'a> {
     pub phase: LeasePhase,
     pub reclaim_on_expiry: bool,

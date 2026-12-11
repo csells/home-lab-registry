@@ -52,6 +52,17 @@ impl TaskKind {
     }
 }
 
+/// Shutdown parameters for a stop. A release discards the guest, so if it does
+/// not power down within the timeout Proxmox stops it instead of failing the
+/// task with the guest still running. A stop that keeps the disk stays graceful.
+pub fn shutdown_parameters(discard: bool) -> &'static [(&'static str, &'static str)] {
+    if discard {
+        &[("timeout", "20"), ("forceStop", "1")]
+    } else {
+        &[("timeout", "20")]
+    }
+}
+
 pub fn task_matches(
     task: &str,
     node: &str,
