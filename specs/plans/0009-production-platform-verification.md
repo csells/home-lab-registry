@@ -105,6 +105,19 @@ These lines remain, each waiting on a need rather than on work:
   server blocked the webmail VM's address, which stopped every webmail account
   syncing from 2026-12-07 until 2026-12-09. The mailbox now has a new
   read-only credential for the webmail client, and nothing sends from it.
+  The webmail health check now catches this: since 2026-12-11 its `/healthz`
+  reports `mail_sync` failing when an active account has three consecutive
+  failed syncs, and the registry probes it through a listener that admits only
+  the registry VM. A staged break-and-fix cycle turned the dashboard entry
+  unhealthy and back before production; the registry's webmail record holds the
+  evidence and rollback.
+- [ ] Releasing an overdue Bumble lease (2026-12-11) left it stuck: Proxmox
+  reported "VM quit/powerdown failed" for the graceful shutdown, although the
+  guest then stopped, and the lease now answers every call with
+  `provider_task_failed` ("needs operator review"). The allocator retries no
+  failed stop and no runbook says how to clear it. Needed: a release that
+  retries or forces the stop when a shutdown fails, and a documented operator
+  recovery. The stopped guest and its disk remain on Bumble until then.
 - [x] The Apple slot reported unverified: nothing listened on the local Tart
   worker tunnel, and the voice relay to the same Mac restarted continuously.
   Both still targeted the Mac's former LAN address. They now target its current
