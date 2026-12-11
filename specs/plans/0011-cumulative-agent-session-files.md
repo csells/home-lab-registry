@@ -7,9 +7,9 @@ passed after the former worker and its disks were released. A fresh VM
 restored the encrypted baseline without rebuilding. Its interrupted update
 never published. The temporary worker and scratch disk have been released.
 The production delivery timer is active.
-Staging verified 331 additional searchable files and single-request reads from
-encrypted Drive. Production still uses paged reads. Outstanding checks cover
-production search membership and read latency, unattended ingestion and catch-up,
+The December 11 repair added 331 searchable files in production. The index
+retained all 16,332 previous entries. The production dashboard uses paged Drive
+reads. Outstanding checks cover production single-request read latency, unattended ingestion and catch-up,
 recurring checkpoints and publication after an interruption. The scheduled four-source
 review stopped before capture after T3 retired.
 
@@ -380,10 +380,35 @@ native transcript and the newest separately exported members.
   Goose sessions. A scan of 185 retained text objects found
   references to missing Claude IDs in memory and scanner metadata. Those
   references did not recover any of the 75 original native transcripts.
-- [ ] Verify the additional search entries and single-request reads on the
-  stable release. Check all 331 members against the then-current baseline,
-  verify pinned reads through both the dashboard and the project skill, and
-  measure production latency. The staged checks used real Drive receipts.
+- [x] Package the combined platform release from commit `7dfd8d4`. All
+  14 files matched the release manifest after copying the bundle off the
+  staging guest. The packaged dashboard listed 30 backup roots and verified
+  a 1,109,717-byte BB transcript through the ordinary collection and a
+  2,522-byte recovered prompt through the separate historical collection.
+- Production accepts compatible verified data through its existing incremental
+  ingestion path. A staging copy of the production index is unnecessary for
+  a data addition. The separate staging requirement applies to importer or
+  reader code changes.
+- [x] Qualify and install the historical member selection, daily importer and
+  prompt reader from `7dfd8d4`. Replaying the former selector against the live
+  locator would have added 264 entries and hidden seven existing Codex and
+  two Claude entries. A supplemental file could change the chosen layout for
+  the entire session. The old reader also lacked the per-session view of an
+  aggregate prompt file.
+- [x] Apply the 348 verified historical versions incrementally. Before
+  publication, the repaired selector preserved every previous path and digest.
+  The published locator held exactly 16,663 latest files across 14,684 physical
+  index locations. No postings were removed. All 243 partial Claude sessions
+  matched queries for their prompt text, and the installed daily importer
+  mapped all 100 Codex and Claude supplemental source files tested.
+  Through the ordinary production collection, five pinned Drive reads matched
+  their digests, including an existing BB transcript and each recovered file
+  type. The project skill independently found and read a recovered prompt in
+  Chromium. The simultaneous probe hit the reader rate limit and the isolated
+  retry passed. The pre-repair locator was saved and hash-verified off-host,
+  and temporary plaintext inputs were removed.
+- [ ] Verify single-request reads and their latency through the stable dashboard.
+  The production search repair uses the existing paged reader.
 
 ### Migrate the existing Recoll index without rebuilding it
 

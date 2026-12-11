@@ -447,7 +447,12 @@ reads the destination's applied markers before opening a capture. The
 publishes the latest searchable files, and records the marker and any unmapped
 inputs. Use one delivery service for that index. Keep the prebuilt Xapian
 database, locator, source profiles, and indexed absolute paths together when
-migrating it.
+migrating it. Update the receiver, receipt adapter, latest-member selector,
+locator, prompt-history module, browse module and session-tree mapper from the
+same revision. The isolated controller-side browse script must support prompt
+projection before publishing prompt-only entries. At backfill time, compare
+the proposed latest paths and digests with the live selection. A newly
+discovered supplemental member can share a session with its native transcript.
 
 The [remote dashboard reader](remote_search_reader.py) accepts the existing
 browse API. Its adjacent private `routes.json` supplies two command argument

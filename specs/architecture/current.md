@@ -344,7 +344,7 @@ The project [session reader](../../.bb/skills/agent-session-search/scripts/sessi
 verifies the SHA-256 of the bytes it returns. It follows paged previews on the
 current production dashboard. The staged dashboard advertises a single-request
 read in its search response and verifies the pinned bytes before serving them.
-The staged [member selection](../../backup/latest_search.py) keeps the newest
+The production [member selection](../../backup/latest_search.py) keeps the newest
 Codex projection and rendered transcript alongside the native rollout. Claude
 tool results keep their own entries. A verified native transcript takes
 precedence over a prompt-only record for the same identity. For a prompt-only
