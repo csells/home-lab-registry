@@ -554,6 +554,12 @@ delete. A missing acknowledgment is reconciled against uniquely matching
 provider task history. Release is acknowledged after the provider reports
 success and the guest, pool membership and physical volumes are absent.
 
+A release asks Proxmox for a 20-second graceful shutdown that falls back to a
+stop (`forceStop`), because the guest is discarded anyway. If a stop task still
+fails, inspection reads the guest instead of holding the lease: a stopped guest
+continues to removal, and a running one during release is stopped again. Only
+a stop that keeps the disk is left for an operator, with the guest preserved.
+
 ### Apple worker enrollment
 
 Run `lab-tart-worker` as the operator-managed Tart account on the Mac. Enroll a

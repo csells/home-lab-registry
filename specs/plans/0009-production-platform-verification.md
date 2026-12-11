@@ -114,13 +114,15 @@ These lines remain, each waiting on a need rather than on work:
   the registry VM. A staged break-and-fix cycle turned the dashboard entry
   unhealthy and back before production; the registry's webmail record holds the
   evidence and rollback.
-- [ ] Releasing an overdue Bumble lease (2026-12-11) left it stuck: Proxmox
-  reported "VM quit/powerdown failed" for the graceful shutdown, although the
-  guest then stopped, and the lease now answers every call with
-  `provider_task_failed` ("needs operator review"). The allocator retries no
-  failed stop and no runbook says how to clear it. Needed: a release that
-  retries or forces the stop when a shutdown fails, and a documented operator
-  recovery. The stopped guest and its disk remain on Bumble until then.
+- [x] Releasing an overdue Bumble lease (2026-12-11) left it stuck: Proxmox
+  failed the 20-second graceful shutdown ("VM quit/powerdown failed") although
+  the guest stopped moments later, and the controller treated every failed
+  stop task as final (`provider_task_failed`). Fixed in release `b048e0a4`
+  (main `261b3d8`): a release's shutdown falls back to a forced stop, and a
+  failed stop is judged by the guest's state. Staging on a disposable
+  controller with its own Bumble pool reproduced the stuck state on the
+  production binary and cleared it with the fix. After activation the stuck
+  lease released itself and its guest and disk were deleted.
 - [x] The Apple slot reported unverified: nothing listened on the local Tart
   worker tunnel, and the voice relay to the same Mac restarted continuously.
   Both still targeted the Mac's former LAN address. They now target its current
