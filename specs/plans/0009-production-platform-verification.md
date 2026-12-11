@@ -1,9 +1,12 @@
 # Production platform verification
 
-Status: active, reconciled 2026-12-10. The combined production release is
-`e85a47e2` with `c7b19fbe` retained for rollback. The installed release
+Status: active, reconciled 2026-12-11. The combined production release is
+`c60363bc` with `e85a47e2` retained for rollback. The installed release
 and registry record matched after the [session search handoff](0011-cumulative-agent-session-files.md#migrate-the-existing-recoll-index-without-rebuilding-it).
-The live registry records the full release ID and encrypted recovery evidence.
+On December 11 all three platform processes ran the staged bundle. Authenticated
+catalog and allocator reads passed. The allocator configuration digest matched
+its pre-cutover value. The Apple worker built from the same candidate passed
+preflight. The live registry records the release and its verification evidence.
 
 ## Carried from archived plans
 

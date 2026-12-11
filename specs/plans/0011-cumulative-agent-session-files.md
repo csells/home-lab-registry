@@ -8,8 +8,8 @@ restored the encrypted baseline without rebuilding. Its interrupted update
 never published. The temporary worker and scratch disk have been released.
 The production delivery timer is active.
 The December 11 repair added 331 searchable files in production. The index
-retained all 16,332 previous entries. The production dashboard uses paged Drive
-reads. Outstanding checks cover production single-request read latency, unattended ingestion and catch-up,
+retained all 16,332 previous entries. The production dashboard and project skill open pinned sessions in one Drive
+read. Outstanding checks cover unattended ingestion and catch-up,
 recurring checkpoints and publication after an interruption. The scheduled four-source
 review stopped before capture after T3 retired.
 
@@ -407,8 +407,13 @@ native transcript and the newest separately exported members.
   Chromium. The simultaneous probe hit the reader rate limit and the isolated
   retry passed. The pre-repair locator was saved and hash-verified off-host,
   and temporary plaintext inputs were removed.
-- [ ] Verify single-request reads and their latency through the stable dashboard.
-  The production search repair uses the existing paged reader.
+- [x] Verified the staged reader in production on December 11. The project skill
+  found a recovered prompt in 1.40 seconds and opened its 2,522 bytes in
+  one request in 11.40 seconds. The dashboard opened a 1,109,717-byte BB
+  transcript in 11.84 seconds and a 12,879,941-byte Codex export in 14.38
+  seconds. All three matched their SHA-256 pins. Earlier production paged
+  reads verified the same BB transcript and recovered prompt. The endpoint rejected an anonymous request (401), a foreign
+  origin (403) and an incorrect pin (502). The backup browser listed 30 roots.
 
 ### Migrate the existing Recoll index without rebuilding it
 
@@ -482,7 +487,7 @@ native transcript and the newest separately exported members.
   outcome is inconclusive. The verified baseline and the production receipt
   remain available. The temporary disk was unmounted and disconnected, the
   worker released, and its scratch file removed. The drill watch was deleted.
-- [ ] Verify the authenticated single-stream reader on the stable release by
+- [x] Verify the authenticated single-stream reader on the stable release by
   path and pin. Verify the digest, paging equivalence, access controls,
   latency and failure handling. Use this for agent deep reads so a long
   transcript only needs one restic read. Retain existing browser paging,
@@ -500,7 +505,8 @@ native transcript and the newest separately exported members.
   Paged Drive reads verified 293,413 bytes in 11.88 seconds and 585,771
   bytes in 22.86 seconds (two pages). These are individual dashboard API
   measurements inside the authenticated route. External sign-in time and
-  production single-request read latency remain unmeasured.
+  production single-request latency were unmeasured at that point. The
+  December 11 production results are recorded above.
   On December 10 an authenticated staging run used the real encrypted Drive repository.
   A BB transcript (1,109,717 bytes) opened in 13.31 seconds, a partial Claude
   prompt (2,522 bytes) in 11.18 seconds and a structured Codex session

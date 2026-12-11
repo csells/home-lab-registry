@@ -341,9 +341,9 @@ maps hits to full snapshot IDs, member paths and content hashes. The
 to open the selected file version. The [dashboard adapter](../../backup/remote_search_reader.py) routes session queries to the permanent index and full reads to the backup controller. The project skill discovers the same SSO dashboard from the registry. In the [production browser](../../dashboard/frontend/backup-browser.tsx),
 the archive entry opens the cumulative tree with one folder-scoped search field.
 The project [session reader](../../.bb/skills/agent-session-search/scripts/session-archive.js)
-verifies the SHA-256 of the bytes it returns. It follows paged previews on the
-current production dashboard. The staged dashboard advertises a single-request
-read in its search response and verifies the pinned bytes before serving them.
+verifies the SHA-256 of the bytes it returns. The production dashboard advertises a single-request read in its search
+response and verifies the pinned bytes before serving them. The skill uses
+paged previews with dashboards that omit that capability.
 The production [member selection](../../backup/latest_search.py) keeps the newest
 Codex projection and rendered transcript alongside the native rollout. Claude
 tool results keep their own entries. A verified native transcript takes
