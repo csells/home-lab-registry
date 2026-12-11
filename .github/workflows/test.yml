@@ -13,6 +13,11 @@ jobs:
       - run: python -m unittest discover -s backup/exporters -v
       - run: command -v rg || (sudo apt-get update && sudo apt-get install -y ripgrep)
       - run: python -m unittest discover -s backup -v
+  mac-service:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: sh deploy/mac-service/test.sh
   typescript:
     runs-on: ubuntu-latest
     steps:
