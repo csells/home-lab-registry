@@ -9,14 +9,11 @@ use axum::{
 use tokio::{
     io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt},
     process::Command,
-    sync::Semaphore,
     time::timeout,
 };
 
 use crate::{standard_headers, upstream::read_json};
 
-static READERS: Semaphore = Semaphore::const_new(1);
-static DOWNLOADS: Semaphore = Semaphore::const_new(1);
 const RESPONSE_LIMIT: u64 = 16 * 1024 * 1024;
 
 pub(crate) async fn respond(private: &Path, request: Request) -> Response {
@@ -79,9 +76,6 @@ async fn browse(private: &Path, request: Request) -> Result<Response, StatusCode
         }
         None
     };
-    let permit = (if download { &DOWNLOADS } else { &READERS })
-        .try_acquire()
-        .map_err(|_| StatusCode::TOO_MANY_REQUESTS)?;
     timeout(Duration::from_secs(110), async {
         let mut child = Command::new(program)
             .args(args)
@@ -137,7 +131,6 @@ async fn browse(private: &Path, request: Request) -> Result<Response, StatusCode
                 .await
                 .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
             let stream = async_stream::stream! {
-                let _permit = permit;
                 loop {
                     match file.read(&mut buf).await {
                         Ok(0) => break,
