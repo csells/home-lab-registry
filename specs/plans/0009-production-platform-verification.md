@@ -1,12 +1,16 @@
 # Production platform verification
 
 Status: active, reconciled 2026-12-11. The combined production release is
-`c60363bc` with `e85a47e2` retained for rollback. The installed release
-and registry record matched after the [session search handoff](0011-cumulative-agent-session-files.md#migrate-the-existing-recoll-index-without-rebuilding-it).
-On December 11 all three platform processes ran the staged bundle. Authenticated
-catalog and allocator reads passed. The allocator configuration digest matched
-its pre-cutover value. The Apple worker built from the same candidate passed
-preflight. The live registry records the release and its verification evidence.
+`b048e0a4` with `c60363bc` retained for rollback. It adds the failed-stop
+recovery below to the release that served the
+[session search handoff](0011-cumulative-agent-session-files.md#migrate-the-existing-recoll-index-without-rebuilding-it).
+After activation all three platform processes ran the staged bundle, authenticated
+catalog and allocator reads passed, the allocator configuration digest matched
+its pre-cutover value and a production lease was acquired, renewed and released.
+The Apple worker stays at the `c60363bc` build because the fix does not change
+its code. The live registry records the release and its verification evidence.
+Open lines: removing the Badger pool, the deferred drills and plan 0001's
+on-need remainder.
 
 ## Carried from archived plans
 
@@ -151,9 +155,10 @@ These lines remain, each waiting on a need rather than on work:
   keeps the current and previous releases, and the records that named the
   deleted paths mark them as history. Root-only archives of the retired
   workers stay as rollback material for the previous release.
-- Delete the empty former lease-checkpoint folder in Google Drive, which the
-  backup grant cannot remove. The owner is deleting it in the Drive UI; then
-  mark it closed in the backup record.
+- [x] Delete the empty former lease-checkpoint folder in Google Drive, which the
+  backup grant cannot remove. Closed 2026-12-10: a full-scope Drive search,
+  trash included, found no such folder, and the backup and allocator records
+  mark it closed.
 - Production configures no reservation credential (`reservation_tokens` is
   empty), so capacity reservations are unavailable there. Staging verified
   them by pool name. The owner decided (2026-12-06) to leave them off and
