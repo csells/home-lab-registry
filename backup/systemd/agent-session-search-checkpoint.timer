@@ -1,0 +1,10 @@
+[Unit]
+Description=Verify an off-host search index checkpoint daily
+
+[Timer]
+OnCalendar=daily
+Persistent=true
+Unit=agent-session-search-checkpoint.service
+
+[Install]
+WantedBy=timers.target

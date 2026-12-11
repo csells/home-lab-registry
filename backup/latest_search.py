@@ -42,7 +42,7 @@ def select_latest(rows):
                     or leaf.startswith("streams/") and leaf.endswith(".jsonl"))):
                 leaf = "@primary"
         physical_parts = Path(physical).parts
-        source_rank = 1
+        source_rank = 0 if physical.startswith("/.session-search/claude-prompts/") else 1
         if len(session) == 3 and session[1] == "bb" and session[2] in physical_parts:
             slot = physical_parts.index(session[2])
             source = physical_parts[slot-1]

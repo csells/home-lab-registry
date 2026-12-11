@@ -12,6 +12,7 @@ import shutil
 import subprocess
 import sys
 import tarfile
+import tempfile
 
 CONFIG = Path("/opt/backrest/config/config.json")
 TEXT_LIMIT = 512 * 1024
@@ -288,6 +289,9 @@ def browse(req, config):
     if not node or node["type"] != "file":
         raise BrowseError("A regular snapshot file is required.")
     size = node["size"]
+    if "prompt" in req:
+        with prompt_bytes(repo, sid, path, req["prompt"]) as part:
+            return preview(part, os.fstat(part.fileno()).st_size, req.get("chunk", 0))
     if "member" in req and (not path.lower().endswith(ARCHIVES) or size > ARCHIVE_LIMIT):
         raise BrowseError("Tar previews support archives up to 128 MiB.")
     with restic(repo, "dump", sid, "--", path) as proc:
@@ -295,6 +299,40 @@ def browse(req, config):
         if "member" not in req and result["kind"] != "unavailable" and not result.get("more"):
             complete(proc)
         return result
+
+
+@contextmanager
+def prompt_bytes(repo, sid, path, descriptor):
+    from prompt_history import project
+    if repo["id"] != "agent-conversation-archive" or descriptor["path"] != path or PurePosixPath(path).name != "history.jsonl":
+        raise BrowseError("Invalid prompt history source.")
+    with tempfile.TemporaryFile() as part:
+        with restic(repo, "dump", sid, "--", path) as proc:
+            project(proc.stdout, part, descriptor["identity"], descriptor["source_pin"], descriptor["pin"])
+            complete(proc)
+        part.seek(0)
+        yield part
+
+
+def write_session_member(request, config, dest):
+    """Read the regular archive member resolved by the session index in one dump."""
+    if request.get("repo") != "agent-conversation-archive":
+        raise BrowseError("Invalid session repository.")
+    sid = request["snapshot"]
+    if not isinstance(sid, str) or not re.fullmatch("[0-9a-f]{64}", sid):
+        raise BrowseError("Invalid snapshot.")
+    path = absolute(request["path"])
+    repo = next(r for r in config["repos"] if r["id"] == request["repo"])
+    node = next((n for n in nodes(repo, sid, path) if n["path"] == path), None)
+    if not node or node["type"] != "file":
+        raise BrowseError("Expected a regular archive member.")
+    if "prompt" in request:
+        with prompt_bytes(repo, sid, path, request["prompt"]) as part:
+            shutil.copyfileobj(part, dest, 1024 * 1024)
+        return
+    with restic(repo, "dump", sid, "--", path) as proc:
+        shutil.copyfileobj(proc.stdout, dest, 1024 * 1024)
+        complete(proc)
 
 
 def main():
@@ -308,13 +346,20 @@ def main():
         if len(data) > 16384:
             raise BrowseError("Request too large.")
         req = json.loads(data)
+        if req.get("op") == "read-session-member":
+            write_session_member(req, json.loads(CONFIG.read_bytes()), sys.stdout.buffer)
+            return
         if req.get("op") in ("collection-list", "collection-search", "collection-preview"):
             result = collection(req, os.environ.get("CASS_SESSION_COLLECTION"))
         else:
             result = browse(req, json.loads(CONFIG.read_bytes()))
     except BrowseError as err:
+        if isinstance(locals().get("req"), dict) and req.get("op") == "read-session-member":
+            raise SystemExit(1) from None
         result = {"error": str(err)}
     except (ValueError, TypeError, KeyError, OSError, subprocess.TimeoutExpired, tarfile.TarError, EOFError):
+        if isinstance(locals().get("req"), dict) and req.get("op") == "read-session-member":
+            raise SystemExit(1) from None
         result = {"error": "Unable to read the requested backup."}
     print(json.dumps(result, separators=(",", ":")))
 

@@ -1,0 +1,13 @@
+[Unit]
+Description=Save and verify the retained conversation search index
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=/opt/agent-search-delivery/target
+ExecStart=/usr/bin/python3 -u search_checkpoint.py --save checkpoint.json
+PrivateTmp=true
+NoNewPrivileges=true
+UMask=0077
+TimeoutStartSec=infinity

@@ -106,7 +106,15 @@ def apply(config, stream):
                     mapped = []
                     if profile and profile["kind"] == description["kind"]:
                         mapped = [v for v in raw_members(profile, manifest, root / source, catalog, base) if v is not None]
-                    gaps[source] = len(manifest["files"]) - len(mapped)
+                    unmapped = len(manifest["files"]) - len(mapped)
+                    if profile and profile["kind"] == description["kind"] == "native":
+                        from prompt_history import rows as prompt_rows
+                        for entry in manifest["files"]:
+                            if Path(entry["path"]).name == "history.jsonl":
+                                projected = list(prompt_rows(profile["machine"], catalog, mount / sid,
+                                                             str(root / source / entry["path"]), entry["sha256"]))
+                                mapped.extend(projected)
+                    gaps[source] = unmapped
                     index_rows(dbpath, p / "config", mount, sid, pin, stamp, mapped, proof="capture")
             counts = publish_latest(dbpath, p / "config", mount)
             evidence = dict(snapshot=sid, stamp=stamp, unclassified=gaps, publication=counts)
@@ -115,6 +123,9 @@ def apply(config, stream):
             temp = Path(tmp) / "receipt.json"
             temp.write_text(json.dumps(evidence))
             shutil.rmtree(destination)
+            virtual = mount / sid / ".session-search"
+            if virtual.is_dir():
+                shutil.rmtree(virtual)
             temp.replace(receipts / mid)
             print(json.dumps(evidence))
 

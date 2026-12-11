@@ -109,12 +109,15 @@ def indexed(req, database, reader, confdir=None):
             ).fetchone()
             if not row:
                 raise BrowseError("This file version is unavailable.")
+            from prompt_history import location
+            projection = location(row["member"])
             return reader(
                 {
                     "op": "preview",
                     "repo": REPO,
                     "snapshot": row["snapshot"],
-                    "path": row["member"],
+                    "path": projection["path"] if projection else row["member"],
+                    **({"prompt": dict(projection, pin=row["hash"])} if projection else {}),
                     "chunk": req.get("chunk", 0),
                 }
             )

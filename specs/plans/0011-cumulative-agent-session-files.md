@@ -3,7 +3,10 @@
 Status: active, reconciled 2026-12-10. The production dashboard and project
 skill search the migrated Recoll index. The December 10 receipt advanced the
 copied index to 14,353 distinct text locations. Search and pinned Drive reads
-passed with the former worker offline. The production delivery timer is active.
+passed after the former worker and its disks were released. A fresh VM
+restored the encrypted baseline without rebuilding. Its interrupted update
+never published. The temporary worker and scratch disk have been released.
+The production delivery timer is active.
 Historical coverage, unattended ingestion of the next changed receipt, failure
 recovery and full-session read latency remain open. The scheduled four-source
 review stopped before capture after T3 retired.
@@ -237,6 +240,11 @@ Production collection covers the operator Mac, the BB server and the production 
 
 - [x] Verify the first scheduled four-source review dispatch. On December 10 the timer fired at 3:00:02 p.m. Pacific and stopped five seconds later at source validation. The live registry had retired T3 at 7:27 a.m. Pacific. No scheduled snapshot or receipt was written. An independent read of the prior manual snapshot and verification receipt confirmed all four manifest hashes and file counts (Mac 25, BB 44, Gwen 4, T3 0), zero deferrals and zero reported missing attachments. These are the prior manual counts. The failed dispatch produced no counts of its own.
 - [ ] Verify automatic capture against the current active producers. Retain historical T3 evidence. A new T3 exchange or referenced attachment can only be qualified if a live successor is enrolled. Verify new non-default profiles against an active source. The observed T3 store has seven threads, 39 messages, 213 turn items and no attachment. Check inventory drift and freshness alerts on the scheduled path.
+  After the retirement, the review collector selected active bindings from
+  inventory. A manual run on December 10 verified 134 changed Mac files,
+  168 BB files and three worker-host files against their source manifests.
+  All three reported zero deferrals and zero missing attachments. A natural
+  dispatch with the revised selection is still due.
 - [ ] Verify retention through a real provider compaction, interrupted capture and missed upload on the production CLI, BB and executing worker paths. Check each worker role and monitor acknowledged journal positions and source free space. The shared worker launcher passed staging tests. The production worker check found no provider messages or recorder events for 158 known city session IDs.
 - [x] Recorded observed event bounds for each of the 75 remaining Claude provider links. They map to 75 retained BB threads with linked events from August 29 through November 6 UTC. Native transcripts were absent from the inspected files and archive checkpoints. The CLI start and end times remain unknown. Track the 243 prompt-only native identities separately. Reopen historical reconciliation if another source is identified.
 - [ ] Qualify the full retained corpus and daily catch-up on permanent search storage. Reconcile raw-only receipts, database-derived transcripts, historical aliases, binary attachments and unsupported inputs with the admitted manifest. Measure index size, exact-version retrieval and query latency at full scale.
@@ -298,9 +306,13 @@ thread. Direct Drive previews of its December 8 and 9 pins matched all
   recovered byte-for-byte from a verified Drive history file. Five BB threads
   began after the December 9 cutoff and opened from the cumulative review
   archive. These two daily receipts establish no Drive claim for those five.
+- [x] Verified all five later BB threads in the December 10 Drive capture.
+  All five transcript digests matched on independent readback (200,082 bytes).
 - [ ] Make the 243 prompt-only records individually searchable with verified
-  reads from their shared archive member. Preserve their partial-history label.
-  Check the five later BB threads against the next applicable receipt.
+  reads from their shared archive member. The review index returned every
+  expected session ID, with all 243 per-session hashes matching the retained
+  prompt records. One result was also read through the authenticated endpoint.
+  Verify integration with the populated index and keep the partial-history label.
 - [ ] Finish source classification. Of 110 daily files omitted from indexing,
   84 are paired Codex projections for 38 sessions. All 504 distinct dialogue
   text parts occurred in the corresponding indexed transcripts after whitespace
@@ -328,17 +340,13 @@ thread. Direct Drive previews of its December 8 and 9 pins matched all
   The destination matched the file checksums, all 14,149 baseline search
   locations and the location-table digest. Search and pinned-file reads passed
   with the destination indexer disabled.
-- [ ] Read the copied index with the target isolated from the source worker
-  and with indexing disabled. Compare actual Recoll membership and session
-  IDs, representative scoped searches, and full Drive reads by pin for all
-  four machine folders and both daily versions. Benchmark dashboard and
-  skill searches and single- and multi-page reads. Keep the old reader
-  available until the verified handoff; compensate for receipts that arrive
-  during copying before assigning the destination sole writer ownership.
-  Serve at verified parity once the destination successfully consumes a newly
-  verified daily receipt. Known historical gaps remain visible and can be
-  filled incrementally after cutover. Preserve historical files from retired
-  producers; report their lifecycle explicitly for ongoing capture.
+- [x] Switch readers at verified parity. The copied index opened with indexing
+  disabled. After applying the same new daily receipt, both workers served
+  14,353 locations and matching searches across the four machine folders.
+  The dashboard and skill used the permanent reader after the old guest was
+  released. Earlier versions remained accessible by pin.
+- [ ] Measure end-to-end production latency for scoped dashboard and skill
+  searches, paged previews and complete session reads from Drive.
 - [ ] Discover newly verified daily Drive receipts from the live inventory.
   Persist the receipt, member and content-hash checkpoints. Process missed
   receipts in order on restart. Index only new or changed latest members,
@@ -359,11 +367,37 @@ thread. Direct Drive previews of its December 8 and 9 pins matched all
   independent VM can open a saved checkpoint and apply only subsequent receipts
   with all source agents offline. Keep temporary decrypted inputs bounded
   and avoid a second permanent plaintext conversation collection.
+  The staging checkpoint job saved and independently verified 14 members.
+  Repeating it with the same generation reused the existing checkpoint.
+  A fresh VM read all 35,798,159,360 bytes of the encrypted Drive checkpoint
+  and verified its SHA-256. It opened the existing index and matched the
+  baseline's 14,149 locations, locator table and results for four machine-scoped
+  queries. The drill interrupted the December 10 update immediately before
+  publication and verified that the receipt was still unacknowledged.
+  The receiver retried the locally retained input. Comparing the baseline
+  locator with the selected successor identified 249 new content hashes
+  totaling 932,798,981 bytes. The largest input was 231,283,622 bytes.
+  After four hours the recovery worker's Recoll counter showed 40 files.
+  A five-second device sample showed 100% busy time and approximately
+  7 ms per small read or write on its SSH-backed scratch disk. The production
+  worker published the same update within a 30-minute observation window.
+  Use a worker with sufficient directly attached scratch for future timed
+  drills and report receipt publication separately from file counters.
+  The retry was stopped before publication after 4 hours 13 minutes. Its
+  outcome is inconclusive. The verified baseline and the production receipt
+  remain available. The temporary disk was unmounted and disconnected, the
+  worker released, and its scratch file removed. The drill watch was deleted.
 - [ ] Provide an authenticated single-stream read of a selected session by
   path and pin. Verify the digest, paging equivalence, access controls,
   latency and failure handling. Use this for agent deep reads so a long
   transcript only needs one restic read. Retain existing browser paging,
   search SSO and server-side decryption.
+  In staging, a 738,273-byte transcript opened in 1.50 seconds through the
+  single-read endpoint and in 2.92 seconds through two preview pages. Both
+  reads matched the original digest. A 624-byte prompt result took 1.56 and
+  1.42 seconds respectively. The review used its local restic repository.
+  Production's existing search and pinned read separately passed for a
+  16,485-byte transcript. Production single-read latency is still unmeasured.
 - [x] After verifying the off-host checkpoint, confirm the old worker has
   no readers, writers or competing hold. Gracefully shut down that guest and
   retain its disk under the owner’s lease. Verify a production search and
@@ -373,6 +407,11 @@ thread. Direct Drive previews of its December 8 and 9 pins matched all
   and its disk retained, both dashboard collection selectors passed search
   and pinned-read checks. The production reader also verified a new daily
   transcript. The source handoff and checkpoint were read back from the registry.
+  The owner subsequently released the fallback for host decommissioning.
+  The allocator confirmed release, and the hypervisor showed zero remaining
+  guest volumes. After removal, the production dashboard searched and opened
+  a 16,485-byte transcript by digest. The registry retained the verified
+  Drive checkpoint and recorded the removal.
 - [x] Publish the verified review search URL in the search service's private
   registry record and have the project skill discover its collection there.
   A root search and a pinned file read passed through the review dashboard.

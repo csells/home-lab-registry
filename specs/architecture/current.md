@@ -331,7 +331,11 @@ receipts. The [receiver](../../backup/receive_search_receipt.py) requires an exi
 populated index, records unclassified files and publishes the verified members.
 The December 10 receipt added a net 204 indexed locations. A repeat transferred
 zero files. Off-host readback verified the encrypted pre-update index checkpoint.
-A fresh-VM recovery drill and recurring checkpoint verification remain open. The [locator catalog](../../backup/archive_index.py)
+A fresh VM opened that checkpoint without rebuilding and matched all 14,149
+baseline locations and four scoped queries. The interrupted successor update
+remained unacknowledged when the drill ended. The [checkpoint job](../../backup/search_checkpoint.py)
+has verified a saved generation and reused it on repeat in staging.
+Recurring production checkpoint verification remains open. The [locator catalog](../../backup/archive_index.py)
 maps hits to full snapshot IDs, member paths and content hashes. The
 [dashboard reader](../../backup/indexed_reader.py) uses the existing authorized restic reader
 to open the selected file version. The [dashboard adapter](../../backup/remote_search_reader.py) routes session queries to the permanent index and full reads to the backup controller. The project skill discovers the same SSO dashboard from the registry. In the [production browser](../../dashboard/frontend/backup-browser.tsx),
