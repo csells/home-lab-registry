@@ -9,8 +9,9 @@ catalog and allocator reads passed, the allocator configuration digest matched
 its pre-cutover value and a production lease was acquired, renewed and released.
 The Apple worker stays at the `c60363bc` build because the fix does not change
 its code. The live registry records the release and its verification evidence.
-Open lines: removing the Badger pool, the deferred drills and plan 0001's
-on-need remainder.
+Open lines: removing the Badger pool and plan 0001's on-need remainder. The
+owner dropped the Google Drive reauthorization drill, the signed-in Cloudflare
+Access revocation drill and the Windows client check on 2026-12-11.
 
 ## Carried from archived plans
 
@@ -49,7 +50,7 @@ on-need remainder.
 - [Rust and TypeScript migration](archive/0008-remove-python-and-javascript.md#production-rollout-and-remaining-qualification)
   verified the combined cutover and normal production workflows. The
   production dashboard, registry and allocator share the same release, and the encrypted backup restored matching catalog and
-  allocator state. Retain the Windows validation below.
+  allocator state.
 
 ## Carried from archived plan 0010
 
@@ -100,8 +101,7 @@ These lines remain, each waiting on a need rather than on work:
   failure reasons per phase. The orphan count was zero on 2026-12-08.
 - A restored older ledger keeps a stale lease row that no longer matches its
   guest. That row holds its guest ID until an operator edits the ledger.
-- Windows guest qualification and physical-device access stay deferred (see
-  below).
+- Windows guest qualification and physical-device access stay deferred.
 
 ## Production operations found 2026-12-06
 
@@ -192,18 +192,3 @@ These lines remain, each waiting on a need rather than on work:
   start while an active lease names a slot missing from its configuration, so
   removing the pool, its template and its credentials waits until that lease
   is released.
-
-## Deferred verification
-
-- The operator deferred the independent Google Drive reauthorization drill.
-  Verify recovery with a fresh read-only grant on a clean backup controller
-  when the drill resumes. The existing controller restored the production
-  snapshot through its enrolled connection.
-- The operator deferred signed-in Cloudflare Access revocation. Exercise the
-  effect on an approved signed-in identity and measure the revocation delay
-  when the drill resumes. Routine dashboard session recovery is tracked above.
-- A real Windows host still needs to install the packaged task and registry
-  clients and exercise TLS and credential ACLs against lab interfaces. Native
-  CI passed the transport and ACL tests and generated the client bundles.
-  Windows guest provisioning remains separately deferred in
-  [plan 0001](archive/0001-renewable-test-environments.md#remaining-allocator-acceptance).

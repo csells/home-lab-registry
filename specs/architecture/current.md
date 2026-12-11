@@ -424,6 +424,6 @@ not remove the need to exercise recovery.
 
 Current status, restore results and hardware readiness are in the live
 registry. [Plan 0009](../plans/0009-production-platform-verification.md) tracks
-remaining production checks and deferred drills.
+remaining production checks.
 When a plan is implemented, update the affected architecture boundaries with actual
 behavior and validation; keep proposed capabilities in plans until then.
