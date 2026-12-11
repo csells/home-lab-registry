@@ -1,14 +1,17 @@
 # Production platform verification
 
 Status: active, reconciled 2026-12-11. The combined production release is
-`b048e0a4` with `c60363bc` retained for rollback. It adds the failed-stop
-recovery below to the release that served the
+`4c6b4959`, activated 2026-12-11 on the owner's approval, with `b048e0a4`
+retained for rollback. On top of `b048e0a4` it removes the dashboard's
+one-at-a-time limit on archive searches and pinned downloads. `b048e0a4`
+added the failed-stop recovery below to the release that served the
 [session search handoff](0011-cumulative-agent-session-files.md#migrate-the-existing-recoll-index-without-rebuilding-it).
-After activation all three platform processes ran the staged bundle, authenticated
-catalog and allocator reads passed, the allocator configuration digest matched
-its pre-cutover value and a production lease was acquired, renewed and released.
-The Apple worker stays at the `c60363bc` build because the fix does not change
-its code. The live registry records the release and its verification evidence.
+Its source commit is not yet on main, and the live registry still names
+`b048e0a4`. After the `b048e0a4` activation all three platform processes ran
+the staged bundle, authenticated catalog and allocator reads passed, the
+allocator configuration digest matched its pre-cutover value and a production
+lease was acquired, renewed and released. The Apple worker was rebuilt with
+`4c6b4959`.
 Open lines: removing the Badger pool and plan 0001's on-need remainder. The
 owner dropped the Google Drive reauthorization drill, the signed-in Cloudflare
 Access revocation drill and the Windows client check on 2026-12-11.
