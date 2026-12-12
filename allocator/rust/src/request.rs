@@ -159,6 +159,15 @@ pub fn canonical_requirements(value: &Value) -> Result<String, Rejected> {
                     ));
                 }
             }
+            "console" => {
+                if entry != &Value::Bool(true) {
+                    return Err(Rejected::new(
+                        "invalid_requirements",
+                        "Request a console with \"console\": true.",
+                        400,
+                    ));
+                }
+            }
             "dependencies" => {
                 let names = entry
                     .as_array()
@@ -203,6 +212,14 @@ mod tests {
             json!({"disk_mib": u64::MAX}),
             json!({"vcpus": MAX_VCPUS + 1}),
         ] {
+            assert_eq!(canonical_requirements(&request).unwrap_err().code(), "invalid_requirements");
+        }
+    }
+
+    #[test]
+    fn a_console_is_requested_only_as_true() {
+        assert_eq!(canonical_requirements(&json!({"console": true})).unwrap(), r#"{"console":true}"#);
+        for request in [json!({"console": false}), json!({"console": "yes"}), json!({"console": 1})] {
             assert_eq!(canonical_requirements(&request).unwrap_err().code(), "invalid_requirements");
         }
     }

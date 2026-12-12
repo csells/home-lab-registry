@@ -1,22 +1,35 @@
 #!/bin/sh
 # Forced SSH command for a host pool's lease identity. authorized_keys pins
-# FIRST LAST STORE and optionally TEMPLATE NAME UUID BRIDGE, e.g.
+# FIRST LAST STORE, optionally TEMPLATE NAME UUID BRIDGE, and named pins, e.g.
 # command="/opt/lease-pool/lease-pool-ssh 3200 3263 local-lvm 3199 lease-pool-template-a <uuid> vmbr0".
-# export_pool_disk.pl sits beside this script; sudoers pins both modes.
+#   display=serial0|std|virtio   the template's display (needs template pins)
+#   console=PREFIX               enables own-VM consoles with roles PREFIXConsole
+#                                and PREFIXIsoReader
+#   isos=STORAGE                 the ISO-only storage consoles may attach from
+# export_pool_disk.pl sits beside this script; sudoers pins every mode.
 # The client's words follow without shell expansion; the helper validates them.
 set -f
 helper="${0%/*}/export_pool_disk.pl"
-# Optional pinned template arguments enable image installs:
-# FIRST LAST STORAGE [TEMPLATE NAME UUID BRIDGE [display=serial0|std|virtio]]
-case "$#" in 3|7) ;; 8) case "$8" in display=serial0|display=std|display=virtio) ;; *) exit 64 ;; esac ;; *) exit 64 ;; esac
+[ "$#" -ge 3 ] || exit 64
 first=$1 last=$2 store=$3
 shift 3
-pins="$*"
-set -f
+image="" display="" console="" isos=""
+case "${1-}" in ''|*=*) ;; *) [ "$#" -ge 4 ] || exit 64; image="$1 $2 $3 $4"; shift 4 ;; esac
+for pin in "$@"; do
+    case "$pin" in
+        display=serial0|display=std|display=virtio) [ -n "$image" ] && [ -z "$display" ] || exit 64; display=$pin ;;
+        console=*) [ -z "$console" ] || exit 64; console=${pin#console=} ;;
+        isos=*) [ -z "$isos" ] || exit 64; isos=${pin#isos=} ;;
+        *) exit 64 ;;
+    esac
+done
+[ -z "$isos" ] || [ -n "$console" ] || exit 64
 set -- ${SSH_ORIGINAL_COMMAND-}
 case "${1-}" in
     inventory) [ "$#" -eq 2 ] && exec /usr/bin/sudo -n "$helper" inventory "$first" "$last" "$store" "$@" ;;
     read-dynamic) [ "$#" -eq 6 ] && exec /usr/bin/sudo -n "$helper" read "$first" "$last" "$store" "$@" ;;
-    install-image) [ "$#" -eq 3 ] && [ -n "$pins" ] && exec /usr/bin/sudo -n "$helper" image "$first" "$last" "$store" $pins "$@" ;;
+    install-image) [ "$#" -eq 3 ] && [ -n "$image" ] && exec /usr/bin/sudo -n "$helper" image "$first" "$last" "$store" $image $display "$@" ;;
+    console-grant|console-revoke) [ "$#" -eq 3 ] && [ -n "$console" ] && exec /usr/bin/sudo -n "$helper" console "$first" "$last" "$store" "$console" "${isos:--}" "$@" ;;
+    console-token) [ "$#" -eq 4 ] && [ -n "$console" ] && exec /usr/bin/sudo -n "$helper" console "$first" "$last" "$store" "$console" "${isos:--}" "$@" ;;
 esac
 exit 2

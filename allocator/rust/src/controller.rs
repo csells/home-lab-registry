@@ -11,6 +11,7 @@ use serde_json::{Value, json};
 use crate::{
     AcquireRequest, GuestScope, LeasePhase, Ledger, Lifecycle, Provider, ProviderKind,
     ReclaimAction, Rejected, Slot, TaskCredentials, lease_inventory,
+    lifecycle::ConsoleState,
     protocol::LINUX,
     provider::unavailable,
     rows::{invalid_data, lease, phase, sqlite_json, stored, text},
@@ -776,8 +777,22 @@ impl Controller {
                 let Some(host_key) = installed.as_str() else {
                     return self.public(&row, Some("waiting-for-guest-ip"));
                 };
+                let requested = stored(&row["requirements"])?["console"] == true;
+                if let Some(next) = ConsoleState::open(row["console_state"].as_str())?.before_ready(requested) {
+                    // Record the grant first, so release and expiry delete
+                    // whatever the helper creates even if this call is cut off.
+                    row = self.ledger.mutate(|tx| {
+                        tx.execute("UPDATE lease SET console_state=? WHERE id=?", params![next.as_str(), id])?;
+                        lease(tx, id, Some(owner))
+                    })?;
+                    self.ledger.verify()?;
+                    if self.call(&row, "console-grant")? != true {
+                        return Err(unavailable());
+                    }
+                }
                 row=self.ledger.mutate(|tx|{
-                    tx.execute("UPDATE lease SET phase='ready',upstream=NULL,prior_tasks=NULL,address=?,dynamic_host_key=? WHERE id=?",
+                    tx.execute("UPDATE lease SET phase='ready',upstream=NULL,prior_tasks=NULL,address=?,dynamic_host_key=?,
+                        console_state=CASE WHEN console_state='granting' THEN 'granted' ELSE console_state END WHERE id=?",
                         params![address,host_key,id])?;
                     lease(tx,id,Some(owner))
                 })?;
@@ -902,6 +917,8 @@ impl Controller {
 
 
     fn finish_release(&mut self, row: &Value, rollback: Option<&str>) -> Result<Value, Rejected> {
+        // No lease is released while its console user may remain.
+        let row = &self.revoke_console(row)?;
         let id = text(row, "id")?;
         self.ledger.mutate(|tx|{
             tx.execute("UPDATE lease SET phase='released',clean_rollback=?,upstream=NULL,address=NULL,prior_tasks=NULL,
@@ -1083,6 +1100,8 @@ impl Controller {
             })?;
         }
         let row = lease(self.database(), id, None)?;
+        // The owner's console can start the guest, so it goes before the stop.
+        let row = self.revoke_console(&row)?;
         let mut input = provider_shape(&row, "guest-observation")?;
         input["include_address"] = json!(false);
         if self.provider.call(input)?["status"] == "stopped" {
@@ -1091,6 +1110,41 @@ impl Controller {
         } else {
             self.dispatch(&row, "stopping")
         }
+    }
+
+    /// Deletes a lease's console user, recording the revocation first so an
+    /// interrupted call is retried by the next release, expiry or inspection.
+    fn revoke_console(&mut self, row: &Value) -> Result<Value, Rejected> {
+        if !ConsoleState::open(row["console_state"].as_str())?.needs_revoke() {
+            return Ok(row.clone());
+        }
+        let id = text(row, "id")?;
+        let row = self.ledger.mutate(|tx| {
+            tx.execute("UPDATE lease SET console_state='revoking' WHERE id=?", [id])?;
+            lease(tx, id, None)
+        })?;
+        self.ledger.verify()?;
+        if self.call(&row, "console-revoke")? != true {
+            return Err(unavailable());
+        }
+        self.ledger.mutate(|tx| {
+            tx.execute("UPDATE lease SET console_state='revoked' WHERE id=?", [id])?;
+            lease(tx, id, None)
+        })
+    }
+
+    /// Issues a fresh console token for the owner's ready lease. Asking again
+    /// replaces the previous token; the allocator keeps no secret.
+    pub fn console(&mut self, id: &str, owner: &str) -> Result<Value, Rejected> {
+        let row = lease(self.database(), id, Some(owner))?;
+        let deadline = row["deadline"].as_f64().ok_or_else(invalid_data)?;
+        ConsoleState::open(row["console_state"].as_str())?.token_available(phase(&row)?, deadline, now())?;
+        self.ledger.verify()?;
+        let mut input = provider_shape(&row, "console-token")?;
+        input["console_expires"] = json!((deadline + self.grace).ceil() as u64);
+        let mut reply = self.provider.call(input)?;
+        reply["lease"] = json!(id);
+        Ok(reply)
     }
 
     pub fn advance(&mut self) -> Result<(), Rejected> {

@@ -73,6 +73,9 @@ enum Operation {
         recipe: Option<String>,
         #[arg(long,value_parser=parse_requirements)]
         requirements: Option<Value>,
+        /// Ask for a console on the lease's own guest (VNC, power, CD-ROM).
+        #[arg(long)]
+        console: bool,
         #[arg(long, hide = true)]
         reclaim_on_expiry: bool,
     },
@@ -83,6 +86,11 @@ enum Operation {
         lease: String,
         #[arg(long)]
         seconds: u64,
+    },
+    /// Issue a fresh Proxmox API token for the lease's own guest console,
+    /// replacing any earlier one. The reply holds the secret; keep it private.
+    Console {
+        lease: String,
     },
     /// Stop and delete the lease's guest and disks. Nothing is kept.
     Release {
@@ -250,6 +258,7 @@ fn execute(args: Args) -> Result<Value, TaskError> {
             ssh_public_key,
             recipe,
             requirements,
+            console,
             reclaim_on_expiry,
         } => {
             let key = ssh_public_key
@@ -264,6 +273,9 @@ fn execute(args: Args) -> Result<Value, TaskError> {
             if let Some(requirements) = requirements {
                 body["requirements"] = requirements;
             }
+            if console {
+                body["requirements"]["console"] = json!(true);
+            }
             if reclaim_on_expiry {
                 body["reclaim_on_expiry"] = json!(true);
             }
@@ -273,6 +285,7 @@ fn execute(args: Args) -> Result<Value, TaskError> {
         Operation::Renew { lease, seconds } => {
             scoped(client, &lease, "/renew", json!({"seconds":seconds}))
         }
+        Operation::Console { lease } => scoped(client, &lease, "/console", json!({})),
         Operation::Release { lease } => scoped(client, &lease, "/release", json!({})),
         Operation::AssignReviewer { lease, reviewer } => {
             scoped(client, &lease, "/reviewer", json!({"reviewer":reviewer}))

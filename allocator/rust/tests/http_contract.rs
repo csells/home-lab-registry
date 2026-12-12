@@ -46,6 +46,20 @@ fn task_api_schema_matches_the_python_client_contract_without_checkpoints() {
         "properties":{"disk_mib":{"type":"integer","minimum":1024,"multipleOf":1024}}})
         )
     );
+    // A lease may ask for a console on its own guest and fetch its token.
+    let console = current["operations"]
+        .as_object_mut()
+        .unwrap()
+        .remove("console");
+    assert_eq!(
+        console,
+        Some(json!({"method":"POST","path":"/v1/leases/{id}/console"}))
+    );
+    let requirement = current["schemas"]["acquire"]["properties"]["requirements"]["properties"]
+        .as_object_mut()
+        .unwrap()
+        .remove("console");
+    assert_eq!(requirement, Some(json!({"const":true})));
     assert_eq!(current, expected);
 }
 

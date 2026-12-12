@@ -38,6 +38,7 @@ const LEASE_COLUMNS: &[(&str, &str)] = &[
     ("export_reconciliation", "TEXT"),
     ("checkpoint", "TEXT"),
     ("released_at", "REAL"),
+    ("console_state", "TEXT"),
 ];
 
 const TABLES: &str = "

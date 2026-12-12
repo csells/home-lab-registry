@@ -110,6 +110,71 @@ pub(crate) struct DynamicScope {
     pub image: Option<LeaseImage>,
     qualification: Option<Value>,
     pub online_disk_growth: bool,
+    /// Pools that offer each lease a console on its own guest.
+    pub console: Option<ConsoleScope>,
+}
+
+/// A pool's own-VM console settings: optionally the ISO-only storage whose
+/// content is the allowed ISO set.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ConsoleScope {
+    pub iso_storage: Option<String>,
+    /// The cluster CA the owner's client pins; read from the pool's
+    /// `proxmox.ca_file` when the slot opens.
+    pub ca_pem: String,
+}
+
+impl ConsoleScope {
+    pub fn open(value: &Value) -> Result<Option<Self>, Rejected> {
+        if value.is_null() {
+            return Ok(None);
+        }
+        let map = value.as_object().ok_or_else(invalid)?;
+        if map.keys().any(|key| key != "iso_storage") {
+            return Err(invalid());
+        }
+        let iso_storage = match map.get("iso_storage") {
+            None => None,
+            Some(Value::String(name)) if identifier(name) => Some(name.clone()),
+            Some(_) => return Err(invalid()),
+        };
+        Ok(Some(Self {
+            iso_storage,
+            ca_pem: String::new(),
+        }))
+    }
+}
+
+/// A CD-ROM holding an ISO from the pool's allowed ISO storage, which a console
+/// owner may attach; it is not a volume the lease owns or must delete.
+pub(crate) fn allowed_cdrom(value: &str, iso_storage: Option<&str>) -> bool {
+    let mut properties = value.split(',');
+    let volume = properties.next().unwrap_or_default();
+    let Some(name) = iso_storage
+        .and_then(|storage| volume.strip_prefix(storage))
+        .and_then(|rest| rest.strip_prefix(":iso/"))
+    else {
+        return false;
+    };
+    !name.is_empty() && !name.contains('/') && !name.starts_with('.') && properties.any(|property| property == "media=cdrom")
+}
+
+pub(crate) fn console_failed() -> Rejected {
+    Rejected::new(
+        "console_provider_failed",
+        "The host helper did not complete the console operation. Retry.",
+        502,
+    )
+}
+
+/// The pool helper's SSH command with `words` in place of its trailing
+/// inventory verb.
+pub(crate) fn helper_command(inventory: &[String], words: &[&str]) -> Option<Vec<String>> {
+    let (last, head) = inventory.split_last()?;
+    if last != "inventory" {
+        return None;
+    }
+    Some(head.iter().cloned().chain(words.iter().map(|word| (*word).to_owned())).collect())
 }
 
 fn invalid() -> Rejected {
@@ -407,6 +472,7 @@ impl DynamicScope {
                 .map(|value| value.as_bool().ok_or_else(invalid))
                 .transpose()?
                 .unwrap_or(false),
+            console: ConsoleScope::open(&settings["console"])?,
         })
     }
 
@@ -536,6 +602,28 @@ impl DynamicScope {
         Ok(())
     }
 
+    /// Runs one console verb on the pool's host helper and returns its JSON
+    /// reply. The reply may hold a token secret, so it is never logged.
+    pub(crate) fn helper_reply(&self, words: &[&str]) -> Result<Value, Rejected> {
+        let command = self
+            .inventory_command
+            .as_deref()
+            .and_then(|inventory| helper_command(inventory, words))
+            .ok_or_else(console_failed)?;
+        let (program, args) = command.split_first().ok_or_else(console_failed)?;
+        let output = crate::process::bounded(
+            Command::new(program).args(args),
+            None,
+            Duration::from_secs(30),
+            64 * 1024,
+        )
+        .map_err(|_| console_failed())?;
+        if !output.status.success() {
+            return Err(console_failed());
+        }
+        serde_json::from_slice(&output.stdout).map_err(|_| console_failed())
+    }
+
     fn storage_files(&self, api: &Proxmox) -> Result<BTreeSet<String>, Rejected> {
         let mut command = self
             .inventory_command
@@ -642,6 +730,11 @@ impl DynamicScope {
             }
             if key == "ide2" && volume == expected_cloud {
                 cloud_init = Some(volume);
+                continue;
+            }
+            if let Some(console) = &self.console
+                && value.as_str().is_some_and(|text| allowed_cdrom(text, console.iso_storage.as_deref()))
+            {
                 continue;
             }
             let valid = volume
@@ -904,5 +997,41 @@ mod tests {
             legacy_json(&value, false),
             "[\"configuration\",{\"a\":\"\\u03bb\\ud83d\\ude04\",\"z\":\"x\"}]"
         );
+    }
+
+    #[test]
+    fn only_a_cdrom_from_the_allowed_iso_storage_is_not_a_foreign_volume() {
+        let isos = Some("lease-isos");
+        assert!(allowed_cdrom("lease-isos:iso/cachyos.iso,media=cdrom,size=3G", isos));
+        assert!(!allowed_cdrom("lease-isos:iso/cachyos.iso,media=cdrom", None));
+        assert!(!allowed_cdrom("lease-isos:iso/cachyos.iso,size=3G", isos));
+        assert!(!allowed_cdrom("local:iso/other.iso,media=cdrom", isos));
+        assert!(!allowed_cdrom("lease-isos:vm-1-disk-0,media=cdrom", isos));
+        assert!(!allowed_cdrom("lease-isos:iso/,media=cdrom", isos));
+        assert!(!allowed_cdrom("lease-isos:iso/../x.iso,media=cdrom", isos));
+        assert!(!allowed_cdrom("/dev/sr0,media=cdrom", isos));
+    }
+
+    #[test]
+    fn a_console_scope_names_at_most_an_iso_storage() {
+        assert!(ConsoleScope::open(&json!(null)).unwrap().is_none());
+        assert_eq!(ConsoleScope::open(&json!({})).unwrap().unwrap().iso_storage, None);
+        assert_eq!(
+            ConsoleScope::open(&json!({"iso_storage":"lease-isos"})).unwrap().unwrap().iso_storage.as_deref(),
+            Some("lease-isos")
+        );
+        for bad in [json!({"iso_storage":""}), json!({"iso_storage":"a b"}), json!({"other":1}), json!(true)] {
+            assert!(ConsoleScope::open(&bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn helper_verbs_replace_only_a_trailing_inventory_verb() {
+        let inventory = ["ssh", "-i", "key", "pool@host", "inventory"].map(String::from);
+        assert_eq!(
+            helper_command(&inventory, &["console-revoke", "ab", "3572"]).unwrap(),
+            ["ssh", "-i", "key", "pool@host", "console-revoke", "ab", "3572"]
+        );
+        assert!(helper_command(&["ssh".into(), "read-dynamic".into()], &["x"]).is_none());
     }
 }

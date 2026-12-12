@@ -35,12 +35,8 @@ fn file_sha256(path: &Path) -> Result<String, Box<dyn Error>> {
 /// The SSH command that reaches a pool's helper, with the image verb in place
 /// of the inventory verb.
 fn install_command(dynamic: &Value, sha256: &str, version: &str) -> Option<Vec<String>> {
-    let mut command: Vec<String> = serde_json::from_value(dynamic["inventory_command"].clone()).ok()?;
-    if command.pop().as_deref() != Some("inventory") {
-        return None;
-    }
-    command.extend(["install-image".into(), sha256.into(), version.into()]);
-    Some(command)
+    let inventory: Vec<String> = serde_json::from_value(dynamic["inventory_command"].clone()).ok()?;
+    crate::proxmox_dynamic::helper_command(&inventory, &["install-image", sha256, version])
 }
 
 pub fn install_images(configuration: &Path) -> Result<Vec<String>, Box<dyn Error>> {

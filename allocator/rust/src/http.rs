@@ -130,7 +130,8 @@ pub fn task_contract() -> Value {
             "authorize_dependency":{"method":"GET","path":"/v1/leases/{id}/dependencies/{name}"},
             "renew":{"method":"POST","path":"/v1/leases/{id}/renew","body_schema":"renew"},
             "grow_disk":{"method":"POST","path":"/v1/leases/{id}/resize","body_schema":"grow_disk"},
-            "release":{"method":"POST","path":"/v1/leases/{id}/release","body_schema":"release"}
+            "release":{"method":"POST","path":"/v1/leases/{id}/release","body_schema":"release"},
+            "console":{"method":"POST","path":"/v1/leases/{id}/console"}
         },
         "schemas":{
             "acquire":{"type":"object","required":["task","request_key","seconds","ssh_public_key"],
@@ -139,6 +140,7 @@ pub fn task_contract() -> Value {
                     "requirements":{"type":"object","additionalProperties":false,"properties":{
                         "memory_mib":positive,"disk_mib":positive,"vcpus":positive,
                         "gpu":text,"os":text,"architecture":text,"distribution":text,
+                        "console":{"const":true},
                         "dependencies":{"type":"array","uniqueItems":true,"maxItems":16,
                             "items":{"type":"string","pattern":"^[a-z][a-z0-9-]{0,63}$"}}
                     }}
@@ -363,6 +365,7 @@ fn dispatch(
             controller.delegate(id, owner, data)
         }
         (Method::POST, ["v1", "leases", id, "renew"]) => controller.renew(id, owner, data),
+        (Method::POST, ["v1", "leases", id, "console"]) => controller.console(id, owner),
         (Method::POST, ["v1", "leases", id, "reviewer"]) => controller.reviewer(id, owner, data),
         (Method::POST, ["v1", "leases", id, "reviewer-hold"]) => {
             controller.hold(id, owner, data, true)

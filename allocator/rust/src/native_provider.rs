@@ -175,6 +175,12 @@ pub(crate) fn host_groups(
 
 /// What a pool lease commits: its requirements over its own pool's default,
 /// which the provider attaches for leases of a sibling pool on the node.
+/// A Linux recipe's distribution is its name's first word, such as
+/// `debian13` for `debian13-amd64` or `cachyos` for `cachyos-desktop-amd64`.
+pub(crate) fn distribution(recipe: &str) -> &str {
+    recipe.split('-').next().unwrap_or(recipe)
+}
+
 pub(crate) fn lease_shape(default: Shape, row: &Value) -> Shape {
     row.get("default_shape")
         .and_then(|value| serde_json::from_value(value.clone()).ok())
@@ -441,6 +447,10 @@ impl ProviderSlot {
                 if let Some(settings) = definition.get("dynamic") {
                     let mut scope = DynamicScope::open(settings, &api, &capacity.storage)?;
                     scope.shared_pool = pool.is_some();
+                    if let Some(console) = &mut scope.console {
+                        console.ca_pem = std::fs::read_to_string(config_text(config, "ca_file")?)
+                            .map_err(|_| invalid())?;
+                    }
                     if pool.is_some() != scope.maximum.is_none()
                         || (pool.is_some() && (scope.pool.is_none() || guest_in(&scope.template_id, pool)))
                     {
@@ -539,8 +549,11 @@ impl ProviderSlot {
         } else if let Worker::Linux(host) = &self.worker {
             value["os"] = json!("linux");
             value["architecture"] = json!("amd64");
-            value["distribution"] = json!("debian13");
+            value["distribution"] = json!(distribution(&self.descriptor.recipe));
             value["gpu"] = json!(if host.cuda.is_some() { "cuda" } else { "none" });
+            if let LinuxMode::Dynamic(DynamicScope { console: Some(_), .. }) = &host.mode {
+                value["console"] = json!(true);
+            }
         }
         value
     }
@@ -633,7 +646,10 @@ impl ProviderSlot {
             | "shape"
             | "verify-shape"
             | "prepare-active-grow"
-            | "finish-active-grow" => {
+            | "finish-active-grow"
+            | "console-grant"
+            | "console-token"
+            | "console-revoke" => {
                 let lease = lease(request)?;
                 match &self.worker {
                     Worker::Linux(host) => {
@@ -908,6 +924,16 @@ impl Linux {
                 }
                 return Ok(json!(api.task(task)?));
             }
+            "console-revoke" => {
+                // The guest may already be gone; revocation needs only the
+                // lease and the slot's guest ID, which the helper binds.
+                let reply = self.dynamic()?.helper_reply(&["console-revoke", id, &api.guest_id])?;
+                return if reply == json!({"revoked":true}) {
+                    Ok(json!(true))
+                } else {
+                    Err(crate::proxmox_dynamic::console_failed())
+                };
+            }
             "verify-after-cleanup" if phase == "deleting" => {
                 self.dynamic()?.verify_absent(api)?;
                 return Ok(json!(true));
@@ -1030,6 +1056,31 @@ impl Linux {
                     Ok(json!({"current_disk_mib":actual,"disk_mib":shape.disk_mib}))
                 }
             }
+            "console-grant" | "console-token" => {
+                let scope = self.dynamic()?;
+                let console = scope.console.as_ref().ok_or_else(console_unavailable)?;
+                if scope.describe(api, id)? != request["pins"] {
+                    return Err(different_generation());
+                }
+                if action == "console-grant" {
+                    let reply = scope.helper_reply(&["console-grant", id, &api.guest_id])?;
+                    return if reply == json!({"granted":true}) {
+                        Ok(json!(true))
+                    } else {
+                        Err(crate::proxmox_dynamic::console_failed())
+                    };
+                }
+                let expires = request["console_expires"]
+                    .as_u64()
+                    .ok_or_else(console_unavailable)?;
+                let reply = scope.helper_reply(&[
+                    "console-token",
+                    id,
+                    &api.guest_id,
+                    &expires.to_string(),
+                ])?;
+                console_reply(&reply, id, api, console, expires)
+            }
             "prepare-active-grow" => {
                 let (scope, current, next) = self.active_growth(id, &pin, request)?;
                 scope.verify_shape(api, id, &request["pins"], current)?;
@@ -1074,6 +1125,42 @@ impl Linux {
             _ => Err(unknown_action()),
         }
     }
+}
+
+fn console_unavailable() -> Rejected {
+    Rejected::new(
+        "console_unavailable",
+        "This lease's pool offers no console.",
+        409,
+    )
+}
+
+/// What the owner receives: a token for exactly this guest and how to reach
+/// the Proxmox API that honours it.
+pub(crate) fn console_reply(
+    reply: &Value,
+    lease: &str,
+    api: &Proxmox,
+    console: &crate::proxmox_dynamic::ConsoleScope,
+    expires: u64,
+) -> Result<Value, Rejected> {
+    let token_id = format!("leaseconsole-{lease}@pve!console");
+    let secret = uuid_field(&reply["secret"]).ok_or_else(crate::proxmox_dynamic::console_failed)?;
+    if reply["token_id"] != token_id || reply.as_object().is_none_or(|map| map.len() != 2) {
+        return Err(crate::proxmox_dynamic::console_failed());
+    }
+    Ok(json!({
+        "api": api.base(),
+        "node": api.node,
+        "vmid": api.guest_id.parse::<u64>().map_err(|_| unavailable())?,
+        "token_id": token_id,
+        "secret": secret,
+        "authorization": format!("PVEAPIToken={token_id}={secret}"),
+        "ca_pem": console.ca_pem,
+        "iso_storage": console.iso_storage,
+        "expires_at": expires,
+        "privileges": ["VM.Console", "VM.PowerMgmt", "VM.Config.CDROM"],
+    }))
 }
 
 fn unexpected_stop() -> Rejected {
@@ -1181,7 +1268,7 @@ fn apple(tart: &Tart, action: &str, id: &str, request: &Value) -> Result<Value, 
 
 #[cfg(test)]
 mod tests {
-    use super::{host_groups, lease_shape, pool_recipe};
+    use super::{distribution, host_groups, lease_shape, pool_recipe};
     use crate::proxmox_dynamic::Shape;
     use serde_json::json;
 
@@ -1235,5 +1322,11 @@ mod tests {
             lease_shape(here, &json!({"default_shape":sibling})),
             Shape { vcpus: 4, memory_mib: 8192, disk_mib: 24576 }
         );
+    }
+
+    #[test]
+    fn a_linux_recipe_offers_its_own_distribution() {
+        assert_eq!(distribution("debian13-amd64"), "debian13");
+        assert_eq!(distribution("cachyos-desktop-amd64"), "cachyos");
     }
 }

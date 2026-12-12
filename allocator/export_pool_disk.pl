@@ -16,6 +16,17 @@
 #       UUID, bridge and display, so every pool clones the same versioned image.
 #       The display defaults to the serial console; a desktop recipe pins a
 #       graphical one.
+#   console-grant LEASE VMID          (mode "console", pinned ROLE_PREFIX and
+#   console-token LEASE VMID EXPIRE    ISO storage or "-")
+#   console-revoke LEASE VMID
+#       Manage the Proxmox user leaseconsole-LEASE@pve for one lease's own
+#       guest. A grant gives that user exactly the pinned PREFIXConsole role
+#       (VM.Console, VM.PowerMgmt, VM.Config.CDROM) on /vms/VMID and, with an
+#       ISO storage pinned, PREFIXIsoReader (Datastore.Audit) on that storage.
+#       VMID must be in the pinned range and named lease-LEASE. A token request
+#       replaces the user's "console" token, without privilege separation and
+#       expiring at EXPIRE, and prints its secret. Revocation deletes the user,
+#       which removes its tokens and permissions.
 use strict;
 use warnings;
 use Fcntl qw(O_RDONLY SEEK_END);
@@ -31,6 +42,10 @@ use PVE::INotify;
 my ($mode, $first, $last, $store, @request) = @ARGV;
 my ($template, $template_name, $template_uuid, $bridge);
 my $display = 'serial0';
+my ($role_prefix, $iso_store);
+if (($mode // '') eq 'console') {
+    ($role_prefix, $iso_store) = splice(@request, 0, 2);
+}
 if (($mode // '') eq 'image') {
     ($template, $template_name, $template_uuid, $bridge) = splice(@request, 0, 4);
     if (@request && $request[0] =~ /^display=(serial0|std|virtio)$/) {
@@ -38,7 +53,7 @@ if (($mode // '') eq 'image') {
         shift @request;
     }
 }
-die "Invalid pool scope\n" unless defined $store && $mode =~ /^(inventory|read|image)$/ &&
+die "Invalid pool scope\n" unless defined $store && $mode =~ /^(inventory|read|image|console)$/ &&
     $first =~ /^[1-9][0-9]{2,8}$/ && $last =~ /^[1-9][0-9]{2,8}$/ && $first <= $last &&
     $last - $first < 64 && $store =~ /^[A-Za-z0-9-]+$/;
 
@@ -52,6 +67,10 @@ sub pooled {
 }
 
 my $verb = shift(@request) // '';
+if ($mode eq 'console') {
+    console_request();
+    exit 0;
+}
 if ($mode eq 'image') {
     my $guid = qr/[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}/;
     my ($sha, $version) = @request;
@@ -189,3 +208,74 @@ PVE::QemuConfig->lock_config($id, sub {
     eval { PVE::Storage::deactivate_volumes($scfg, [$volume]) };
     $status == 0 or die "Incomplete disk export\n";
 });
+
+sub pve_json {
+    my $text = `@_ --output-format json`;
+    die "Cannot read Proxmox access control\n" if $?;
+    return JSON::PP::decode_json($text);
+}
+
+sub console_request {
+    die "Invalid console scope\n" unless defined $role_prefix && $role_prefix =~ /^[A-Z][A-Za-z0-9]{0,30}$/ &&
+        defined $iso_store && ($iso_store eq '-' || $iso_store =~ /^[A-Za-z0-9-]+$/);
+    my ($lease, $id, $expire) = @request;
+    my $arity = { 'console-grant' => 2, 'console-token' => 3, 'console-revoke' => 2 }->{$verb};
+    die "Invalid console request\n" unless $arity && @request == $arity && $lease =~ /^[a-f0-9]{32}$/ && pooled($id);
+    my $user = "leaseconsole-$lease\@pve";
+    my $comment = "lease console vmid=$id";
+    my $console_role = "${role_prefix}Console";
+    my $iso_role = "${role_prefix}IsoReader";
+    my $users = { map { $_->{userid} => $_ } @{ pve_json('pveum', 'user', 'list') } };
+    my $grants = sub {
+        return [ sort map { "$_->{path} $_->{roleid}" }
+            grep { $_->{type} eq 'user' && $_->{ugid} eq $user } @{ pve_json('pveum', 'acl', 'list') } ];
+    };
+    my @expected = sort ("/vms/$id $console_role", $iso_store eq '-' ? () : ("/storage/$iso_store $iso_role"));
+    if (my $existing = $users->{$user}) {
+        # A user whose comment names another guest belongs to another scope.
+        die "Console user belongs to another guest\n" unless ($existing->{comment} // '') eq $comment;
+    }
+    if ($verb eq 'console-revoke') {
+        system('pveum', 'user', 'delete', $user) == 0 or die "Cannot delete the console user\n" if $users->{$user};
+        die "Console permissions remain\n" if @{ $grants->() };
+        print encode_json({ revoked => JSON::PP::true }), "\n";
+        return;
+    }
+    my $node = PVE::INotify::nodename();
+    die "Guest $id is not this lease's guest\n" unless -e "/etc/pve/nodes/$node/qemu-server/$id.conf";
+    my $conf = PVE::QemuConfig->load_config($id);
+    die "Guest $id is not this lease's guest\n" if $conf->{template} || ($conf->{name} // '') ne "lease-$lease";
+    my $roles = { map { $_->{roleid} => join(',', sort split /,/, $_->{privs} // '') } @{ pve_json('pveum', 'role', 'list') } };
+    die "Role $console_role must hold exactly VM.Config.CDROM, VM.Console and VM.PowerMgmt\n"
+        unless ($roles->{$console_role} // '') eq 'VM.Config.CDROM,VM.Console,VM.PowerMgmt';
+    if ($iso_store ne '-') {
+        die "Role $iso_role must hold exactly Datastore.Audit\n" unless ($roles->{$iso_role} // '') eq 'Datastore.Audit';
+        my $iso_spec = PVE::Storage::storage_config($scfg, $iso_store);
+        die "Storage $iso_store must hold only ISO images\n" unless ($iso_spec->{content} && join(',', sort keys %{ $iso_spec->{content} }) eq 'iso');
+    }
+    if ($verb eq 'console-grant') {
+        if (!$users->{$user}) {
+            system('pveum', 'user', 'add', $user, '--comment', $comment) == 0 or die "Cannot create the console user\n";
+        }
+        system('pveum', 'acl', 'modify', "/vms/$id", '--users', $user, '--roles', $console_role, '--propagate', '0') == 0
+            or die "Cannot grant the guest console\n";
+        if ($iso_store ne '-') {
+            system('pveum', 'acl', 'modify', "/storage/$iso_store", '--users', $user, '--roles', $iso_role, '--propagate', '0') == 0
+                or die "Cannot grant the ISO storage\n";
+        }
+        die "Console permissions differ from the grant\n" unless join("\n", @{ $grants->() }) eq join("\n", @expected);
+        print encode_json({ granted => JSON::PP::true }), "\n";
+        return;
+    }
+    my $now = time();
+    die "Invalid console token expiry\n" unless $expire =~ /^[1-9][0-9]{9}$/ && $expire > $now && $expire < $now + 400 * 86400;
+    die "The console is not granted\n" unless $users->{$user} && join("\n", @{ $grants->() }) eq join("\n", @expected);
+    my $tokens = pve_json('pveum', 'user', 'token', 'list', $user);
+    if (grep { $_->{tokenid} eq 'console' } @$tokens) {
+        system('pveum', 'user', 'token', 'remove', $user, 'console') == 0 or die "Cannot replace the console token\n";
+    }
+    my $token = pve_json('pveum', 'user', 'token', 'add', $user, 'console', '--privsep', '0',
+        '--expire', $expire, '--comment', "lease $lease");
+    die "Unexpected console token\n" unless ($token->{'full-tokenid'} // '') eq "$user!console" && ($token->{value} // '') =~ /^[a-f0-9-]{36}$/;
+    print encode_json({ token_id => $token->{'full-tokenid'}, secret => $token->{value} }), "\n";
+}
