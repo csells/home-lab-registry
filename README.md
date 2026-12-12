@@ -183,3 +183,7 @@ with `stopped` also display as recorded stops. This is last-known state, not an
 inferred live power check; provisioning and monitoring must update the registry
 when the environment changes. A healthy service probe does not prove process or
 machine runtime state.
+
+## License
+
+MIT. See [LICENSE](LICENSE).
