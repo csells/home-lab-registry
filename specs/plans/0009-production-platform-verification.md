@@ -11,7 +11,7 @@ the staged bundle, authenticated catalog and allocator reads passed, the
 allocator configuration digest matched its pre-cutover value and a production
 lease was acquired, renewed and released. The Apple worker was rebuilt with
 `4c6b4959`.
-Open lines: removing the Badger pool and plan 0001's on-need remainder. The
+Open lines: plan 0001's on-need remainder. The
 owner dropped the Google Drive reauthorization drill, the signed-in Cloudflare
 Access revocation drill and the Windows client check on 2026-12-11.
 
@@ -187,10 +187,9 @@ These lines remain, each waiting on a need rather than on work:
   (2026-12-07). The Tart worker was rebuilt from the same commit. Older
   releases `1f3f85a8` and `83d2ef2a` and the retired workers' archives were
   removed from the registry VM.
-- Remove Badger from the lease pools. The owner decided on 2026-12-09 that
-  test VMs no longer run on Badger, which hosts production services. The
-  `badger` pool now admits no new leases: its range is narrowed to guest 3400,
-  which holds another task's lease awaiting review. The allocator refuses to
-  start while an active lease names a slot missing from its configuration, so
-  removing the pool, its template and its credentials waits until that lease
-  is released.
+- [x] Remove Badger from the lease pools. The owner decided on 2026-12-09 that
+  test VMs no longer run on Badger, which hosts production services. After the
+  last Badger lease was released on 2026-12-11, the `badger` pool, its template
+  and its credentials were removed (2026-12-12). The allocator then offered only
+  the Bumble pool, the fixed `primary` slot and the Apple slot, and a Bumble lease
+  was acquired, renewed and released.
