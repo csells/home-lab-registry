@@ -103,9 +103,14 @@ allocator offers an owner-scoped console capability for a lease's own guest
 (virtual input and screenshots), or Mac Mode injects input inside the guest.
 The owner decides which before the Mac Mode guests migrate.
 
+## Carried from archived plan 0009
+
+From [production platform verification](archive/0009-production-platform-verification.md):
+
+- [ ] Move the replacement Linux pool to dedicated NVMe storage when installed.
+  Recheck capacity admission, guest protection and the lease lifecycle there.
+
 ## Out of scope
 
 - Physical device passthrough, GPUs and multi-seat hardware.
 - Windows guests.
-- Moving recipe images to other storage when the new NVMe arrives; plan
-  0009 tracks that move.

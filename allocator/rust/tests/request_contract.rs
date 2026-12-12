@@ -49,6 +49,21 @@ fn acquire_refuses_unqualified_work_resumes_and_unreclaimed_leases_before_provid
     );
 }
 
+#[test]
+fn a_request_may_name_any_well_formed_recipe_and_the_controller_checks_enrollment() {
+    let mut input = json!({"task":"test","request_key":"one","seconds":900,"ssh_public_key":fixture_key(),
+                        "recipe":"cachyos-desktop-amd64"});
+    let request = AcquireRequest::parse(&input, true).unwrap();
+    assert_eq!(request.preferred_recipe(), "cachyos-desktop-amd64");
+    for bad in [json!("Bad Recipe"), json!(""), json!("-lead"), json!(7), json!("a".repeat(65))] {
+        input["recipe"] = bad;
+        assert_eq!(
+            AcquireRequest::parse(&input, true).unwrap_err().code(),
+            "unsupported_recipe"
+        );
+    }
+}
+
 fn fixture_key() -> String {
     use base64::{Engine, engine::general_purpose::STANDARD};
     let mut raw = b"\0\0\0\x0bssh-ed25519\0\0\0 ".to_vec();
