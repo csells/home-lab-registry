@@ -1,40 +1,26 @@
 # Inventory coverage and change delivery
 
-Status: active, reconciled 2026-12-12 UTC. Production verified the registry
-change feed, six guest streams, hardware and event-assisted delivery from
-five installed collectors, manual comparison and Docker deployment sync.
-The registry now records nineteen runtime publisher enrollments. The owner
-chose enrollment of the remaining user-service publisher as the closing
-check. A candidate on a separate branch (`0ad4f41`) exercised a lingering
-user service in staging on December 12. Its production binding and a fresh
-observation from the user's service manager are still missing. Additional services and
-deployment tools enroll when they are next deployed or changed.
+Status: active, reconciled 2026-12-12 UTC. Its delivered design (catalog
+change feed, event-assisted guest delivery, hardware observations, native
+deployment sync and runtime publishers) is recorded in the
+[registry and dashboard architecture](../architecture/registry-dashboard.md#native-inventory-and-deployment-evidence).
+The owner chose the user-service publisher as this plan's closing check; once
+it is enrolled, archive the plan. It extends archived
+[plan 0003](archive/0003-inventory-reconciliation.md#remaining-follow-up).
 
-## Carried from archived plans
+## Open work
 
-[Plan 0003](archive/0003-inventory-reconciliation.md) shipped guest reconciliation.
-Its [remaining follow-up](archive/0003-inventory-reconciliation.md#remaining-follow-up)
-and [scope boundary](archive/0003-inventory-reconciliation.md#boundaries) carry forward.
+- [ ] Enroll the user-service publisher. Production publishers read system
+  units only, so a service that runs as a per-user systemd unit has no native
+  observation. A candidate on branch `feature/user-systemd-publisher`
+  (`0ad4f41`) reads a named user's own service manager and passed staging on
+  2026-12-12: running, removed, lingering off, unknown and invalid user. Promote
+  it as part of a platform release, bind the production record and confirm a
+  fresh `present` observation.
 
-| Requirement | What shipped or has evidence | Acceptance still open |
-| --- | --- | --- |
-| Registry metadata change delivery | The production dashboard reported a connected catalog feed. Authenticated Refresh and Reconcile now worked with all six collectors. Staging resumed from a known cursor after two disconnected writes and retried an HTTP 503 from the first refresh. The current catalog appeared in 3.55 seconds. On 2026-12-07 the authenticated production dashboard reconnected after a restart, and a benign registry edit reached the already open page about a second after the write. | Met 2026-12-07. |
-| OS-native lifecycle events | Collectors sample local Proxmox and Tart inventory and stream changes. A disposable Tart check observed create, start, stop and delete before the sampling fallback. On a real Proxmox host, the native task watcher observed a disposable start in about 21 seconds with a four-minute sampling interval. An independent collector with an unavailable watcher recovered by periodic sampling. A second Tart check observed an actual clone and deletion with native events disabled. The candidate then lost an already-open watcher on both Proxmox and Tart. The Proxmox collector produced a new polling sample after 9.4 seconds. Tart discovered a real clone about 10 seconds after the isolated store's watch was lost. The disposable dashboard received the switch from event-assisted delivery to polling over the normal authenticated collector stream, then received a fresh periodic report. On 2026-12-08 the four installed Proxmox collectors (with `task_events_directory`) and the Apple host's Tart collector (with `tart_watch_events`) reported event-assisted delivery in production. The first production lease start reached the dashboard 17 and 29 seconds late because the cluster resource list lags about ten seconds and showed a new clone with a reused VMID's old state. Collectors now read each node's live guest lists (`c12741b`); staging against three real hosts matched the installed binary's full lists and reported the new clone correctly. After rollout a real lease's start, stop and removal each reached the production dashboard within 1.1 seconds of the Proxmox task, and a Tart clone and deletion each within 1.1 seconds. | Met 2026-12-08 for delivery. Watcher-loss fallback is qualified in staging only; it was not forced on production collectors. |
-| Native/cloud presence discovery | Stable verifies guest bindings from authenticated hypervisor observations. Staging verified a real systemd unit and a cloud endpoint using scoped publishers. It rejected a report for an old binding. The Rust publisher reported actual installation and removal to the staging registry, and the test verified expiry and an explicitly unavailable probe while the unit remained installed. On 2026-12-08 production enrolled its first runtime publishers. Eleven records gained native bindings and report `present` every five minutes from their hosts: nine systemd units or containers on Otter's mail, Plex and backup containers and the registry and OpenBao VMs (including the guacamole container through the Docker observer), and two launchd jobs on the Apple host. The registry rejected any write to the `bb` record until its configured local checks included `bb`. On 2026-12-09 two services inside guest VMs joined: a systemd unit in Otter's application VM and a Docker container in Badger's webmail VM. Each publishes with its own token, and both reported `present` on their first run. | Verify the user-service publisher against its production binding. Check other services at their next deployment. These are mostly other tasks' staging records, cloud-hosted services and services inside guest VMs that their owners operate. On 2026-12-09 the signed-in production dashboard listed none of the publisher-bound services among its deployment discrepancies, so it agrees with the registry's observations. |
-| Physical hardware refresh | Five installed eligible collectors delivered fresh OS, architecture, logical CPU count and RAM capacity to the production dashboard. Independent host readings matched the temporary pre-rollout builds. Hardware observations have their own timestamps and expiry. | Confirm coverage as supported publishers are enrolled. The personal-use host is limited to its existing collector. |
-| Mandatory deployment-tool registration | The [operating contract](../../docs/inventory-reconciliation.md) requires registration and verified retirement. A real staging Linux clone exercised replay, rejection of a stale generation and verified retirement after deletion. Staging also recovered lost replies to registration and retirement for a bound service without repeating either write. The native launchd tool registered a real GUI job, retained it while idle or while its plist remained installed, rejected a stale generation and retired the exact removed job. The Docker sync (`dc72fc9`) was staged on disposable lease `c90b8363` with a real container against the real registry, through a relay limited to one test record. It registered the container while it ran and while it was stopped, wrote nothing on replay and rejected an older generation. With the daemon down it left the record alone, and after removal it retired the record exactly once. | Apply the contract in other supported deployment tools. Verify router-side attribution where relevant and provider-specific teardown. Allocator-specific ownership stays in [plan 0001](archive/0001-renewable-test-environments.md). |
+## Continuing rule
 
-The integrated Rust review verified address rebinding and scoped retirement.
-The native systemd deployment sync registered a real discovery service on a
-scheduled tick, preserved its record while stopped, retired it after confirmed
-removal and rejected a stale generation. Production reported six verified
-collectors and three unconfigured entries. The offline desktop is outside
-current qualification. Continue verifying supported publishers and deployment
-tools as they are enrolled.
-
-Keep change delivery deterministic. Observations inform discrepancy reports.
-Retirement and resource deletion require independent ownership verification
-through the authority responsible for the deployment.
-
-[Plan 0006](archive/0006-dashboard-health-review.md) records the review corrections to
-manual comparison, catalog freshness and health delivery.
+Other services and deployment tools enroll when they are next deployed or
+changed; that is ongoing practice under the
+[operating contract](../../docs/inventory-reconciliation.md), not open work for
+this plan.

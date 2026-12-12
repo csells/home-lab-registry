@@ -1,11 +1,14 @@
 # Production platform verification
 
-Status: active, reconciled 2026-12-12 UTC. The production bundle
-`4c6b4959` (source `5ab5856`) removed serialization of archive searches and
-pinned reads. The Apple worker was rebuilt from the same revision. Three
-concurrent searches and three concurrent pinned reads each returned verified
-HTTP 200 responses without retries. The registry records the production
-lifecycle check and rollback bundle `b048e0a4`.
+Status: finished with a remainder, reconciled 2026-12-12 UTC. Production
+release `4c6b4959` and its predecessors passed the checks below, and the
+replacement Linux pool passed a real lease lifecycle. The delivered design is
+in [current architecture](../../architecture/current.md#environment-allocator)
+and the [registry and dashboard record](../../architecture/registry-dashboard.md).
+Remainder: moving the replacement pool to dedicated NVMe storage went to plan
+0014 (pool recipes), which is in staging on its own branch. The owner dropped
+the on-need OpenBao items C-002 and C-003 on 2026-12-12; archived
+[plan 0010](0010-service-secret-management.md) keeps their text.
 
 The rollback bundle added failed-stop recovery to the release that served the
 [session search handoff](0011-cumulative-agent-session-files.md#migrate-the-existing-recoll-index-without-rebuilding-it).
@@ -17,7 +20,7 @@ Its storage move and two conditional OpenBao checks remain open.
 
 ## Carried from archived plans
 
-- [Dashboard health review production verification](archive/0006-dashboard-health-review.md#production-verification)
+- [Dashboard health review production verification](0006-dashboard-health-review.md#production-verification)
   requires exercising session recovery, live discrepancy updates and lease
   export-failure recovery with the approved build. The export-failure part
   was dropped on 2026-12-06 with checkpoints: leases are discarded on release,
@@ -30,11 +33,11 @@ Its storage move and two conditional OpenBao checks remain open.
   unregistered guest seven seconds after creation and cleared a second after
   deletion. A benign registry change reached the open page about a second
   after the write, as tracked under
-  [inventory change delivery](0005-inventory-coverage-and-change-delivery.md).)*
+  [inventory change delivery](../0005-inventory-coverage-and-change-delivery.md).)*
   Before that decision, a controlled production export failure held the lease,
   delivered an email the operator confirmed receiving, and returned the slot
   after verified checkpoint recovery.
-- [React, TypeScript and Rust delivery rules](archive/0007-react-typescript-and-rust-port.md#delivery-rules)
+- [React, TypeScript and Rust delivery rules](0007-react-typescript-and-rust-port.md#delivery-rules)
   call for measuring idle work, stream behavior and recovery against the
   prior candidate. Keep the staged baseline and qualify a comparable
   full-platform measurement. Workload checkpoint timing was dropped with
@@ -49,14 +52,14 @@ Its storage move and two conditional OpenBao checks remain open.
   stream reconnected in four seconds, above. After release `c7b19fbe` the
   allocator ran 8 threads at 27 MiB resident, the registry 49 MiB and the
   dashboard 36 MiB.)*
-- [Rust and TypeScript migration](archive/0008-remove-python-and-javascript.md#production-rollout-and-remaining-qualification)
+- [Rust and TypeScript migration](0008-remove-python-and-javascript.md#production-rollout-and-remaining-qualification)
   verified the combined cutover and normal production workflows. The
   production dashboard, registry and allocator share the same release, and the encrypted backup restored matching catalog and
   allocator state. The owner closed the Windows check below.
 
 ## Carried from archived plan 0010
 
-- [Shared installation acceptance](archive/0010-service-secret-management.md#reconciled-evidence-and-remaining-work)
+- [Shared installation acceptance](0010-service-secret-management.md#reconciled-evidence-and-remaining-work)
   (C-007) requires verified recoverability. The 2026-11-29 off-host restore
   drill predates the service administrator enrollment and the 2026-11-30
   agent deletion and workload enrollment grants. Repeat the restore on a
@@ -78,14 +81,14 @@ Its storage move and two conditional OpenBao checks remain open.
 
 ## Carried from archived plan 0001
 
-[Renewable test environments](archive/0001-renewable-test-environments.md#remaining-allocator-acceptance)
+[Renewable test environments](0001-renewable-test-environments.md#remaining-allocator-acceptance)
 met its purpose: agents in bb Claude Code, Pi and Codex onboard through the
 skill and launcher, then acquire, use, refresh and release production leases.
 On 2026-12-12 UTC the owner dropped the remaining work on additional
 runtimes, cross-provider acceptance, recipes, per-task vault handoff,
 benchmarks, stale ledger rows, Windows guests and physical devices. The
 linked plan preserves the requirements if a future use case warrants them.
-The [restore limitation](../architecture/current.md#environment-allocator)
+The [restore limitation](../../architecture/current.md#environment-allocator)
 still applies to a stale ledger row.
 
 ## Production operations found 2026-12-06

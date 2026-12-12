@@ -1,28 +1,18 @@
 # Cumulative agent session files
 
-The [local working archive](0013-local-agent-archive.md) supersedes the
+The [local working archive](../0013-local-agent-archive.md) supersedes the
 Drive-first serving design and the restriction on a persistent plaintext
 working tree below. Keep the existing production reader and encrypted
 recovery path through verification and cutover. The collection, history,
 identity and coverage requirements here still apply.
 
-Status: active, reconciled 2026-12-12. The production dashboard and the
-skill's explicit production route search the migrated Recoll index. The
-project skill defaults to the disposable local copy during review. The December 10 receipt advanced the
-copied index to 14,353 distinct text locations. Search and pinned Drive reads
-passed after the former worker and its disks were released. A fresh VM
-restored the encrypted baseline without rebuilding. Its interrupted update
-never published. The temporary worker and scratch disk have been released.
-The production delivery timer is active.
-The December 11 repair added 331 searchable files in production. The index
-retained all 16,332 previous entries. The production dashboard and the skill's production route open pinned
-sessions in one Drive read. A staging drill verified catch-up after a missed delivery. Production
-has verified a normal unattended delivery. A naturally missed production
-delivery, recurring checkpoints and publication after an interrupted write
-remain open. The replacement staging collector is scheduled for December 12.
-The [December 12 writer tests](0013-local-agent-archive.md#december-12-validation)
-verified replay on the local copy. The production receipt path still needs
-its own interruption and checkpoint catch-up checks.
+Status: finished with a remainder, reconciled 2026-12-12 UTC. Production
+searches the migrated Recoll index, applies daily receipts unattended and
+serves pinned Drive reads; a fresh VM restored the encrypted baseline without
+rebuilding. The design is recorded in the
+[current architecture](../../architecture/current.md#agent-conversation-archive).
+[Plan 0013](../0013-local-agent-archive.md#carried-from-archived-plan-0011)
+superseded the Drive-first serving design and carries every open item below.
 
 The skill's `--production` route searches from the agent shell using the
 authenticated production dashboard API. A root-scoped search returned 1,301 matches in

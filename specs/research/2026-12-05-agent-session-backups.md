@@ -1,7 +1,7 @@
 # Recovering agent sessions after losing a Mac
 
 The first section records the original recovery investigation. The adopted
-[conversation archive plan](../plans/0011-cumulative-agent-session-files.md)
+[conversation archive plan](../plans/archive/0011-cumulative-agent-session-files.md)
 uses restic for retained files and Recoll/Xapian for search. The alternatives below record the investigation that preceded that decision. Verification reads backup bytes
 into an isolated location and compares them with the capture manifests.
 

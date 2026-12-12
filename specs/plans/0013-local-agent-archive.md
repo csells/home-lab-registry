@@ -1,6 +1,8 @@
 # Local agent archive
 
-Status: active in disposable staging, updated 2026-12-12. Extends [0011](0011-cumulative-agent-session-files.md).
+Status: active in disposable staging, updated 2026-12-12. Extends archived
+[plan 0011](archive/0011-cumulative-agent-session-files.md), whose open work is
+carried below.
 
 ## Decision
 
@@ -97,6 +99,57 @@ A movement of the local pointer must never delete older recovery points.
   intervening captures, verify stable operation and remove dedicated staging.
   Retire superseded delivery and restore-on-read jobs only after cutover
   evidence, including a scheduled backup and restore, is recorded.
+
+
+## Carried from archived plan 0011
+
+[Cumulative agent session files](archive/0011-cumulative-agent-session-files.md)
+shipped the production Recoll index, receipt delivery, pinned reads and the
+encrypted Drive recovery path; this plan superseded its Drive-first serving
+design. Its collection, history, identity and coverage requirements still
+apply. The archived plan keeps the evidence gathered for each item.
+
+- [ ] Confirm a naturally missed production delivery once one occurs.
+- [ ] Verify actual worker turns when the source begins recording them.
+- [ ] Verify automatic capture against the current active producers. Retain
+  historical T3 evidence. A new T3 exchange or referenced attachment can only
+  be qualified if a live successor is enrolled. Verify new non-default profiles
+  against an active source. Check inventory drift and freshness alerts on the
+  scheduled path. Verify a subsequent natural dispatch and independent receipt
+  readback before counting automatic coverage.
+- [ ] Verify retention through a real provider compaction, interrupted capture
+  and missed upload on the production CLI, BB and executing worker paths. Check
+  each worker role and monitor acknowledged journal positions and source free
+  space.
+- [ ] Qualify the full retained corpus and daily catch-up on permanent search
+  storage. Reconcile raw-only receipts, database-derived transcripts,
+  historical aliases, binary attachments and unsupported inputs with the
+  admitted manifest. Measure index size, exact-version retrieval and query
+  latency at full scale.
+- [ ] Discover newly verified daily Drive receipts from the live inventory.
+  Persist the receipt, member and content-hash checkpoints. Process missed
+  receipts in order on restart. Index only new or changed latest members,
+  reuse postings for identical bytes and prune superseded postings after a
+  successful publication. Preserve earlier pins and sessions deleted at the
+  source. Checkpoint partial receipts separately and retry gaps without
+  rescanning all prior raw manifests. Alert on delay, failed import, omissions,
+  and low space. Exercise a real daily change, a repeated receipt, a missed
+  run, and interruption during publication. Measure added and removed postings.
+  Classify the 33 captured files that still lack a search classification.
+  Alert delivery and disk exhaustion during publication remain open.
+- [ ] Keep recoverable, consistent encrypted checkpoints of the derived index
+  and locator off-host through the existing backup pipeline. Verify an
+  independent VM can open a saved checkpoint and apply only subsequent receipts
+  with all source agents offline. Keep temporary decrypted inputs bounded and
+  avoid a second permanent plaintext conversation collection. The December 10
+  timed drill was inconclusive; use a worker with directly attached scratch.
+- [ ] Discover provider profile overrides and new readable database stores on
+  enrolled accounts. Report metadata-only and inaccessible stores separately.
+- [ ] Measure headroom for index growth and working files during real updates.
+  Verify low-space alerts, including exhaustion during publication.
+- [ ] After verification of the remaining staged features, retire their
+  dedicated review resources under the existing ownership and retention
+  instructions.
 
 ## Priorities after the December 12 review
 

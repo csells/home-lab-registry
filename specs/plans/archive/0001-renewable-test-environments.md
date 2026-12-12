@@ -8,7 +8,7 @@ credentials from an installed launcher. bb Claude Code, Pi and Codex onboarded,
 refreshed and released production leases, and the older-backup and lost-witness
 recovery drill passed. The remainder (further runtimes, cross-provider
 compatibility, recipe qualification, vault handoff, benchmarks) moved to
-[plan 0009](../0009-production-platform-verification.md#carried-from-archived-plan-0001).
+[plan 0009](0009-production-platform-verification.md#carried-from-archived-plan-0001).
 The owner dropped that remainder, including Windows and physical-device
 qualification, on 2026-12-12 UTC.
 
@@ -546,7 +546,7 @@ registry records each release, its backups and rollback.
   have their own acceptance requirements.
 - The operator deferred Windows guest qualification and physical-device access.
   The owner subsequently dropped the Windows client check as recorded in
-  [plan 0009](../0009-production-platform-verification.md#deferred-verification).
+  [plan 0009](0009-production-platform-verification.md#deferred-verification).
 
 ### Review findings carried from 2026-12-06
 

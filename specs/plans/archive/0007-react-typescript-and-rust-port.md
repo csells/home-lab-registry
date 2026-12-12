@@ -2,7 +2,7 @@
 
 Status: finished in staging with a remainder, reconciled 2026-11-23.
 The core port passed disposable staging at `0230fe1`. That revision is the
-executable comparison baseline. [Plan 0009](../0009-production-platform-verification.md#carried-from-archived-plans)
+executable comparison baseline. [Plan 0009](0009-production-platform-verification.md#carried-from-archived-plans)
 owns the remaining integrated and production contract checks and rollback.
 The port builds on the [dashboard health review](0006-dashboard-health-review.md).
 

@@ -195,6 +195,11 @@ lease summaries and an active clone projection from the
 [Rust allocator review API](../../allocator/rust/src/review.rs). It joins that projection on
 changed guest observations or manual comparison. Unchanged heartbeats use the
 cached join. An unavailable allocator yields an unverified ownership entry.
+The join needs `inventory_machines`, a map from each pool host's Proxmox node
+to its registry machine; a lease guest on an unmapped node is reported as an
+unregistered guest, so adding a pool host adds its node to the map. The join
+accepts an inventory of any size; the earlier eight-guest limit, left from the
+fixed slots, was removed in release `2735f8c4` (2026-12-07).
 Provider mutation, task access and evidence retrieval stay under the controller's
 separate authorization checks. The live staging browser verified the managed
 lease link and row removal after release. Production verified lease issues
@@ -240,12 +245,22 @@ distinguish fresh absence, unavailable observation and expired observation, and
 the dashboard reports a native binding without a fresh observation as
 unverified. The December 12 UTC registry check found nineteen enrolled deployments.
 Publishers report every five minutes with a 15-minute expiry. Enrollment alone
-cannot establish a fresh observation. See
-[inventory coverage](../plans/0005-inventory-coverage-and-change-delivery.md).
+cannot establish a fresh observation. The systemd probe reads system units;
+a per-user unit needs a probe that reads that user's own service manager. An
+appliance with no general-purpose host (such as a Home Assistant OS guest) has
+nowhere to run a publisher, and services already verified through a guest
+binding keep it, because moving them to a native binding would unmap the guest.
+Deployment tools register and retire through the
+[operating contract](../../docs/inventory-reconciliation.md); observations inform
+discrepancy reports, and deletion still requires ownership verified by the
+deployment's own authority. See
+[inventory coverage](../plans/0005-inventory-coverage-and-change-delivery.md)
+for open coverage.
 
 ## Change discipline
 
 Keep the [vision](../vision/home-lab.md) stable around outcomes. Keep unimplemented
-designs in numbered plans. When behavior is implemented and verified, update the
-affected boundaries here, link validation, and retain unresolved work in the plan.
+designs in numbered plans. When behavior is implemented and verified, record it
+here as the design now stands with its validation, and archive the plan once
+its work is done; an active plan keeps only open work.
 Do not copy private inventory into these documents.

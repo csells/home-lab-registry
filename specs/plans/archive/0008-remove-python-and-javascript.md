@@ -3,7 +3,7 @@
 Status: finished with a remainder, reconciled 2026-11-23. The Rust and
 TypeScript platform, including the allocator, runs in production. Remaining
 production checks and deferred client qualification moved to
-[plan 0009](../0009-production-platform-verification.md).
+[plan 0009](0009-production-platform-verification.md).
 
 | Slice | Acceptance |
 | --- | --- |
@@ -118,7 +118,7 @@ and timestamp and retained them when the replacement released and re-exported.
 The macOS client links system libraries. Native CI ran Windows task transport
 and registry private-configuration ACL tests and built and packaged both
 Windows x86-64 clients. The owner dropped the Windows installation check
-with live lab credentials as recorded in [plan 0009](../0009-production-platform-verification.md#deferred-verification).
+with live lab credentials as recorded in [plan 0009](0009-production-platform-verification.md#deferred-verification).
 The earlier Windows guest requirements remain in
 [plan 0001](0001-renewable-test-environments.md).
 
@@ -160,11 +160,11 @@ released both generations. Production preserved the existing lease history.
 An encrypted backup restored the registry catalog and allocator ledger with
 a matching witness. The staging controller, its disks, grants and preview
 route were retired. The live deployment record holds artifact identities
-and evidence. The remaining checks are in [plan 0009](../0009-production-platform-verification.md).
+and evidence. The remaining checks are in [plan 0009](0009-production-platform-verification.md).
 
 ## Earlier acceptance requirements
 
-[Plan 0009](../0009-production-platform-verification.md#carried-from-archived-plans)
+[Plan 0009](0009-production-platform-verification.md#carried-from-archived-plans)
 retains the remaining verification from these deliveries.
 
 - [Plan 0006 production verification](0006-dashboard-health-review.md#production-verification)

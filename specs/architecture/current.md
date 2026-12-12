@@ -7,7 +7,7 @@ inventory, access references and operational evidence.
 The [vision](../vision/home-lab.md) describes intended outcomes. The
 archived [environment leasing plan](../plans/archive/0001-renewable-test-environments.md)
 holds the allocator's production and staging evidence.
-[Plan 0009](../plans/0009-production-platform-verification.md) records subsequent decisions.
+Archived [plan 0009](../plans/archive/0009-production-platform-verification.md) holds the production verification evidence for the decisions recorded here.
 
 ## System boundaries
 
@@ -212,7 +212,12 @@ pool guest counts at the larger of its commitment and what the host reports,
 VMs at their maximum memory and running containers at their use, thin storage
 at the provisioned size from guest configurations, and vCPUs against a
 configured share of hardware threads. A refusal names each host's free and
-requested amounts. This replaced, on 2026-12-06, single-guest dynamic slots
+requested amounts. Each pool sets its own floors (`minimum_storage_mib`,
+`minimum_memory_mib`, `other_reserved_memory_mib`) and protected guest IDs, so a
+pool on a host that also runs production keeps larger floors and memory held
+for production growth. Capacity reservations exist but production configures
+no reservation credential: the owner decided on 2026-12-06 to issue one only
+when a workflow needs it, and staging verified reservations by pool name. This replaced, on 2026-12-06, single-guest dynamic slots
 capped by a configured maximum, which refused requests while hosts sat idle.
 
 Every pool clones one versioned lease image: the upstream Debian cloud image
@@ -312,7 +317,9 @@ same release pointer. The target `Wants=` each unit, so one unit can stop or
 restart without stopping the others. Activation stops the target and every
 member and waits for each before switching, so no old process survives. Each
 release is verified against its own manifest, so an earlier release that
-shipped since-retired artifacts stays a rollback target. A failed
+shipped since-retired artifacts stays a rollback target. The registry VM keeps
+the current and previous releases; older releases and dated rollback material
+are pruned with the owner's approval. A failed
 authenticated check restores the previous unit definitions and release
 pointer. The catalog database and independently
 witnessed lease ledger keep their own state, recovery and authorization.
@@ -324,7 +331,7 @@ has been exercised.
 ## Agent conversation archive
 
 Daily production captures retain changed source files in restic on Drive.
-The staged [cumulative collection](../plans/0011-cumulative-agent-session-files.md)
+The [cumulative collection](../plans/archive/0011-cumulative-agent-session-files.md)
 keeps ordinary files and prior revisions outside the coding agents. The
 [tree builder](../../backup/exporters/session_tree.py) uses the UTC transcript
 start day, or `unknown-start` when the source lacks start evidence. An append
@@ -455,7 +462,7 @@ Independent console access and recovery material reduce those dependencies; they
 not remove the need to exercise recovery.
 
 Current status, restore results and hardware readiness are in the live
-registry. [Plan 0009](../plans/0009-production-platform-verification.md) tracks
-the replacement pool's storage move and conditional OpenBao checks.
-When a plan is implemented, update the affected architecture boundaries with actual
-behavior and validation; keep proposed capabilities in plans until then.
+registry.
+Plans hold only work still to do. When a plan is implemented, its decisions are
+recorded here as the design now stands, with their validation, and the plan is
+archived as evidence; plans are not a record of the system's architecture.

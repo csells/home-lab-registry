@@ -8,9 +8,9 @@ deployment configuration. Use the deployed contract identified by the live regis
 ## Read by task
 
 - For product, placement or platform decisions, read `specs/vision/home-lab.md`.
-- For environment allocation, leases, recovery or Mac workers, read
-  `specs/plans/archive/0001-renewable-test-environments.md` and the current production decisions in
-  `specs/plans/0009-production-platform-verification.md`.
+- For environment allocation, leases, recovery or Mac workers, read the
+  allocator sections of `specs/architecture/current.md`; archived plans 0001 and
+  0009 hold the acceptance and production evidence behind them.
 - For source imports, read `specs/plans/archive/0004-platform-source-consolidation.md`;
   establish the actual deployed revision and source owner before copying.
 - For alternatives and prior evidence, read
@@ -18,9 +18,9 @@ deployment configuration. Use the deployed contract identified by the live regis
   `specs/research/source-provenance.md`.
 - For implemented boundaries, read `specs/architecture/current.md`. Use the
   live registry to verify the combined production release and enabled scopes.
-- For release verification and recovery drills, read
-  `specs/plans/0009-production-platform-verification.md`. The plans index links
-  prior delivery and rollback evidence.
+- For release verification and recovery drills, read `deploy/README.md` and
+  the platform release section of `specs/architecture/current.md`. The plans
+  index links prior delivery and rollback evidence.
 
 For retained agent sessions, use the project-scoped [agent-home-lab-search skill](.bb/skills/agent-home-lab-search/SKILL.md). BB, Claude Code and Codex share its instructions.
 
