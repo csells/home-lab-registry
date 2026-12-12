@@ -9,7 +9,6 @@ function sessionArchive() {
       headers: {'Content-Type': 'application/json'},
       body: JSON.stringify({...fields, collection}),
     };
-    // The dashboard returns 429 before starting a reader when its slot is busy.
     const deadline = Date.now() + 20_000;
     let delay = 250;
     for (;;) {

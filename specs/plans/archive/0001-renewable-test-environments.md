@@ -9,7 +9,8 @@ refreshed and released production leases, and the older-backup and lost-witness
 recovery drill passed. The remainder (further runtimes, cross-provider
 compatibility, recipe qualification, vault handoff, benchmarks) moved to
 [plan 0009](../0009-production-platform-verification.md#carried-from-archived-plan-0001).
-Windows and physical-device qualification stay deferred.
+The owner dropped that remainder, including Windows and physical-device
+qualification, on 2026-12-12 UTC.
 
 Context: [vision](../../vision/home-lab.md), [current architecture](../../architecture/current.md).
 
@@ -544,7 +545,7 @@ registry records each release, its backups and rollback.
   native host admission and concurrency, GUI login and cold host recovery
   have their own acceptance requirements.
 - The operator deferred Windows guest qualification and physical-device access.
-  Windows client deployment checks are tracked in
+  The owner subsequently dropped the Windows client check as recorded in
   [plan 0009](../0009-production-platform-verification.md#deferred-verification).
 
 ### Review findings carried from 2026-12-06

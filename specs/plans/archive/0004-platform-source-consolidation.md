@@ -1,12 +1,11 @@
 # Reusable platform source and deployment boundaries
 
-Status: finished, closed by the owner 2026-12-12. Production runs the Rust
-backup collector, allocator and Tart worker from this repository, and the Mac
-service helper and Tart recipe qualification were imported with parity checks.
-The owner closed the open-ended remainder (packaging the Tart image setup,
-whose source copy was not located, and reviewing each remaining private
-integration) rather than carrying it: import another component only when it is
-needed or changes, under the rules below.
+Status: closed by owner decision on 2026-12-12 UTC. The collector,
+allocator and Tart worker shipped, and the Mac service helper and Tart recipe
+qualification were imported on 2026-12-11 with parity checks. The owner ended
+the open-ended import campaign. Future imports follow the
+[source review rules](#work) when a component changes or is needed. The
+checkboxes below describe the original scope and its limits at closure.
 
 ## Outcome
 

@@ -1,19 +1,19 @@
 # Production platform verification
 
-Status: active, reconciled 2026-12-11. The combined production release is
-`4c6b4959`, activated 2026-12-11 on the owner's approval, with `b048e0a4`
-retained for rollback. On top of `b048e0a4` it removes the dashboard's
-one-at-a-time limit on archive searches and pinned downloads. `b048e0a4`
-added the failed-stop recovery below to the release that served the
+Status: active, reconciled 2026-12-12 UTC. The production bundle
+`4c6b4959` (source `5ab5856`) removed serialization of archive searches and
+pinned reads. The Apple worker was rebuilt from the same revision. Three
+concurrent searches and three concurrent pinned reads each returned verified
+HTTP 200 responses without retries. The registry records the production
+lifecycle check and rollback bundle `b048e0a4`.
+
+The rollback bundle added failed-stop recovery to the release that served the
 [session search handoff](0011-cumulative-agent-session-files.md#migrate-the-existing-recoll-index-without-rebuilding-it).
-The live registry records it; its source commit is not yet on main. After the `b048e0a4` activation all three platform processes ran
-the staged bundle, authenticated catalog and allocator reads passed, the
-allocator configuration digest matched its pre-cutover value and a production
-lease was acquired, renewed and released. The Apple worker was rebuilt with
-`4c6b4959`.
-Open lines: the deferred plan 0010 items below and adding a Wolverine lease pool, which now fits on its existing thin pool. The
-owner dropped the Google Drive reauthorization drill, the signed-in Cloudflare
-Access revocation drill and the Windows client check on 2026-12-11.
+At its activation all three platform processes ran the staged bundle,
+authenticated catalog and allocator reads passed, the allocator configuration
+digest matched and a production lease was acquired, renewed and released.
+A replacement Linux pool now fits on its host's existing storage after the
+2026-12-12 guest cleanup. Two OpenBao checks remain conditional below.
 
 ## Carried from archived plans
 
@@ -52,7 +52,7 @@ Access revocation drill and the Windows client check on 2026-12-11.
 - [Rust and TypeScript migration](archive/0008-remove-python-and-javascript.md#production-rollout-and-remaining-qualification)
   verified the combined cutover and normal production workflows. The
   production dashboard, registry and allocator share the same release, and the encrypted backup restored matching catalog and
-  allocator state.
+  allocator state. The owner closed the Windows check below.
 
 ## Carried from archived plan 0010
 
@@ -81,11 +81,12 @@ Access revocation drill and the Windows client check on 2026-12-11.
 [Renewable test environments](archive/0001-renewable-test-environments.md#remaining-allocator-acceptance)
 met its purpose: agents in bb Claude Code, Pi and Codex onboard through the
 skill and launcher, then acquire, use, refresh and release production leases.
-The owner dropped its on-need remainder on 2026-12-12: further runtime
-onboarding, the cross-provider contract check, new recipe qualification,
-per-task vault access through the launcher, a timing benchmark, the stale
-ledger row after an older-ledger restore, and Windows guests and physical
-devices. Start any of them fresh when a need appears.
+On 2026-12-12 UTC the owner dropped the remaining work on additional
+runtimes, cross-provider acceptance, recipes, per-task vault handoff,
+benchmarks, stale ledger rows, Windows guests and physical devices. The
+linked plan preserves the requirements if a future use case warrants them.
+The [restore limitation](../architecture/current.md#environment-allocator)
+still applies to a stale ledger row.
 
 ## Production operations found 2026-12-06
 
@@ -169,30 +170,30 @@ devices. Start any of them fresh when a need appears.
   (2026-12-07). The Tart worker was rebuilt from the same commit. Older
   releases `1f3f85a8` and `83d2ef2a` and the retired workers' archives were
   removed from the registry VM.
-- [x] Remove Badger from the lease pools. The owner decided on 2026-12-09 that
-  test VMs no longer run on Badger, which hosts production services. After the
-  last Badger lease was released on 2026-12-11, the `badger` pool, its template
-  and its credentials were removed (2026-12-12). The allocator then offered only
-  the Bumble pool, the fixed `primary` slot and the Apple slot, and a Bumble lease
-  was acquired, renewed and released. The fixed `primary` slot, a reused
-  1-vCPU guest on Badger, was retired the same day: production runs pool-only
-  (no top-level Proxmox slot) with the Bumble pool and the Apple slot, and the
-  slot's guest, snapshot and credentials were deleted.
-- Add a Wolverine lease pool. With Badger out (2026-12-12), Bumble is the only
-  Linux pool host and its lease disk was exhausted. The owner decided on
-  2026-12-12 to add a pool on Wolverine (AMD, not affected by L1TF) with its own
-  guest range, scoped Proxmox credentials, a disk reserve and its production
-  guests protected, verified with a real lease before use. Move its storage to
-  the new NVMe once that is installed.
-  First check (2026-12-12): Wolverine's only lease-capable storage, the
-  `local-lvm` thin pool, had 1,072 GiB of guest disks provisioned on 816 GiB
-  (307 GiB physically free). The allocator counts provisioned size against a
-  pool's storage, so a pool there would have refused every lease.
-  Rechecked the same day after the owner's guest review: six unused guests were
-  deleted after verified archives on another machine, and the Bazel service
-  disk was shrunk offline from 512 to 384 GiB (149 GiB used) and its remote
-  execution reverified. Guest disks now total 672 GiB on the 816 GiB pool, with
-  375 GiB physically free, so the pool math leaves about 144 GiB before the
-  pool's storage floor. A small Wolverine pool now fits without the new NVMe.
-  Nothing was created on Wolverine yet; move the pool to the new drive when it
-  is installed. Guest IDs 3500-3563 are free on every host.
+- [x] Retire the pool on the production host and its fixed primary slot.
+  After the last lease was released, the pool, template, fixed guest,
+  snapshot and dedicated credentials were removed. The allocator now offers
+  one Linux pool and the Apple slot. A lease on the retained pool passed
+  acquisition, renewal and release. The registry records both retirements
+  on 2026-12-12 UTC.
+- [ ] Add the replacement Linux pool. The owner chose a host unaffected by the
+  production host's L1TF exposure. On the first check (2026-12-12 UTC) its only
+  lease-capable thin pool had more guest disk provisioned than its size, and
+  the allocator counts provisioned size, so admission would have refused every
+  lease. The owner then reviewed that host's guests the same day: six unused
+  guests were deleted after verified archives on another machine, and one
+  production guest's disk was shrunk offline with its service reverified.
+  Provisioned guest disk is now well below the pool's size, so a small pool
+  fits without waiting for the new NVMe. Nothing is created yet. Use a free
+  guest range, scoped credentials and a disk reserve, protect existing guests,
+  and verify acquisition, renewal and release with a real lease. Move the pool
+  to the new NVMe once it is installed. The allocator record identifies the
+  host and proposed range.
+
+## Deferred verification
+
+The owner dropped independent Drive reauthorization, signed-in Access
+revocation and a Windows client installation on 2026-12-11. The existing
+controller restored its snapshot through its enrolled connection. Native
+Windows CI built the client bundles and tested transport and credential ACLs.
+These checks leave the dropped scenarios unverified.

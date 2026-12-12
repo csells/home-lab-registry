@@ -20,6 +20,10 @@ def read_session(request, routes, dest):
     if not isinstance(pin, str) or not re.fullmatch("[0-9a-f]{64}", pin):
         raise ValueError("An exact transcript digest is required")
     lookup = {key: request[key] for key in ("path", "pin", "collection")}
+    if "local_archive" in routes:
+        subprocess.run(routes["local_archive"], input=json.dumps(dict(lookup, op="collection-read")).encode(),
+                       stdout=dest, stderr=subprocess.DEVNULL, check=True, timeout=105)
+        return
     result = forward(routes["index"], dict(lookup, op="collection-preview"))
     location = result.get("resolve", {})
     if location.get("op") != "preview" or location.get("repo") != "agent-conversation-archive":
@@ -37,6 +41,8 @@ def browse(request, routes):
         raise ValueError("Internal operation")
     if op not in {"collection-list", "collection-search", "collection-preview"}:
         return forward(routes["files"], request)
+    if op == "collection-preview" and "local_archive" in routes:
+        return forward(routes["local_archive"], request)
     result = forward(routes["index"], request)
     if "resolve" in result:
         location = result["resolve"]

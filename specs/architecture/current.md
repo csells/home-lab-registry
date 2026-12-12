@@ -1,13 +1,13 @@
 # Current home-lab architecture
 
-Reconciled 2026-11-24 against the combined production registry release and
-the reviewed source on `feature/remaining-lab-work`. The registry holds
-current inventory, access references and operational evidence.
+Reconciled 2026-12-12 UTC against main, production release `4c6b4959`
+and the separate local archive review. The registry holds current
+inventory, access references and operational evidence.
 
 The [vision](../vision/home-lab.md) describes intended outcomes. The
 archived [environment leasing plan](../plans/archive/0001-renewable-test-environments.md)
-holds the allocator's production and staging evidence;
-[plan 0009](../plans/0009-production-platform-verification.md) tracks what remains.
+holds the allocator's production and staging evidence.
+[Plan 0009](../plans/0009-production-platform-verification.md) records subsequent decisions.
 
 ## System boundaries
 
@@ -163,7 +163,7 @@ access; it is not the scoped authority boundary proposed for ordinary test agent
 
 The shared vault provides native Google sign-in for the owner and machine sign-in for enrolled workloads. The owner has verified browser login. Service records identify credential paths and consumers. A consumer reference alone does not grant management rights.
 
-In the launcher handoff (staged, not yet released), `lab-prepare-task` calls `issue_openbao` with the principal from the allocator's authenticated grant. The task receives a single-use wrapped login in its private session. A separate assignment operator binds the authenticated entity to a service policy through an internal OpenBao group. Withdrawal removes that service membership. Two tasks exercised the same service independently, and a refreshed session respected withdrawal. A trusted administrator created a new service policy after bootstrap retirement. A fresh login updated, rolled back and retired it after a disposable Raft restart. Native AppRole also passed expiry and service reassignment with peer isolation. [Persistent policy check](../../deploy/openbao/check-policy-maintenance.py). The shared installation has a dedicated machine administrator for service policies and memberships. After temporary root was revoked, a fresh login changed and rolled back a policy and withdrew an assignment. Both existing and fresh sessions of the withdrawn principal lost access. Five registered production consumers still fetched their credentials. Agent deletion uses the same mechanism. `service-manager-home-lab` and `service-manager-acquire-service` reach the existing `home-lab-kv` and `acquire-cwb7-migration` roles through managed assignment groups. They grant soft delete, undelete and purge within each role's write scope, except that the physical hosts' rescue records (`home-lab/machine-{badger,bumble,dragon,otter,thinkpad}/`) allow soft delete only. Workload sign-ins are AppRole roles named `workload-<registry-id>` with `default`-only tokens and a required SecretID. They get service access through the same assignment groups, and the administrator enrolls and retires them through `service-manager-workload-enrollment` with no restart or root. [Workload helper](../../deploy/openbao/workload-signin), [runbook](../../deploy/openbao/assignment.md#workload-sign-ins). The service administrator is the vault's full administrator by design: whoever writes access policies can grant any permission. Agents on the Mac mini operator route administer the vault through it, because the home lab exists so agents can manage it. Workloads only read their assigned secrets, and recovery material stays off the vault. Known limits: retired workloads leave inert identity entities. The launcher handoff is on main but not in the production allocator release. Agents on the Mac mini use the home-lab skill client, which supports create, read, update, delete, undelete and purge. [Launcher](../../allocator/rust/src/bin/lab-prepare-task.rs), [handoff check](../../deploy/openbao/check-handoff.py), [assignment check](../../deploy/openbao/check-assignments.py), [archived plan](../plans/archive/0010-service-secret-management.md).
+In the staged launcher handoff, `lab-prepare-task` calls `issue_openbao` with the principal from the allocator's authenticated grant. The task receives a single-use wrapped login in its private session. A separate assignment operator binds the authenticated entity to a service policy through an internal OpenBao group. Withdrawal removes that service membership. Two tasks exercised the same service independently, and a refreshed session respected withdrawal. A trusted administrator created a new service policy after bootstrap retirement. A fresh login updated, rolled back and retired it after a disposable Raft restart. Native AppRole also passed expiry and service reassignment with peer isolation. [Persistent policy check](../../deploy/openbao/check-policy-maintenance.py). The shared installation has a dedicated machine administrator for service policies and memberships. After temporary root was revoked, a fresh login changed and rolled back a policy and withdrew an assignment. Both existing and fresh sessions of the withdrawn principal lost access. Five registered production consumers still fetched their credentials. Agent deletion uses the same mechanism. `service-manager-home-lab` and `service-manager-acquire-service` reach the existing `home-lab-kv` and `acquire-cwb7-migration` roles through managed assignment groups. They grant soft delete, undelete and purge within each role's write scope, except that the physical hosts' rescue records (`home-lab/machine-{badger,bumble,dragon,otter,thinkpad}/`) allow soft delete only. Workload sign-ins are AppRole roles named `workload-<registry-id>` with `default`-only tokens and a required SecretID. They get service access through the same assignment groups, and the administrator enrolls and retires them through `service-manager-workload-enrollment` with no restart or root. [Workload helper](../../deploy/openbao/workload-signin), [runbook](../../deploy/openbao/assignment.md#workload-sign-ins). The service administrator is the vault's full administrator by design: whoever writes access policies can grant any permission. Agents on the Mac mini operator route administer the vault through it, because the home lab exists so agents can manage it. Workloads only read their assigned secrets, and recovery material stays off the vault. Known limits: retired workloads leave inert identity entities. The handoff shipped in release `83d2ef2a`. The last [production check](../plans/archive/0001-renewable-test-environments.md#carried-from-archived-plan-0010) found it disabled. The shared-vault task lifecycle remains unverified. Agents on the Mac mini use the home-lab skill client, which supports create, read, update, delete, undelete and purge. [Launcher](../../allocator/rust/src/bin/lab-prepare-task.rs), [handoff check](../../deploy/openbao/check-handoff.py), [assignment check](../../deploy/openbao/check-assignments.py), [archived plan](../plans/archive/0010-service-secret-management.md).
 
 ## Discovery, observability and administration
 
@@ -201,10 +201,11 @@ change delivery, native event sources and coverage beyond hypervisor guests.
 
 ## Environment allocator
 
-One durable SQLite ledger governs fixed Proxmox slots, a dedicated CUDA slot,
-a prepared Tart Xcode slot and host pools on three Proxmox nodes. A host pool
-expands into one slot per reserved guest ID (two on LVM thin storage, one on
-ZFS) and admits several leases at once, each sized to the request with
+One durable SQLite ledger governs provider slots. Since the December 12
+UTC retirement of a pool and the fixed primary slot, production offers one
+Proxmox host pool and a prepared Tart Xcode slot. The allocator still
+supports fixed slots. A host pool expands into one slot per reserved guest
+ID and admits several leases at once, each sized to the request with
 no shape maximum. Admission reads live provider state and the ledger: every
 pool guest counts at the larger of its commitment and what the host reports,
 VMs at their maximum memory and running containers at their use, thin storage
@@ -272,13 +273,17 @@ sandbox's egress proxy while checking the pinned lab CA. Sandboxed bb Claude
 Code, Pi and Codex agents acquired, used, refreshed and released
 Docker-capable leases this way.
 
-Managed Tart completed simulator and Metal work. Native host admission and
-cold recovery have their own qualification. The operator deferred Windows and
-physical-device qualification.
+Managed Tart completed simulator and Metal work. Native host admission, cold
+recovery, Windows and physical devices remain outside verified coverage.
 
 [Ledger](../../allocator/rust/src/ledger.rs) · [Admission](../../allocator/rust/src/capacity.rs) · [Proxmox placement](../../allocator/rust/src/proxmox_dynamic.rs) · [Lease images](../../allocator/rust/src/images.rs) · [Host helper](../../allocator/export_pool_disk.pl) · [Recipe](../../allocator/recipes/debian13-amd64/lease-base.sh) · [Lifecycle](../../allocator/rust/src/lifecycle.rs) · [Tart worker](../../allocator/rust/src/tart_worker.rs)
 
 [Allocator acceptance](../plans/archive/0001-renewable-test-environments.md)
+
+The [source ownership record](../plans/archive/0004-platform-source-consolidation.md)
+separates the reusable collector, allocator and worker from private
+deployment values and recovery inputs. Registry records identify deployed
+revisions. New imports require component-specific source and parity review.
 
 ## Production runtime
 
@@ -342,19 +347,37 @@ has verified a saved generation and reused it on repeat in staging.
 Recurring production checkpoint verification remains open. The [locator catalog](../../backup/archive_index.py)
 maps hits to full snapshot IDs, member paths and content hashes. The
 [dashboard reader](../../backup/indexed_reader.py) uses the existing authorized restic reader
-to open the selected file version. The [dashboard adapter](../../backup/remote_search_reader.py) routes session queries to the permanent index and full reads to the backup controller. The project skill discovers the same SSO dashboard from the registry. In the [production browser](../../dashboard/frontend/backup-browser.tsx),
+to open the selected file version. The [dashboard adapter](../../backup/remote_search_reader.py) routes session queries to the permanent index and full reads to the backup controller. The project [shell client](../../.bb/skills/agent-home-lab-search/scripts/archive.py)
+defaults to the registered [local archive review](../plans/0013-local-agent-archive.md).
+Its explicit `--production` option calls the authenticated dashboard API
+over the operator SSH route. In the [production browser](../../dashboard/frontend/backup-browser.tsx),
 the archive entry opens the cumulative tree with one folder-scoped search field.
-The project [session reader](../../.bb/skills/agent-session-search/scripts/session-archive.js)
+The optional [browser session reader](../../.bb/skills/agent-home-lab-search/scripts/session-archive.js)
 verifies the SHA-256 of the bytes it returns. The production dashboard advertises a single-request read in its search
-response and verifies the pinned bytes before serving them. The skill uses
+response and verifies the pinned bytes before serving them. The browser reader uses
 paged previews with dashboards that omit that capability.
+The December 11 production release removed the single-client gates on
+archive searches and pinned downloads in the [dashboard](../../dashboard/rust/src/backup_browser.rs).
+The local review uses a separate writer. Its [capture job](../../backup/local_capture.py)
+calls `collect` and `commit` to retain source bytes and receipts. It shares
+`register_sources` with the Drive receiver. The [local publisher](../../backup/local_archive.py)
+checks that all previous observations survive, builds a tree of hard links
+to verified objects and atomically replaces the current generation. Its
+`serve` function checks pinned content before streaming. File publication
+precedes incremental index publication so readers can inspect a new file
+while search still sees the prior selection. The [readback tests](../../backup/test_local_archive.py)
+exercise the published archive under the reader account. The review reused
+the index, retained 16,795 entries and added one. Each capture still hashes
+the full tree. Scheduled fleet ingestion and independent encrypted recovery
+of this layout remain open.
+
 The production [member selection](../../backup/latest_search.py) keeps the newest
 Codex projection and rendered transcript alongside the native rollout. Claude
 tool results keep their own entries. A verified native transcript takes
 precedence over a prompt-only record for the same identity. For a prompt-only
 hit, the [controller](../../backup/browse.py) checks both the encrypted archive
 member’s plaintext hash and the selected prompt bytes before returning them.
-The skill retries a busy reader slot after HTTP 429 for up to 20 seconds.
+The dashboard runs archive searches and pinned downloads concurrently. Production verification on December 11 completed three overlapping searches and three overlapping downloads. All downloads matched their SHA-256 pins.
 The [receipt tests](../../backup/test_receipt_index.py) cover member selection,
 and the [reader tests](../../backup/test_browse.py) exercise prompt extraction in
 the isolated controller process.
@@ -424,6 +447,6 @@ not remove the need to exercise recovery.
 
 Current status, restore results and hardware readiness are in the live
 registry. [Plan 0009](../plans/0009-production-platform-verification.md) tracks
-remaining production checks.
+the replacement pool and conditional OpenBao checks.
 When a plan is implemented, update the affected architecture boundaries with actual
 behavior and validation; keep proposed capabilities in plans until then.

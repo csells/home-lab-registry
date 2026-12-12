@@ -1,17 +1,32 @@
 # Cumulative agent session files
 
-Status: active, reconciled 2026-12-11. The production dashboard and project
-skill search the migrated Recoll index. The December 10 receipt advanced the
+The [local working archive](0013-local-agent-archive.md) supersedes the
+Drive-first serving design and the restriction on a persistent plaintext
+working tree below. Keep the existing production reader and encrypted
+recovery path through verification and cutover. The collection, history,
+identity and coverage requirements here still apply.
+
+Status: active, reconciled 2026-12-11. The production dashboard and the
+skill's explicit production route search the migrated Recoll index. The
+project skill defaults to the disposable local copy during review. The December 10 receipt advanced the
 copied index to 14,353 distinct text locations. Search and pinned Drive reads
 passed after the former worker and its disks were released. A fresh VM
 restored the encrypted baseline without rebuilding. Its interrupted update
 never published. The temporary worker and scratch disk have been released.
 The production delivery timer is active.
 The December 11 repair added 331 searchable files in production. The index
-retained all 16,332 previous entries. The production dashboard and project skill open pinned sessions in one Drive
-read. Outstanding checks cover unattended ingestion and catch-up,
-recurring checkpoints and publication after an interruption. The scheduled four-source
-review stopped before capture after T3 retired.
+retained all 16,332 previous entries. The production dashboard and the skill's production route open pinned
+sessions in one Drive read. A staging drill verified catch-up after a missed delivery. Production
+has verified a normal unattended delivery. A naturally missed production
+delivery, recurring checkpoints and publication after an interrupted write
+remain open. The replacement staging collector is scheduled for December 12.
+
+The skill's `--production` route searches from the agent shell using the
+authenticated production dashboard API. A root-scoped search returned 1,301 matches in
+1.13 seconds, including BB, Claude Code and Goose on the first page. A
+second page returned distinct results. A pinned 2,359-byte Goose session
+opened in 13.47 seconds and matched its digest. An incorrect pin produced
+a failed read with no session bytes.
 
 ## Storage and collection contract
 
@@ -104,7 +119,41 @@ independently of the UI and any disposable search database.
 - [x] Open the archive folder or its existing plan bookmark in staging and browse
   by machine, agent and transcript start date. The browser opened a retained
   Pi transcript and separately opened the snapshot history route. The folder view now shows the hierarchy and one search field. Coverage lives in the verification report.
-- [ ] Observe the production delivery timer ingest a new changed daily receipt unattended and catch up after downtime. The December 10 handoff applied a genuine receipt, verified latest-only search and pinned reads, and replayed it without a transfer. Subsequent scheduled deliveries succeeded with that receipt already applied.
+- [x] Verify unattended ingestion of a changed production receipt. On December 11
+  Backrest ran its scheduled backup at 1:30:30 p.m. Pacific. The first daily
+  marker after December 10 was written at 1:40:18. The sender timer started at
+  1:45:10 and published at 3:24:06. Its journal matched the receiver’s applied
+  marker, capture ID, timestamp, classification counts and publication totals.
+  The receipt pinned the capture digest and all three source manifests matched
+  the snapshot payload paths and sizes (Mac 140, BB 2,144, Gwen 3).
+  Of 2,287 captured files, 2,274 matched direct locator entries by member,
+  digest and size. Ten Mac and three Gwen inputs remained unclassified.
+  Recoll membership matched all 14,814 published locations serving 16,795
+  latest file entries. Production dashboard searches found two paths absent
+  from earlier locator snapshots. Their 142-byte file and 1,259-byte
+  transcript both matched their pins. Only one transfer appeared through the
+  5 p.m. sender run.
+- [x] Verify backlog replay in staging. The sender and receiver matched the
+  hashes of their deployed counterparts. Three different BB transcript files
+  matched their December 11 production manifest digests. One seeded the
+  isolated index. Two staging receipts arrived while its delivery timer was
+  stopped. After a missed calendar tick, restarting the persistent timer
+  dispatched one service invocation before the next tick. It applied both
+  receipts in order. All three file digests, sizes and Recoll locations
+  matched. Repeating delivery transferred zero and preserved both receipts.
+- [ ] Confirm a naturally missed production delivery once one occurs. The
+  enabled production timer is persistent and checks every 15 minutes.
+  The December 11 journal showed one ordinary transfer.
+- [x] Compare the December 11 source inventory with the archive. At the start
+  and end of the backup window, all 455 BB thread IDs matched the verified
+  manifest. Every ID also had an events file and a transcript in production
+  search. Among still-present files in the configured Mac session directories
+  created by the cutoff, all 274 Claude JSONL files and 3,605 of 3,637 Codex
+  rollout files matched manifest paths. The remaining 32 matched by basename
+  and SHA-256 at another path. This comparison counts files and cannot
+  enumerate sessions deleted before collection. An independent worker API
+  check returned zero turns for all 158 known session IDs in both formats,
+  with zero errors, recorder calls or recorder events.
 - [ ] Verify actual worker turns when the source begins recording them.
   The latest read of all 158 known sessions, including the three live ones,
   returned no raw or structured turns. Both worker recorder tables were empty.
@@ -233,7 +282,7 @@ Production collection covers the operator Mac, the BB server and the production 
 - [x] Reconciled 449 BB thread streams and 1,318,085 ordered events against a consistent source transaction. Checked 331 attachment associations. The review dashboard opens the T3 files. The verification receipt reports coverage at the source cutoff. That review catalog contained 5,241 source IDs, including mirrors, partials and metadata-only histories.
 - [x] The live registry identified four enrolled producer bindings, three separately owned staging guests and fourteen retired producer records. The running trial had 13 Codex filenames. The other two guests were powered off and their transcript counts are unknown. No transcript contents were collected from those three guests. A pre-transfer test rejected each guest. Checking a real T3-only receipt against the four enrolled bindings correctly flagged the three missing sources and omitted every excluded guest.
 - [x] Captured all four enrolled production sources together in a manually dispatched review job. Independent restic readback verified its receipt and all four source manifests. The first run found 140 changed Mac files, 125 BB files, three worker-host files and zero T3 changes. No files were deferred and no attachment was reported missing.
-- [x] Repeated the four-source capture directly from the review VM with expiring exporter credentials. Readback verified 25 changed native files, 44 BB files, four worker-host files and zero T3 changes. No deferrals or missing attachments were reported. The review timer is enabled daily at 3 p.m. Pacific December 10–16 with catch-up. Production collects three sources on Drive.
+- [x] Repeated the four-source capture directly from the review VM with expiring exporter credentials. Readback verified 25 changed native files, 44 BB files, four worker-host files and zero T3 changes. No deferrals or missing attachments were reported. The original review timer was enabled daily at 3 p.m. Pacific December 10–16 with catch-up. Production collects three sources on Drive.
 - [x] Verified native recorder continuity on three real CLI journals in staging. A missed upload, journal rewrite and low-space check exercised the alert and retry paths. A separate forced termination during replay of a native compaction hook left a detectable unfinished operation after retry. The recovered transcript matched the source.
 - [x] Joined 453 provider links across 429 BB threads to native history. Of 119 links missing from the staged native catalog, 44 now have independently verified native transcripts on Drive. The cumulative browser retained every previous catalog entry and added those 44, reaching 5,285 source IDs. A complete newly added file matched its source digest through the browser.
 - [x] Verified eight older versions of the recovered native files against three daily Drive captures. Each was a byte-for-byte prefix of its retained successor. Two genuine daily Drive receipts also supplied successive versions of a growing BB thread. Both versions were searchable and readable byte-for-byte in a staged CASS index.
@@ -245,10 +294,25 @@ Production collection covers the operator Mac, the BB server and the production 
   After the retirement, the review collector selected active bindings from
   inventory. A manual run on December 10 verified 134 changed Mac files,
   168 BB files and three worker-host files against their source manifests.
-  All three reported zero deferrals and zero missing attachments. A natural
-  dispatch with the revised selection is still due. The installed timer targets
-  the verified collector on December 11 at 3 p.m. Pacific. Its independent
-  readback is scheduled for 3:25 p.m. The production receipt check is at 5:10 p.m.
+  All three reported zero deferrals and zero missing attachments in that manual run.
+  On December 11 the staging timer fired at 3:00:06 p.m. Pacific and exited
+  with status 1 in the same second, during registry inventory discovery.
+  The certificate presented to the staging reader expired at 1:44:26 p.m.
+  Pacific. The journal and a separate read-only TLS check both confirmed
+  the expiry. Restic and the receipt log showed no scheduled snapshot or
+  receipt. Mac, BB and Gwen produced no manifests for this invocation, so
+  changed files, non-default profiles, attachments and deferrals cannot be
+  counted for it. The live registry still lists T3 as retired.
+  The former review guest was released after its journal and receipts were
+  preserved off-guest. Its replacement on the staging pool verified live
+  registry discovery and loaded all three hash-pinned December 11 manifests
+  from its own encrypted repository. Its timer is enabled for December 12
+  at 3 p.m. Pacific, with an independent receipt check at 3:30 p.m.
+  The retained December 10 manual receipt verified the capture digest and
+  all three manifest digests. Independently enumerating that snapshot's
+  payload paths matched every manifest entry (Mac 134, BB 168, Gwen 3).
+  Verify a subsequent natural dispatch and independent receipt readback
+  before counting automatic coverage.
 - [ ] Verify retention through a real provider compaction, interrupted capture and missed upload on the production CLI, BB and executing worker paths. Check each worker role and monitor acknowledged journal positions and source free space. The shared worker launcher passed staging tests. The production worker check found no provider messages or recorder events for 158 known city session IDs.
 - [x] Recorded observed event bounds for each of the 75 remaining Claude provider links. They map to 75 retained BB threads with linked events from August 29 through November 6 UTC. Native transcripts were absent from the inspected files and archive checkpoints. The CLI start and end times remain unknown. Track the 243 prompt-only native identities separately. Reopen historical reconciliation if another source is identified.
 - [ ] Qualify the full retained corpus and daily catch-up on permanent search storage. Reconcile raw-only receipts, database-derived transcripts, historical aliases, binary attachments and unsupported inputs with the admitted manifest. Measure index size, exact-version retrieval and query latency at full scale.
@@ -261,7 +325,7 @@ Production collection covers the operator Mac, the BB server and the production 
 
 ### Search implementation decision
 
-Use the stock Recoll incremental file indexer and Xapian for the registry and project-scoped agent-session-search skill. Keep the encrypted restic repository authoritative. Store searchable terms and immutable file locations locally. Disable stored document text. Use the existing authenticated reader for decryption. Recoll/Xapian is the sole supported archive index. The former CASS trial and its offline volume remain historical evidence. On December 10 the obsolete review timer and publisher were removed. The separate capture timer stayed active. Production returned 179 matches and verified two pinned Drive reads. The review reader verified a 738,273-byte session and the ordinary-file browser listed all four roots.
+Use the stock Recoll incremental file indexer and Xapian for the registry and project-scoped agent-home-lab-search skill. Production uses the encrypted restic repository through cutover. Plan 0013 moves the working files to local storage and keeps restic for recovery. Store searchable terms and immutable file locations locally. Disable stored document text. Use the existing authenticated reader for decryption. Recoll/Xapian is the sole supported archive index. The former CASS trial and its offline volume remain historical evidence. On December 10 the obsolete review timer and publisher were removed. The separate capture timer stayed active. Production returned 179 matches and verified two pinned Drive reads. The review reader verified a 738,273-byte session and the ordinary-file browser listed all four roots.
 
 A real-data trial on the disposable review dashboard covered 795 file references across three verified Drive captures. The first native Recoll pass took 2 minutes 15 seconds. A repeat took 1.2 seconds and added zero documents. Two further verified daily versions of one BB transcript were searchable with the index input offline. Their opened contents matched the saved SHA-256 values. This measures a subset. Full-corpus sizing and automatic receipt coverage remain open.
 
@@ -437,8 +501,10 @@ native transcript and the newest separately exported members.
   14,353 locations and matching searches across the four machine folders.
   The dashboard and skill used the permanent reader after the old guest was
   released. Earlier versions remained accessible by pin.
-- [ ] Measure end-to-end production latency for scoped dashboard and skill
-  searches, paged previews and complete session reads from Drive.
+- [x] Measure end-to-end production latency for scoped dashboard and skill
+  searches, paged previews and complete session reads from Drive. See the
+  December 11 production timings above and the single-stream checks below.
+  Measurements start inside the authenticated route and exclude sign-in.
 - [ ] Discover newly verified daily Drive receipts from the live inventory.
   Persist the receipt, member and content-hash checkpoints. Process missed
   receipts in order on restart. Index only new or changed latest members,
@@ -517,8 +583,9 @@ native transcript and the newest separately exported members.
   prompt against its immutable aggregate without a sibling-module dependency.
   After cleanup of temporary plaintext inputs, the browser skill verified the
   same three hashes with three full-read requests. Searches took 157–1,747 ms
-  and full reads took 11.28–13.31 seconds. The skill retries an explicit
-  rate-limit response before read admission. Two Claude tool results and four
+  and full reads took 11.28–13.31 seconds. At that time, the skill retried an explicit
+  rate-limit response before read admission. Release `4c6b4959` removed
+  dashboard serialization and verified concurrent reads without retries. Two Claude tool results and four
   Goose logs also opened by pin from Drive in 11.16–12.41 seconds.
 - [x] After verifying the off-host checkpoint, confirm the old worker has
   no readers, writers or competing hold. Gracefully shut down that guest and

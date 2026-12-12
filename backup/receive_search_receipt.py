@@ -56,6 +56,36 @@ def capture_files(stream, directory, root):
                 shutil.copyfileobj(inp, out, 1024 * 1024)
 
 
+def register_sources(work, destination, root, cap, sid, pin, stamp, profiles, catalog, *,
+                     proof="capture", database=None):
+    """Map a verified raw capture using the same rules for local and restored files."""
+    dbpath = database or work / "locations.db"
+    mount = work / "mount"
+    gaps = {}
+    for source, description in cap["sources"].items():
+        base = destination / component(source)
+        manifest = checked((base / "manifest.json").read_bytes(), description["sha256"])
+        for f in manifest["files"]:
+            member = base / absolute("/" + f["path"]).lstrip("/")
+            if not member.is_file() or file_digest(member) != f["sha256"]:
+                raise ValueError("Invalid source payload")
+        profile = profiles.get(source)
+        mapped = []
+        if profile and profile["kind"] == description["kind"]:
+            mapped = [v for v in raw_members(profile, manifest, root / source, catalog, base) if v is not None]
+        unmapped = len(manifest["files"]) - len(mapped)
+        if profile and profile["kind"] == description["kind"] == "native":
+            from prompt_history import rows as prompt_rows
+            for entry in manifest["files"]:
+                if Path(entry["path"]).name == "history.jsonl":
+                    projected = list(prompt_rows(profile["machine"], catalog, mount / sid,
+                                                 str(root / source / entry["path"]), entry["sha256"]))
+                    mapped.extend(projected)
+        gaps[source] = unmapped
+        index_rows(dbpath, work / "config", mount, sid, pin, stamp, mapped, proof=proof)
+    return gaps
+
+
 def apply(config, stream):
     p = Path(config["work"])
     header = json.loads(stream.readline(65536))
@@ -98,27 +128,7 @@ def apply(config, stream):
                 index_receipt(dbpath, p / "config", mount, sid, (destination / "session-catalog.json").read_bytes(),
                               cap["session_catalog_sha256"], root, stamp)
             else:
-                for source, description in cap["sources"].items():
-                    base = destination / component(source)
-                    manifest = checked((base / "manifest.json").read_bytes(), description["sha256"])
-                    for f in manifest["files"]:
-                        member = base / absolute("/" + f["path"]).lstrip("/")
-                        if not member.is_file() or file_digest(member) != f["sha256"]:
-                            raise ValueError("Invalid source payload")
-                    profile = profiles.get(source)
-                    mapped = []
-                    if profile and profile["kind"] == description["kind"]:
-                        mapped = [v for v in raw_members(profile, manifest, root / source, catalog, base) if v is not None]
-                    unmapped = len(manifest["files"]) - len(mapped)
-                    if profile and profile["kind"] == description["kind"] == "native":
-                        from prompt_history import rows as prompt_rows
-                        for entry in manifest["files"]:
-                            if Path(entry["path"]).name == "history.jsonl":
-                                projected = list(prompt_rows(profile["machine"], catalog, mount / sid,
-                                                             str(root / source / entry["path"]), entry["sha256"]))
-                                mapped.extend(projected)
-                    gaps[source] = unmapped
-                    index_rows(dbpath, p / "config", mount, sid, pin, stamp, mapped, proof="capture")
+                gaps = register_sources(p, destination, root, cap, sid, pin, stamp, profiles, catalog)
             counts = publish_latest(dbpath, p / "config", mount)
             evidence = dict(snapshot=sid, stamp=stamp, unclassified=gaps, publication=counts)
             receipts = p / "applied"
