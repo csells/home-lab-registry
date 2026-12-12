@@ -1,12 +1,16 @@
 # Production platform verification
 
 Status: active, reconciled 2026-12-11. The combined production release is
-`c60363bc` with `e85a47e2` retained for rollback. The installed release
-and registry record matched after the [session search handoff](0011-cumulative-agent-session-files.md#migrate-the-existing-recoll-index-without-rebuilding-it).
-On December 11 all three platform processes ran the staged bundle. Authenticated
-catalog and allocator reads passed. The allocator configuration digest matched
-its pre-cutover value. The Apple worker built from the same candidate passed
-preflight. The live registry records the release and its verification evidence.
+`b048e0a4` with `c60363bc` retained for rollback. It adds the failed-stop
+recovery below to the release that served the
+[session search handoff](0011-cumulative-agent-session-files.md#migrate-the-existing-recoll-index-without-rebuilding-it).
+After activation all three platform processes ran the staged bundle, authenticated
+catalog and allocator reads passed, the allocator configuration digest matched
+its pre-cutover value and a production lease was acquired, renewed and released.
+The Apple worker stays at the `c60363bc` build because the fix does not change
+its code. The live registry records the release and its verification evidence.
+Open lines: removing the Badger pool, the deferred drills and plan 0001's
+on-need remainder.
 
 ## Carried from archived plans
 
@@ -114,13 +118,15 @@ These lines remain, each waiting on a need rather than on work:
   the registry VM. A staged break-and-fix cycle turned the dashboard entry
   unhealthy and back before production; the registry's webmail record holds the
   evidence and rollback.
-- [ ] Releasing an overdue Bumble lease (2026-12-11) left it stuck: Proxmox
-  reported "VM quit/powerdown failed" for the graceful shutdown, although the
-  guest then stopped, and the lease now answers every call with
-  `provider_task_failed` ("needs operator review"). The allocator retries no
-  failed stop and no runbook says how to clear it. Needed: a release that
-  retries or forces the stop when a shutdown fails, and a documented operator
-  recovery. The stopped guest and its disk remain on Bumble until then.
+- [x] Releasing an overdue Bumble lease (2026-12-11) left it stuck: Proxmox
+  failed the 20-second graceful shutdown ("VM quit/powerdown failed") although
+  the guest stopped moments later, and the controller treated every failed
+  stop task as final (`provider_task_failed`). Fixed in release `b048e0a4`
+  (main `261b3d8`): a release's shutdown falls back to a forced stop, and a
+  failed stop is judged by the guest's state. Staging on a disposable
+  controller with its own Bumble pool reproduced the stuck state on the
+  production binary and cleared it with the fix. After activation the stuck
+  lease released itself and its guest and disk were deleted.
 - [x] The Apple slot reported unverified: nothing listened on the local Tart
   worker tunnel, and the voice relay to the same Mac restarted continuously.
   Both still targeted the Mac's former LAN address. They now target its current
@@ -149,9 +155,10 @@ These lines remain, each waiting on a need rather than on work:
   keeps the current and previous releases, and the records that named the
   deleted paths mark them as history. Root-only archives of the retired
   workers stay as rollback material for the previous release.
-- Delete the empty former lease-checkpoint folder in Google Drive, which the
-  backup grant cannot remove. The owner is deleting it in the Drive UI; then
-  mark it closed in the backup record.
+- [x] Delete the empty former lease-checkpoint folder in Google Drive, which the
+  backup grant cannot remove. Closed 2026-12-10: a full-scope Drive search,
+  trash included, found no such folder, and the backup and allocator records
+  mark it closed.
 - Production configures no reservation credential (`reservation_tokens` is
   empty), so capacity reservations are unavailable there. Staging verified
   them by pool name. The owner decided (2026-12-06) to leave them off and
