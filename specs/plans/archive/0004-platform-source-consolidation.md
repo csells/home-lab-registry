@@ -1,11 +1,12 @@
 # Reusable platform source and deployment boundaries
 
-Status: active, reconciled 2026-12-11. The Rust backup collector and allocator
-run in production. The reviewed firmware and exporters have source
-provenance, and a clean Apple image rebuild passed on a disposable worker.
-The Mac service helper with its installer and the Tart recipe qualification
-are packaged here. Packaging the private Tart image setup and
-component-by-component source review remain open.
+Status: finished, closed by the owner 2026-12-12. Production runs the Rust
+backup collector, allocator and Tart worker from this repository, and the Mac
+service helper and Tart recipe qualification were imported with parity checks.
+The owner closed the open-ended remainder (packaging the Tart image setup,
+whose source copy was not located, and reviewing each remaining private
+integration) rather than carrying it: import another component only when it is
+needed or changes, under the rules below.
 
 ## Outcome
 
@@ -18,9 +19,9 @@ Neither public nor private Git stores credentials, live inventory or recovery ar
 | Component | Source home and work required |
 |---|---|
 | Registry, dashboard, collector, browser terminal and reconciliation | Existing source in this repository; preserve current review branches and source ownership |
-| Environment allocation and lifecycle | Reusable controller and provider adapters here, following [plan 0001](archive/0001-renewable-test-environments.md); one reservation authority and a separate provider-mutation authorization boundary |
+| Environment allocation and lifecycle | Reusable controller and provider adapters here, following [plan 0001](0001-renewable-test-environments.md); one reservation authority and a separate provider-mutation authorization boundary |
 | Mac worker and service-management tooling | Reusable executor, reviewed setup/helper templates, stable automation identity procedures and image tooling here; audit existing helper source before import; signing identities, certificates, accounts and device assignments stay private |
-| Central backup integration | The Python collector shipped from main and the [Rust port](archive/0008-remove-python-and-javascript.md) now runs the enrolled production plans. Compare other deployed exporters and controller scripts with tracked source before extracting reusable hooks. Keep operator schedules, deployment manifests, credentials and recovery inputs private |
+| Central backup integration | The Python collector shipped from main and the [Rust port](0008-remove-python-and-javascript.md) now runs the enrolled production plans. Compare other deployed exporters and controller scripts with tracked source before extracting reusable hooks. Keep operator schedules, deployment manifests, credentials and recovery inputs private |
 | Plex sync/maintenance, Alook deployment and mail dynamic DNS | Audit custom integration source and maintain deployment-specific units/templates privately; these use third-party products, not new internally authored Plex/Alook/DNS services |
 | Device firmware and household configuration | Establish actual custom content and ownership first; publish reusable tooling only after review; household configuration remains private |
 | Applications and shared services with existing repositories | Preserve their existing source owners; correct stale private registry pointers instead of importing duplicate code |
@@ -40,14 +41,14 @@ repository pointer is unknown ownership, not permission to relocate code.
   Review for credentials, private catalog data, personal data, licensing and attribution.
   The collector separates generic export and provider code from private deployment
   profiles. The reviewed Apple helper and toolchain inputs have source and hash evidence.
-  The [Mac service helper](../../deploy/mac-service/README.md) now ships with an
+  The [Mac service helper](../../../deploy/mac-service/README.md) now ships with an
   installer whose owner and prefix are parameters and a signing-identity script;
   the setup's service-specific migration steps stay private. Package the Tart
   image setup and review any additional device integration individually.
 - [ ] Import one bounded reusable component at a time, with placeholders/secret
   references, source history where useful, and build/deployment/recovery instructions.
-  The [scoped collector](../../backup/README.md) is available on main. The
-  [allocator source](../../allocator/README.md) includes the Rust Tart
+  The [scoped collector](../../../backup/README.md) is available on main. The
+  [allocator source](../../../allocator/README.md) includes the Rust Tart
   worker; its capture tool was removed with checkpoints on 2026-12-06. The
   combined release is verified in production.
   On 2026-12-11 two Apple components were imported from the private source
@@ -95,7 +96,7 @@ evidence. Disabled historical plans retain their archives.
 Remaining source work covers packaging the Tart image setup and individual
 review for integrations outside the verified component scope. The service
 helper and recipe qualification were imported on 2026-12-11 (see Work).
-The [Rust Tart worker](../../allocator/rust/src/tart_worker.rs) and the
+The [Rust Tart worker](../../../allocator/rust/src/tart_worker.rs) and the
 former [stopped-workspace capture](https://github.com/csells/home-lab-registry/blob/7d0be57/allocator/rust/src/bin/lab-tart-capture.rs)
 had prepared-host and production checkpoint and replacement evidence for
 one recipe. Capture was removed with checkpoints on 2026-12-06; the worker was

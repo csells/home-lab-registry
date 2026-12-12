@@ -11,7 +11,7 @@ deployment configuration. Use the deployed contract identified by the live regis
 - For environment allocation, leases, recovery or Mac workers, read
   `specs/plans/archive/0001-renewable-test-environments.md` and its remainder in
   `specs/plans/0009-production-platform-verification.md`.
-- For source imports, read `specs/plans/0004-platform-source-consolidation.md`;
+- For source imports, read `specs/plans/archive/0004-platform-source-consolidation.md`;
   establish the actual deployed revision and source owner before copying.
 - For alternatives and prior evidence, read
   `specs/research/2026-11-20-bb-home-lab-usage-audit.md` and
