@@ -8,7 +8,10 @@ now deliver guest changes event-assisted, about a second after the change.
 Docker deployment sync shipped (`dc72fc9`), and production runtime publishers
 verify nineteen native deployments (seven added 2026-12-11). The remaining
 work extends publisher and
-deployment-tool coverage to the other services.
+deployment-tool coverage to the other services. The owner decided on
+2026-12-12 to archive this plan once Gwen's user-service publisher is
+enrolled; other services and deployment tools then enroll when they are next
+deployed or changed.
 
 ## Carried from archived plans
 
