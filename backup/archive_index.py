@@ -133,12 +133,17 @@ def indexed(req, database, reader, confdir=None):
                 raise BrowseError("Enter between 2 and 256 characters of text.")
             if not confdir:
                 raise BrowseError("The archive search index is not configured.")
-            db.execute("CREATE TEMP TABLE matches(local TEXT PRIMARY KEY)")
+            # Recoll yields hits in relevance order. Preserve the first occurrence
+            # of each indexed location even if the query also hits a subdocument.
+            db.execute("CREATE TEMP TABLE matches(ordinal INTEGER PRIMARY KEY, local TEXT UNIQUE)")
             db.executemany(
-                "INSERT OR IGNORE INTO matches VALUES(?)", search_paths(confdir, query)
+                "INSERT OR IGNORE INTO matches(local) VALUES(?)", search_paths(confdir, query)
             )
-            sql = f"""SELECT DISTINCT f.path, f.hash AS pin, f.bytes, 'file' AS kind,
+            # search_files has one row per path. Shared content may have several
+            # paths at the same rank, so break only those ties by path.
+            sql = f"""SELECT f.path, f.hash AS pin, f.bytes, 'file' AS kind,
                 substr(f.path,{len(prefix) + 1}) AS name FROM matches JOIN search_files f USING(local) WHERE {where}"""
+            order = "matches.ordinal, f.path"
         elif req["op"] == "collection-list":
             sql = f"""WITH descendants AS (SELECT substr(f.path,{len(prefix) + 1}) AS tail,f.bytes,p.stamp,
                 f.snapshot FROM files f JOIN publications p USING(snapshot) WHERE {where}),
@@ -147,6 +152,7 @@ def indexed(req, database, reader, confdir=None):
                 SELECT name, ?||name AS path,kind, CASE WHEN kind='file' THEN bytes END AS bytes FROM
                 (SELECT *,row_number() OVER(PARTITION BY name,kind ORDER BY stamp DESC,snapshot DESC) AS n FROM items) WHERE n=1"""
             args.append(prefix)
+            order = "kind, name COLLATE NOCASE, name"
         else:
             raise BrowseError("Unknown index operation.")
         with db:
@@ -154,11 +160,7 @@ def indexed(req, database, reader, confdir=None):
                 db.execute("BEGIN")
             total = db.execute("SELECT count(*) FROM (" + sql + ")", args).fetchone()[0]
             rows = db.execute(
-                "SELECT * FROM ("
-                + sql
-                + ") ORDER BY kind,name COLLATE NOCASE,name"
-                + (",pin" if req["op"] == "collection-search" else "")
-                + " LIMIT ? OFFSET ?",
+                sql + " ORDER BY " + order + " LIMIT ? OFFSET ?",
                 [*args, PAGE, offset],
             )
             return {"entries": [dict(row) for row in rows], "total": total}

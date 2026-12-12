@@ -94,6 +94,55 @@ def select_latest(rows):
             yield row
 
 
+def search_members(rows):
+    """Index native session streams. Retain every member in the file catalog."""
+    primary = set()
+    fallback = {}
+    for row in select_latest(rows):
+        parts = row["path"].lstrip("/").split("/")
+        if len(parts) < 4:
+            yield row
+            continue
+        machine, provider, _, name, *tail = parts
+        if provider.endswith("-view"):
+            continue  # Standalone renderings of other providers.
+        identity = name if tail else Path(name).stem
+        session = machine, provider, identity
+        if tail[:1] == ["current"]:
+            tail = tail[1:]
+        elif tail[:1] == ["versions"]:
+            tail = tail[2:]
+        leaf = "/".join(tail)
+        if leaf in ("transcript.md", "projection.jsonl", "prompt-history.jsonl"):
+            # A partial capture can be the only surviving record of a session.
+            priority = {"projection.jsonl": 3, "transcript.md": 2, "prompt-history.jsonl": 1}
+            if session not in fallback or priority[leaf] > fallback[session][0]:
+                fallback[session] = priority[leaf], row
+            continue
+        if tail:
+            if provider == "goose":
+                main = leaf == identity + ".jsonl"
+            elif provider in {"claude-code", "codex", "pi"}:
+                # Native child-agent transcripts are conversations too.
+                main = leaf.endswith(".jsonl") and (
+                    len(tail) == 1 or tail[0] in ("streams", "subagents")
+                ) and leaf != "hooks.jsonl"
+            else:
+                main = leaf == {
+                    "bb": "events.json",
+                    "gas-city": "raw.json",
+                    "t3-code": "messages.jsonl",
+                    "worker-recorder": "records.jsonl",
+                }.get(provider, "messages.jsonl")
+            if not main:
+                continue
+        primary.add(session)
+        yield row
+    for session, (_, row) in fallback.items():
+        if session not in primary:
+            yield row
+
+
 def path_list(paths):
     return "".join(path + "\n" for path in sorted(set(paths))).encode()
 
@@ -131,7 +180,7 @@ def publish_latest(database, confdir, mount):
             if row["local"] in existing:
                 by_hash[row["hash"]] = row["local"]
         selected, added = [], set()
-        for row in select_latest(rows):
+        for row in search_members(rows):
             checksum = row["hash"]
             if checksum not in by_hash:
                 source = mount / row["snapshot"] / row["member"].lstrip("/")
@@ -143,6 +192,8 @@ def publish_latest(database, confdir, mount):
                 by_hash[checksum] = str(source)
                 added.add(str(source))
             selected.append((row["path"], checksum, row["bytes"], by_hash[checksum]))
+        if not selected and existing:
+            raise ValueError("Refusing to empty a populated session index")
         wanted = {r[3] for r in selected}
         edit_index(confdir, ["-i", "-f"], added)
         actual = recoll_files(confdir)

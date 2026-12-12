@@ -6,7 +6,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from index_archive_receipts import index_rows, raw_members
-from latest_search import publish_latest, select_latest
+from latest_search import publish_latest, search_members, select_latest
 
 
 class ReceiptIndexTests(unittest.TestCase):
@@ -22,6 +22,7 @@ class ReceiptIndexTests(unittest.TestCase):
         native = dict(path=base + ".jsonl", member="/original/session.jsonl", bytes=10, stamp="1", snapshot="1")
         tool = dict(path=path, member=member, bytes=20, stamp="2", snapshot="2")
         self.assertCountEqual(select_latest([native, tool]), [native, tool])
+        self.assertEqual(list(search_members([native, tool])), [native])
 
     def test_codex_projection_and_native_singleton_survive_in_either_order(self):
         identity = "12345678-1234-1234-1234-123456789abc"
@@ -39,17 +40,22 @@ class ReceiptIndexTests(unittest.TestCase):
                           member="/native/rollout.jsonl", bytes=100, stamp=stamp, snapshot=stamp)
             old = dict(rows[0], stamp="0", snapshot="0")
             self.assertCountEqual(select_latest([old, *rows, native]), [native, *rows])
+            self.assertEqual(list(search_members([old, *rows, native])), [native])
+            self.assertEqual(list(search_members([native, *rows])), [native])
+            self.assertEqual(list(search_members(rows)), [rows[0]])
 
     def test_native_transcript_supersedes_newer_prompt_projection(self):
         prompt = dict(path="/mac/claude-code/unknown-start/A/current/prompt-history.jsonl",
                       member="/.session-search/claude-prompts/A/hash/history.jsonl",
                       stamp="2026-12-10", snapshot="later", bytes=24)
         self.assertEqual(list(select_latest([prompt])), [prompt])
+        self.assertEqual(list(search_members([prompt])), [prompt])
         for name in ("A.jsonl", "A/current/streams/native.jsonl"):
             with self.subTest(name=name):
                 native = dict(path="/mac/claude-code/2026-10-01/" + name, member="/native/A.jsonl",
                               stamp="2026-12-09", snapshot="earlier", bytes=100)
                 self.assertEqual(list(select_latest([native, prompt])), [native])
+                self.assertEqual(list(search_members([native, prompt])), [native])
 
     def test_shared_bytes_do_not_create_cross_session_aliases(self):
         checksum = "a" * 64
@@ -122,3 +128,4 @@ class ReceiptIndexTests(unittest.TestCase):
         saved = row("versions/old/transcript.md", "/agent-sessions"+base+"versions/old/transcript.md", "5", "old")
         self.assertEqual(list(select_latest([older_db, raw, saved])), [raw])
         self.assertEqual(list(select_latest([current, older_db, saved, raw])), [current])
+        self.assertEqual(list(search_members([current, older_db, saved, raw])), [current])

@@ -467,6 +467,23 @@ Configure the dashboard helper with `indexed_reader.py --database <locations> --
 
 This is the [local archive migration](../specs/plans/0013-local-agent-archive.md)
 under review. Production still uses the encrypted reader described above.
+The candidate's `search_members` indexes primary provider streams and falls
+back to a surviving projection, rendered transcript or prompt history when
+necessary. Inventory and folder browsing include all retained files. Follow
+search results by path and SHA-256 pin and read the native records. Search
+preserves Recoll's order, including across pages. Aliases sharing a posting
+are ordered by path. Directory listings keep their alphabetical order.
+
+Before changing selection, save a consistent copy of the locator, index
+configuration, Xapian database and receipt state with the writer stopped
+or locked. Compare the proposed paths and pins with `search_files`. Run
+`python3 local_capture.py CONFIG index` on the populated review copy.
+This reuses unchanged postings and prunes excluded locations. Allow time
+for deletion on a large index. Compare search totals only for identical
+selection rules. Verify with `python3 qualify_search_order.py CONFIG TERM1 TERM2`
+using real terms with multiple pages and non-alphabetical results. Run
+`python3 backup/qualify_archive_client.py` on the operator Mac afterwards.
+
 Keep this tree on a private Linux filesystem with hard links and Python 3.11
 or later. The writer owns a private work directory and a separate library on
 the same volume. Give the library a setgid reader group and mode 2750.
@@ -515,7 +532,8 @@ services. Use a separate scratch directory for analysis.
    absolute `work` and `library` paths, the pinned `reference_sha256`, and
    the existing raw exporter `sources` with matching profiles. Use
    `expected_source_ids` and `producer_inventory` for fleet reconciliation.
-   The initial capture requests full inputs. Subsequent incremental exports
+   The initial capture requests full inputs unless a verified bootstrap is
+   supplied as described below. Subsequent incremental exports
    use verified local manifests for matching scopes. An interrupted commit
    resumes the pending capture first. Compare the capture IDs and times in
    `local-capture.json` and `local-index.json`. Check unclassified files,
@@ -558,6 +576,100 @@ manifest using the project client. Recheck after installation with
 operator Mac. This suite needs retained T3, BB, Gas City, ambiguous heads
 and a review-only file. It does not generate conversation data.
 
+#### Fleet collection and health
+
+The optional `bootstrap` object contains `snapshot` and `directory`. Use
+the complete snapshot ID of the newest imported fleet capture. Put its
+original `capture.json` and `SOURCE/manifest.json` files in that private
+directory. The writer checks the receipt against the locator's capture
+attestation and checks the source scope, kind and digest before using a
+manifest as the starting watermark. A subsequent local receipt with the
+same scope takes precedence. Remove the bootstrap setting after verifying
+the first complete fleet receipt. Reconcile any intervening deliveries
+from the old pipeline before cutover. Keep original manifests and raw
+inputs even when they have no session mapping.
+
+Configure `sources` with dedicated exporter commands and scopes,
+`expected_source_ids` with the complete enrolled set, and
+`producer_inventory` with the existing fleet discovery policy. Include
+retired records in the read-only registry list so discovery can distinguish
+retirement from a missing binding. Unknown producers, absent bindings and
+missing enrolled sources fail collection before any exporter runs.
+
+For an eligible installation, put the writer under
+`/opt/agent-conversation-archive` and its private config in
+`/etc/agent-conversation-archive/local.json`. Run the
+[daily capture and index service](systemd/local-agent-archive.service)
+as `archive-writer`. Use its [persistent timer](systemd/local-agent-archive.timer)
+and a separate [hourly timer](systemd/local-agent-archive-health.timer)
+for the [health service](systemd/local-agent-archive-health.service).
+Ensure the archive writer owns its work area and the library has the
+reader group and setgid permissions described above. The operator and
+dashboard must have read-only access. Never leave a second writer pointed
+at this database.
+
+Set `minimum_free_bytes`, `max_capture_age_seconds`,
+`max_backup_age_seconds` and `max_verified_restore_age_seconds` to the
+site's reserve and recovery objectives. Run `python3 archive_health.py CONFIG`
+under the same identity. It returns nonzero on gaps or stale evidence.
+An earlier deferred input stays outstanding until a later manifest for
+the same source, kind and scope includes that exact file. Reconcile any
+renames, deletions or directory-level deferrals explicitly. Unclassified
+inputs are counted separately. Connect unit failures to the
+existing monitor and verify delivery independently. A failed unit on its
+own is only a local signal.
+
+The central controller owns encrypted backup and independent recovery.
+Only after a successful job, publish its `local-backup.json` receipt
+atomically in the work directory. Only after verifying an independent
+restore, publish `local-verified-restore.json`. Each needs the local
+`capture` digest and a timezone-aware completion `stamp`. Preserve the
+snapshot ID, job evidence, omissions and verification results separately.
+The status reader validates the capture against the local locator and the
+health check measures the age of the protected data. The writer never
+creates either receipt.
+
+#### Permanent operator route
+
+Use the same operator interface and remote directory layout as the review,
+with dedicated permanent SSH credentials. Install the operator as
+`~/.config/home-lab/agent-archive/operator` (0700) with `operator.json`
+(0600) beside it in a private directory. Verify the signed-in dashboard
+serves the same local archive, including pins unique to local capture.
+The activation field is `resources.local_archive` on the active
+`agent-session-search` record. It requires `protocol` 1, the installed
+`operator_sha256` and `dashboard_local` true. An invalid installation
+fails closed. An absent field selects the leased review. The explicit
+`--production` option uses the authenticated dashboard route throughout.
+Keep the previous operator configuration and dashboard routes for rollback.
+
+#### Measure storage on a disposable copy
+
+Run [the space check](qualify_archive_space.py) with
+`python3 -B qualify_archive_space.py CONFIG` on the staged Linux writer
+with `libzstd.so.1`. It takes a shared lock, requires matching capture and
+index pointers and reads the entire corpus and search index. Run it
+between updates. It skips repeat hard links, verifies object digests and
+round-trips every block. No archive content is printed or rewritten.
+
+The JSON lines report bytes. `allocated` counts file blocks on disk.
+`zstd` models independent 128 KiB blocks at level 1 rounded up to 4 KiB,
+keeping the original block when smaller. `unique_zstd` counts only the
+first occurrence of each block by SHA-256 within the archive, then starts
+a fresh count for the index. Group order affects attribution. The model
+excludes filesystem metadata, the locator, generation manifests, cache,
+snapshots, backup and scratch. Measure actual usage separately with one
+`du -x -B1 -sc LIBRARY WORK` invocation so shared files count once.
+
+Measure compaction separately. On a quiescent disposable copy, use the
+matching Xapian tools and an empty private destination with enough space
+for the output. Run `xapian-check SOURCE`, then
+`xapian-compact --no-renumber SOURCE DESTINATION` and
+`xapian-check DESTINATION`. Keep the source untouched. Open both databases
+through the same Recoll configuration and compare ordered results and
+pins, including a phrase and the full selection. Before adopting a
+compacted index, exercise incremental updates and recovery on that copy.
+
 #### Failure and recovery qualification
 
 On an isolated VM, run from the installed Python directory. Use a real
@@ -570,9 +682,42 @@ and holds out their identities to check partial member updates.
 ```sh
 python3 qualify_local_capture.py CONFIG PRE_LOCAL_SAMPLE_DB SAMPLE_OBJECTS
 python3 qualify_local_delta.py CONFIG
+python3 qualify_local_fleet.py CONFIG
 python3 local_capture.py CONFIG scrub
 python3 local_capture.py CONFIG preflight
+python3 qualify_local_recovery.py CONFIG
 ```
+
+To exercise a genuine out-of-space error, add `--full-disk` to the
+first command inside a disposable systemd service with
+`TemporaryFileSystem=/tmp:rw,nosuid,nodev,size=96M,mode=1777` and
+`TMPDIR=/tmp`. Use only a small real sample. The drill fills the private
+tmpfs during publication, checks the old view and retries the pending
+receipt after releasing the space.
+
+The recovery exercise holds a shared lock for its duration. It hashes
+original inputs, streams the restricted checkpoint export directly to the
+controller verifier on the same VM, then reconstructs a fresh tree using
+hard links to the objects on that volume and the existing locator. It
+checks the reconstructed manifest without the export mount or cache.
+Allow time for sequential reads of the entire index and object store.
+This test leaves no backup or independent recovery receipt.
+
+Run the fleet exercise after two successive fleet captures with the same
+enrolled scopes. The latest must be complete and earlier deferred files
+must have arrived. Keep the original bootstrap configuration available
+for that test. It checks both receipts and the alarm thresholds against
+the real inventory. Missing backup and restore receipts are
+reported separately and do not prevent testing an excluded staging VM.
+
+The index checkpoint includes the local capture and index pointers when
+the writer has local receipts. A pending publication, missing pointer or
+divergent capture ID blocks checkpointing. For recovery, verify the
+controller's immutable object and raw-input sets against this generation.
+Preserve the path layout for index updates. Recreate the reader tree from
+the locator and objects with `local_archive.py LIBRARY publish DATABASE MOUNT`.
+Before reconnecting a writer, run the scrub, preflight, read-only tests
+and position-by-position search comparison against the restored files.
 
 The writer binds new receipts to the previous capture, profile hash and
 pinned reference. Resume with those same inputs. Earlier unbound pending

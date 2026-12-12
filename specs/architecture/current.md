@@ -377,19 +377,42 @@ to verified objects and atomically replaces the current generation. Its
 `serve` function checks pinned content before streaming. File publication
 precedes incremental index publication so readers can inspect a new file
 while search still sees the prior selection. The [readback tests](../../backup/test_local_archive.py)
-exercise the published archive under the reader account. The review reused
+exercise the published archive under the reader account. The review first reused
 the index, retained 16,795 entries and added one. Since December 12 the staging writer binds pending
 receipts to the parent, profiles and reference. New local identities retain
 member names even for a single changed file. Repeated publication can reuse
 verified inode signatures. Scrubs and pinned reads still hash content.
 The [operator](../../backup/archive_operator.py) and [status reader](../../backup/archive_status.py)
 expose separate capture, index and verified restore state. Single and batch
-citations read one generation's manifest. The [conversation reader](../../.bb/skills/agent-home-lab-search/scripts/conversations.py)
-derives provisional identities and normalized records on demand. It reports
-ties and parser failures and leaves original evidence available by pin.
-Scheduled fleet ingestion and independent encrypted recovery remain open.
+citations read one generation's manifest. The [inventory](../../.bb/skills/agent-home-lab-search/scripts/inventory.py)
+reports paths, pins and ties from the manifest. Agents inspect native files
+and neighboring records directly. This replaced the normalized turn reader
+on December 12 because role alone lost evidence of automated authorship.
+The staging writer can seed incremental collection from the latest
+imported fleet receipt, checking the source scopes and manifest digests.
+The [health job](../../backup/archive_health.py) checks receipt age,
+coverage, space and protection separately. The staged dashboard reads
+native files through the same authenticated browser protocol. The client
+keeps the leased route until the permanent index record identifies the
+fixed, digest-checked operator installation and local dashboard reader.
+A separate [storage drill](../research/2026-12-12-local-archive.md#december-12-storage-measurements)
+used Xapian compaction with stable document IDs and transparent Btrfs
+compression. The [probe](../../backup/qualify_archive_space.py) checks
+object hashes and models block reuse. Query order and historical links
+survived on the scratch copy. The working review still uses ext4.
+Unattended collection and independent encrypted recovery of the local
+format remain open.
 
-The production [member selection](../../backup/latest_search.py) keeps the newest
+In staging, [search_members](../../backup/latest_search.py) narrows the latest
+files to primary session streams, with a fallback for prompt-only and
+transcript-only sessions. Other members remain accessible by pin. The
+[query adapter](../../backup/archive_index.py) records each Recoll location's
+first position, filters the folder and orders hits by that position before
+paging. Paths break ties for files sharing one location. Ordinary folder
+listings remain alphabetical. The [order check](../../backup/qualify_search_order.py)
+compares the returned path and pin sequences with Recoll directly.
+
+The existing production release still keeps the newest
 Codex projection and rendered transcript alongside the native rollout. Claude
 tool results keep their own entries. A verified native transcript takes
 precedence over a prompt-only record for the same identity. For a prompt-only

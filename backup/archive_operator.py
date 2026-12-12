@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Install as review beside a private review.json on the operator host."""
+"""Install as review or operator beside its private, same-named JSON file."""
 import argparse
 import hashlib
 import json
@@ -13,7 +13,7 @@ import tempfile
 
 
 def route():
-    file = Path(__file__).with_name("review.json")
+    file = Path(__file__).with_suffix(".json")
     if file.is_symlink() or file.stat().st_uid != os.getuid() or file.stat().st_mode & 0o077:
         raise ValueError("Use a private, operator-owned route file")
     cfg = json.loads(file.read_bytes())

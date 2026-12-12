@@ -69,10 +69,10 @@ These are observed starting points. Check each file's actual shape. Inventory re
 
 | Source | Where to look |
 | --- | --- |
-| BB | Use `transcript.md` for readable turns and `events.json` for decisions preserved only in tool results. `createdAt` can be integer milliseconds. Inspect the keys of `thread.json` before relying on optional fields. |
+| BB | Search points to `events.json`. Use `transcript.md` as a readable companion. `createdAt` can be integer milliseconds. Inspect the keys of `thread.json` before relying on optional fields. |
 | Codex | Inspect `rollout.jsonl` or a singleton stream for native messages. In projections, check `table`, `row` and the embedded `item_json`. Distinguish an approval reviewer's copy of a request from the original conversation. |
 | Claude Code | Check singletons, `session.jsonl`, `transcript.jsonl` and subagents. A `prompt-history.jsonl` record with `display` may be all that survived. |
-| Goose | Start with `transcript.md` and session identity in `session.json`. Check request logs when tool payloads or omissions matter. |
+| Goose | Read the session JSONL and check identity in `session.json`. Check request logs when tool payloads or omissions matter. |
 | Gas City and worker records | Inspect `structured.json` for `structured_messages` and history continuity. A transcript descriptor may contain only metadata. Recorder `records.jsonl` rows can contain a separate question and answer. |
-| T3 Code | In `messages.jsonl`, inspect `role`, `created_at` and JSON-decoded `payload_json`. Thread metadata and checkpoints can share the directory. |
+| T3 Code | In `messages.jsonl`, check `role` and `created_at`. Decode `payload_json` and check `createdBy` and `creationSource` before attributing messages. Thread metadata and checkpoints can share the directory. |
 | Pi, Spork and VS Code | Check Pi's `message.role` and `message.content`, Spork role/content arrays and VS Code's `requests`. Compare rendered views against native records before combining counts. |

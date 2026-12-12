@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Search and inspect the local archive review from an enrolled operator host."""
+"""Search and inspect native archive files from an enrolled operator host."""
 import argparse
 from datetime import datetime, timezone
 import hashlib
@@ -62,7 +62,22 @@ def route():
     return url, collection, ssh
 
 
-def review():
+def operator():
+    # A production installation is a fixed local path. Registry data may
+    # attest its digest, never choose an executable on the operator's Mac.
+    service_spec = service(registry_reader(), "agent-session-search")
+    resources = service_spec["resources"]
+    if "local_archive" in resources:
+        route = resources["local_archive"]
+        if (service_spec["lifecycle"] != "active" or route["protocol"] != 1
+                or route["dashboard_local"] is not True):
+            raise ValueError("The production archive installation is incomplete.")
+        command = Path.home() / ".config/home-lab/agent-archive/operator"
+        if (command.resolve(strict=True) != command or not command.is_file()
+                or command.stat().st_uid != os.getuid() or command.stat().st_mode & 0o022
+                or hashlib.sha256(command.read_bytes()).hexdigest() != route["operator_sha256"]):
+            raise ValueError("Untrusted production archive operator.")
+        return command, None
     data = subprocess.check_output([sys.executable, registry_reader(), "list",
                                     "--capability", "agent-session-archive-staging"])
     active = [row["spec"]["resources"] for row in json.loads(data)["services"]
@@ -97,10 +112,10 @@ def linked(result, offset, url=None, collection=None):
 
 
 def local(args):
-    command, expiry = review()
+    command, expiry = operator()
     call = [str(command), *sys.argv[1:]]
-    if args.op in ("inventory", "turns"):
-        script = Path(__file__).with_name("conversations.py").read_text()
+    if args.op == "inventory":
+        script = Path(__file__).with_name("inventory.py").read_text()
         os.execv(command, [str(command), "exec", "python3", "-I", "-c", script, json.dumps(vars(args))])
     if args.op in ("read", "exec", "list", "preview"):
         # Preserve stdin for scripts, binary stdout, and tool exit codes (including rg 1).
@@ -115,14 +130,23 @@ def local(args):
     if reply.returncode:
         sys.exit(f"Local archive {args.op} failed (exit {reply.returncode}). No fallback was attempted.")
     result = json.loads(reply.stdout)
+    if args.op == "status" and expiry is None:
+        observed = result["last_observed"]
+        if "review_only" in observed:
+            observed["local"] = observed.pop("review_only")
     if args.op in ("search", "cite"):
+        if expiry is None:
+            # The dashboard now serves this same library, including local-only pins.
+            for hit in result["entries"]:
+                hit["dashboard"] = True
         try:
             url, collection, _ = dashboard()
         except (ValueError, KeyError, OSError, subprocess.SubprocessError):
             print("Dashboard citation metadata unavailable. Use the path and pin.", file=sys.stderr)
             url = collection = None
         result = linked(result, getattr(args, "offset", 0), url, collection)
-    print(json.dumps(dict(result, archive="local-review", lease_expiry=expiry)))
+    print(json.dumps(dict(result, archive="local-review" if expiry else "local-production",
+                          lease_expiry=expiry)))
 
 
 def main():
@@ -140,12 +164,7 @@ def main():
     ops.add_parser("status", help="Local archive size, latest observation times and review expiry")
     inventory = ops.add_parser("inventory", help="Emit all paths, provisional identities and version pins")
     inventory.add_argument("--summary", action="store_true")
-    inventory.add_argument("--inspect", action="store_true", help="Decode supported streams and count parser gaps")
     inventory.add_argument("--provider", help="Restrict inventory to one provider folder")
-    turns = ops.add_parser("turns", help="Stream supported messages from an exact local version")
-    turns.add_argument("path")
-    turns.add_argument("pin")
-    turns.add_argument("--role", help="Only emit turns with this role")
     listing = ops.add_parser("list", help="Browse a local archive folder")
     listing.add_argument("path", nargs="?", default="/")
     listing.add_argument("--offset", type=int, default=0)

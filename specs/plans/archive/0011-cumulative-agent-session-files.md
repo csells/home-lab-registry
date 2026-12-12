@@ -4,7 +4,7 @@ The [local working archive](../0013-local-agent-archive.md) supersedes the
 Drive-first serving design and the restriction on a persistent plaintext
 working tree below. Keep the existing production reader and encrypted
 recovery path through verification and cutover. The collection, history,
-identity and coverage requirements here still apply.
+identity and coverage requirements here still apply. The [December 12 selection](../../research/2026-12-12-local-archive.md#december-12-simplification) limits staged discovery to primary content. Earlier counts include supplementary files still available by path and digest.
 
 Status: finished with a remainder, reconciled 2026-12-12 UTC. Production
 searches the migrated Recoll index, applies daily receipts unattended and

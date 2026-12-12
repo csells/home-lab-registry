@@ -1,0 +1,14 @@
+[Unit]
+Description=Capture agent session changes and refresh the local search index
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=archive-writer
+WorkingDirectory=/opt/agent-conversation-archive
+UMask=0027
+PrivateTmp=yes
+NoNewPrivileges=yes
+ExecStart=/usr/bin/python3 -B local_capture.py /etc/agent-conversation-archive/local.json capture
+ExecStart=/usr/bin/python3 -B local_capture.py /etc/agent-conversation-archive/local.json index

@@ -22,6 +22,19 @@ NAME = "agent-session-search-checkpoint.tar"
 
 def members(work):
     files = [work / n for n in ("profiles.json", "reference.json", "config/recoll.conf")]
+    capture = work / "local-capture.json"
+    index = work / "local-index.json"
+    if (work / "pending").exists():
+        raise ValueError("Cannot checkpoint a pending publication")
+    with closing(sqlite3.connect((work / "locations.db").as_uri() + "?mode=ro", uri=True)) as db:
+        local = {row[0] for row in db.execute("SELECT snapshot FROM attestations WHERE proof='local'")}
+    if local or capture.exists() or index.exists():
+        key = json.loads(capture.read_bytes())["capture"]
+        if key not in local or key != json.loads(index.read_bytes())["capture"]:
+            raise ValueError("Cannot checkpoint an index behind the local capture")
+        # The controller collects original inputs and the immutable object
+        # store separately. Preserve the matching heads alongside SQLite.
+        files.extend((capture, index))
     for n in ("daily-marker-reference.json", "config/mimemap", "config/mimeconf", "config/ptrans",
               "config/backends", "config/mimeview"):
         if (work / n).is_file():

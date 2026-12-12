@@ -1,0 +1,9 @@
+[Unit]
+Description=Collect agent sessions daily and catch up after downtime
+
+[Timer]
+OnCalendar=daily
+Persistent=true
+
+[Install]
+WantedBy=timers.target

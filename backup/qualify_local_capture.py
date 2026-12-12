@@ -5,6 +5,7 @@ exporter configuration. Only the exporter inputs and reference data are read.
 Use a dedicated, replayable read-only exporter, never a live side-effecting hook.
 """
 import argparse
+import errno
 import json
 import linecache
 import os
@@ -43,7 +44,50 @@ def refuse(action, expected):
         raise AssertionError("Missing refusal: " + expected)
 
 
-def qualify(config, database, objects):
+def full_disk(cfg):
+    """Use only the caller's small, disposable tmpfs. Never fill the host filesystem."""
+    work, library = Path(cfg["work"]), Path(cfg["library"])
+    tmp = Path(tempfile.gettempdir()).resolve()
+    is_tmpfs = any(line.split()[4] == str(tmp) and " - tmpfs " in line
+                   for line in Path("/proc/self/mountinfo").read_text().splitlines())
+    if (not is_tmpfs or shutil.disk_usage(tmp).total > 128 * 1024**2
+            or not work.is_relative_to(tmp) or not library.is_relative_to(tmp)):
+        raise ValueError("Run with a private tmpfs of at most 128 MiB as TMPDIR")
+    before = (library / "current").resolve(strict=True)
+    pointer = (work / "local-capture.json").read_bytes()
+    # The writer has verified and staged this receipt. Leave no room for a
+    # new tree. Close the filler even if the exercise fails unexpectedly.
+    with tempfile.TemporaryFile(dir=tmp) as filler:
+        filled = False
+
+        def exhaust(frame, event, arg):
+            nonlocal filled
+            if frame.f_code == publish.__code__ and event == "line":
+                if linecache.getline(frame.f_code.co_filename, frame.f_lineno).strip().startswith("generation = Path("):
+                    os.posix_fallocate(filler.fileno(), 0, shutil.disk_usage(tmp).free)
+                    filled = True
+            return exhaust
+
+        try:
+            sys.settrace(exhaust)
+            run(cfg, "capture")
+        except OSError as exc:
+            if not filled or exc.errno != errno.ENOSPC:
+                raise
+        else:
+            raise AssertionError("Expected ENOSPC during publication")
+        finally:
+            sys.settrace(None)
+    key = (work / "pending/id").read_text()
+    if ((library / "current").resolve(strict=True) != before
+            or (work / "local-capture.json").read_bytes() != pointer):
+        raise AssertionError("Failed publication changed the previous view")
+    if run(cfg, "capture")["capture"] != key or verify_checkpoint(work, library, scrub=True)[0] != key:
+        raise AssertionError("Recovery lost the verified pending input")
+    print("Verified full disk refusal, preserved view and pending receipt replay")
+
+
+def qualify(config, database, objects, *, exhaust=False):
     with tempfile.TemporaryDirectory() as folder:
         root = Path(folder).resolve()
         work, library = root / "work", root / "library"
@@ -77,6 +121,8 @@ def qualify(config, database, objects):
         shutil.copyfile(work / "local-capture.json", stale / "local-capture.json")
         refuse(lambda: verify_checkpoint(stale, library), "discard a retained observation")
         print("Rejected stale locator")
+        if exhaust:
+            full_disk(cfg)
         obj = next(p for p in (library / "objects").iterdir() if len(p.name) == 64
                    and p.stat().st_nlink > 1 and p.stat().st_size)
         obj.chmod(0o640)
@@ -96,6 +142,8 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     for arg in ("config", "database", "objects"):
         parser.add_argument(arg, type=Path)
+    parser.add_argument("--full-disk", action="store_true")
     args = parser.parse_args()
     os.umask(0o027)
-    qualify(json.loads(args.config.read_bytes()), args.database.resolve(), args.objects.resolve())
+    qualify(json.loads(args.config.read_bytes()), args.database.resolve(), args.objects.resolve(),
+            exhaust=args.full_disk)

@@ -14,7 +14,7 @@ import tempfile
 
 from archive_index import HEX, REPO
 from index_archive_receipts import checked, component, file_digest
-from latest_search import observations, publish_latest, select_latest
+from latest_search import observations, publish_latest, search_members
 from local_archive import check_history, file_under, publish
 from prompt_history import location
 from receive_search_receipt import register_sources, require_populated_index
@@ -44,6 +44,27 @@ def mapping(config, profiles):
                 profiles=hashlib.sha256(json.dumps(profiles, sort_keys=True).encode()).hexdigest())
 
 
+def bootstrap_checkpoint(work, seed, source):
+    """Continue the latest imported fleet capture without skipping an unimported delta."""
+    directory = Path(seed["directory"]).resolve(strict=True)
+    with closing(sqlite3.connect((work / "locations.db").as_uri() + "?mode=ro", uri=True)) as db:
+        latest = db.execute("""
+            SELECT a.snapshot, a.manifest FROM attestations a JOIN publications p USING(snapshot)
+            WHERE a.proof='capture' ORDER BY p.stamp DESC, a.snapshot DESC LIMIT 1
+        """).fetchone()
+    if not latest or latest[0] != seed["snapshot"]:
+        raise ValueError("Bootstrap must match the latest imported capture")
+    receipt = checked((directory / "capture.json").read_bytes(), latest[1])
+    name = component(source["id"])
+    prior = receipt["sources"][name]
+    if (receipt["schema"], receipt["archive"], prior["kind"], prior["scope"]) != (
+            1, REPO, source["kind"], source["scope"]):
+        raise ValueError("Bootstrap archive or source scope mismatch")
+    payload = (directory / name / "manifest.json").read_bytes()
+    checked(payload, prior["sha256"])
+    return payload
+
+
 def collect(work, config, profiles):
     sources = config["sources"]
     if not sources or len({s["id"] for s in sources}) != len(sources):
@@ -55,6 +76,9 @@ def collect(work, config, profiles):
         import fleet_inventory
         inventory = fleet_inventory.discover(config["producer_inventory"])
         fleet_inventory.validate_sources(inventory, (s["id"] for s in sources))
+        problems = fleet_inventory.problems(inventory, {s["id"] for s in sources})
+        if problems:
+            raise ValueError("Incomplete producer coverage: " + ", ".join(problems))
     pointer = work / "local-capture.json"
     prior = {}
     parent = None
@@ -74,6 +98,7 @@ def collect(work, config, profiles):
         incoming = staged / ROOT.name
         incoming.mkdir(parents=True)
         descriptions = {}
+        seeded = []
         for source in sources:
             name = component(source["id"])
             if profiles[name]["kind"] != source["kind"]:
@@ -87,6 +112,9 @@ def collect(work, config, profiles):
                 if previous and (previous["scope"], previous["kind"]) == (scope, source["kind"]):
                     checkpoint = (base / name / "manifest.json").read_bytes()
                     checked(checkpoint, previous["sha256"])
+                elif config.get("bootstrap"):
+                    checkpoint = bootstrap_checkpoint(work, config["bootstrap"], source)
+                    seeded.append(name)
             print(f"Collecting {name}", flush=True)
             collect_one(source, incoming, checkpoint)
             manifest = incoming / name / "manifest.json"
@@ -98,6 +126,8 @@ def collect(work, config, profiles):
                        mapping=mapping(config, profiles), parent=parent)
         if inventory is not None:
             receipt["producer_inventory"] = inventory
+        if seeded:
+            receipt["bootstrap"] = dict(snapshot=config["bootstrap"]["snapshot"], sources=seeded)
         save(incoming / "capture.json", receipt)
         (staged / "id").write_text(file_digest(incoming / "capture.json"))
         staged.rename(work / "pending")
@@ -230,7 +260,7 @@ def preflight(work, config, key):
         if db.execute("PRAGMA integrity_check").fetchall() != [("ok",)]:
             raise ValueError("Locator integrity check failed")
         db.row_factory = sqlite3.Row
-        wanted = {(r["path"], r["hash"], r["bytes"]) for r in select_latest(observations(db))}
+        wanted = {(r["path"], r["hash"], r["bytes"]) for r in search_members(observations(db))}
         actual = {tuple(r) for r in db.execute("SELECT path,hash,bytes FROM search_files")}
         if wanted != actual:
             raise ValueError("Indexed pins do not match this capture")

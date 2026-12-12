@@ -1,0 +1,13 @@
+[Unit]
+Description=Check local archive coverage, freshness and recovery
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=archive-writer
+WorkingDirectory=/opt/agent-conversation-archive
+UMask=0077
+NoNewPrivileges=yes
+PrivateTmp=yes
+ExecStart=/usr/bin/python3 -B archive_health.py /etc/agent-conversation-archive/local.json

@@ -16,7 +16,16 @@ def status(work):
         fields = ("stamp", "capture")
         if name == "capture":
             fields += ("unclassified", "sources")
-        return {k: data[k] for k in fields}
+        result = {k: data[k] for k in fields}
+        if name in ("backup", "verified-restore"):
+            protected = db.execute("""
+                SELECT p.stamp FROM publications p JOIN attestations a USING(snapshot)
+                WHERE a.proof='local' AND p.snapshot=? AND a.manifest=p.snapshot
+            """, (data["capture"],)).fetchone()
+            if not protected:
+                raise ValueError("Protection receipt references an unknown capture")
+            result["capture_stamp"] = protected[0]
+        return result
 
     with (work / "locations.lock").open("r") as lock:
         try:
@@ -37,7 +46,7 @@ def status(work):
                         writer_busy=busy, pending=pending, capture=captured, index=indexed,
                         index_matches_capture=bool(not busy and not pending and captured and indexed and
                                                    indexed["capture"] == captured["capture"]),
-                        verified_restore=receipt("verified-restore"))
+                        backup=receipt("backup"), verified_restore=receipt("verified-restore"))
 
 
 if __name__ == "__main__":
