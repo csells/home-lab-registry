@@ -12,8 +12,9 @@ The rollback bundle added failed-stop recovery to the release that served the
 At its activation all three platform processes ran the staged bundle,
 authenticated catalog and allocator reads passed, the allocator configuration
 digest matched and a production lease was acquired, renewed and released.
-A replacement Linux pool now fits on its host's existing storage after the
-2026-12-12 guest cleanup. Two OpenBao checks remain conditional below.
+A replacement Linux pool was added and verified with a real lease on
+2026-12-12; its move to new storage is open. Two OpenBao checks remain
+conditional below.
 
 ## Carried from archived plans
 
@@ -176,19 +177,26 @@ still applies to a stale ledger row.
   one Linux pool and the Apple slot. A lease on the retained pool passed
   acquisition, renewal and release. The registry records both retirements
   on 2026-12-12 UTC.
-- [ ] Add the replacement Linux pool. The owner chose a host unaffected by the
+- [x] Add the replacement Linux pool. The owner chose a host unaffected by the
   production host's L1TF exposure. On the first check (2026-12-12 UTC) its only
   lease-capable thin pool had more guest disk provisioned than its size, and
   the allocator counts provisioned size, so admission would have refused every
   lease. The owner then reviewed that host's guests the same day: six unused
   guests were deleted after verified archives on another machine, and one
   production guest's disk was shrunk offline with its service reverified.
-  Provisioned guest disk is now well below the pool's size, so a small pool
-  fits without waiting for the new NVMe. Nothing is created yet. Use a free
-  guest range, scoped credentials and a disk reserve, protect existing guests,
-  and verify acquisition, renewal and release with a real lease. Move the pool
-  to the new NVMe once it is installed. The allocator record identifies the
-  host and proposed range.
+  The pool was then built on the existing thin pool, mirroring the retained
+  pool: a free 64-ID guest range, a template installed by
+  `lab-allocator --install-images` from the pinned lease image, provisioning
+  and audit tokens whose effective permissions grant nothing on existing
+  guests, a forced-command inventory helper, and every existing guest
+  protected. Its reserves are larger than the retained pool's because the host
+  runs production: a 50 GiB storage floor and a 16 GiB memory floor plus 32 GiB
+  held for model-serving growth. After one allocator restart all three platform
+  processes were active and capabilities listed the pool. A 512 MiB lease was
+  acquired on the new pool, ready in about a minute, reached over SSH,
+  renewed and released; its guest and disk were removed and the template was
+  intact.
+  - [ ] Move the pool's storage to the new NVMe once it is installed.
 
 ## Deferred verification
 

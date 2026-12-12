@@ -10,7 +10,7 @@ the public repository and this index.
 | Plan | Current state |
 | --- | --- |
 | [0005 Inventory coverage and change delivery](0005-inventory-coverage-and-change-delivery.md) | Production verified the catalog feed, six guest streams and event delivery on five collectors. Nineteen runtime publishers are enrolled. The user-service publisher, whose candidate passed staging, remains the closing check. |
-| [0009 Production platform verification](0009-production-platform-verification.md) | Production release `4c6b4959` verified concurrent archive searches and pinned downloads. The former pool and primary slot are retired. A replacement Linux pool now fits on its host after the 2026-12-12 guest cleanup. Two conditional OpenBao checks remain. |
+| [0009 Production platform verification](0009-production-platform-verification.md) | Production release `4c6b4959` verified concurrent archive searches and pinned downloads. The former pool and primary slot are retired. A replacement Linux pool passed a real lease on 2026-12-12; moving it to new storage is open. Two conditional OpenBao checks remain. |
 | [0011 Cumulative agent session files](0011-cumulative-agent-session-files.md) | The migrated production index applied a daily receipt unattended. Scoped searches and pinned Drive reads passed. Source coverage, recovery from missed or interrupted publication and recurring checkpoints remain open. |
 | [0013 Local agent archive](0013-local-agent-archive.md) | Staging reused the index and verified all catalogued revisions, direct reads and an incremental update. Fleet collection, cross-provider evidence, browser checks and independent encrypted recovery remain open. |
 
