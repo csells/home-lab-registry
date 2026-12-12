@@ -55,7 +55,13 @@ fn a_request_may_name_any_well_formed_recipe_and_the_controller_checks_enrollmen
                         "recipe":"cachyos-desktop-amd64"});
     let request = AcquireRequest::parse(&input, true).unwrap();
     assert_eq!(request.preferred_recipe(), "cachyos-desktop-amd64");
-    for bad in [json!("Bad Recipe"), json!(""), json!("-lead"), json!(7), json!("a".repeat(65))] {
+    for bad in [
+        json!("Bad Recipe"),
+        json!(""),
+        json!("-lead"),
+        json!(7),
+        json!("a".repeat(65)),
+    ] {
         input["recipe"] = bad;
         assert_eq!(
             AcquireRequest::parse(&input, true).unwrap_err().code(),

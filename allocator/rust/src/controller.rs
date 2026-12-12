@@ -44,6 +44,30 @@ pub(crate) fn now() -> f64 {
         .as_secs_f64()
 }
 
+/// The slot and every slot of its host pool.
+pub(crate) fn same_pool(slots: &BTreeMap<String, Slot>, slot: &str) -> Vec<String> {
+    match slots.get(slot).and_then(|bound| bound.pool.as_ref()) {
+        Some(pool) => slots
+            .iter()
+            .filter(|(_, other)| other.pool.as_ref() == Some(pool))
+            .map(|(id, _)| id.clone())
+            .collect(),
+        None => vec![slot.to_owned()],
+    }
+}
+
+/// The slot and, for a pool slot, every pool slot on the same node.
+pub(crate) fn same_host(slots: &BTreeMap<String, Slot>, slot: &str) -> Vec<String> {
+    match slots.get(slot).filter(|bound| bound.pool.is_some()) {
+        Some(bound) => slots
+            .iter()
+            .filter(|(_, other)| other.pool.is_some() && other.node == bound.node)
+            .map(|(id, _)| id.clone())
+            .collect(),
+        None => vec![slot.to_owned()],
+    }
+}
+
 fn conflict() -> Rejected {
     Rejected::new(
         "request_key_conflict",
@@ -252,7 +276,7 @@ impl Controller {
                     continue;
                 }
                 pools.insert(pool.clone());
-                let leased = self.host_slots(id).iter().filter(|other| busy.contains(*other)).count();
+                let leased = same_pool(&self.slots, id).iter().filter(|other| busy.contains(*other)).count();
                 let observation = self.provider.call(json!({"action":"capabilities","slot_id":id,
                     "host_leases":self.host_leases(id)?}));
                 match observation {
@@ -283,7 +307,7 @@ impl Controller {
             if let Some(pool) = &slot.pool
                 && pools.insert(pool.clone())
             {
-                let leased = self.host_slots(id).len();
+                let leased = same_pool(&self.slots, id).len();
                 slots.push(json!({"id":pool,"recipe":slot.recipe,"active_leases":leased,
                     "admission":"full"}));
             }
@@ -346,21 +370,14 @@ impl Controller {
             .map_or_else(|| name.to_owned(), |(id, _)| id.clone())
     }
 
-    /// The slot itself and, for a host pool, every slot of that pool.
+    /// The slot itself and, for a host pool, every pool slot on its node:
+    /// pools on one node share its capacity.
     fn host_slots(&self, slot: &str) -> Vec<String> {
-        match self.slots.get(slot).and_then(|bound| bound.pool.as_ref()) {
-            Some(pool) => self
-                .slots
-                .iter()
-                .filter(|(_, other)| other.pool.as_ref() == Some(pool))
-                .map(|(id, _)| id.clone())
-                .collect(),
-            None => vec![slot.to_owned()],
-        }
+        same_host(&self.slots, slot)
     }
 
-    /// Active leases of the slot's host pool, keyed by their guest ID, so the
-    /// provider can count what each holds before the host shows it.
+    /// Active leases of every pool on the slot's node, keyed by their guest ID,
+    /// so the provider can count what each holds before the host shows it.
     pub(crate) fn host_leases(&self, slot: &str) -> Result<Value, Rejected> {
         let mut leases = serde_json::Map::new();
         if self.slots.get(slot).and_then(|bound| bound.pool.as_ref()).is_none() {
@@ -374,7 +391,7 @@ impl Controller {
                     WHERE slot_id=? AND phase!='released'",
                     [&id],
                     |row| {
-                        Ok(json!({"requirements":row.get::<_, String>(0)?,
+                        Ok(json!({"slot_id":id,"requirements":row.get::<_, String>(0)?,
                             "allocated_disk_mib":row.get::<_, Option<i64>>(1)?,
                             "pending_disk_mib":row.get::<_, Option<i64>>(2)?,
                             "phase":row.get::<_, String>(3)?}))
@@ -1197,9 +1214,39 @@ fn validate_dependencies(value: &Value) -> Result<(), Rejected> {
 
 #[cfg(test)]
 mod tests {
-    use super::replay_matches;
-    use crate::{AcquireRequest, protocol::LINUX};
+    use super::{replay_matches, same_host, same_pool};
+    use crate::{AcquireRequest, ProviderKind, Slot, protocol::LINUX};
     use serde_json::json;
+    use std::collections::BTreeMap;
+
+    fn slot(node: &str, pool: Option<&str>, guest: &str) -> Slot {
+        Slot {
+            identity: String::new(),
+            recipe: LINUX.into(),
+            user: "lease-task".into(),
+            host_key: None,
+            name: None,
+            node: node.into(),
+            guest_id: guest.into(),
+            kind: ProviderKind::Dynamic,
+            pool: pool.map(str::to_owned),
+        }
+    }
+
+    #[test]
+    fn pools_on_one_node_share_capacity_but_count_their_own_leases() {
+        let slots = BTreeMap::from([
+            ("deb-1".to_owned(), slot("a", Some("deb"), "1")),
+            ("deb-2".to_owned(), slot("a", Some("deb"), "2")),
+            ("cachy-3".to_owned(), slot("a", Some("cachy"), "3")),
+            ("far-4".to_owned(), slot("b", Some("far"), "4")),
+            ("apple".to_owned(), slot("a", None, "apple-workspace")),
+        ]);
+        assert_eq!(same_host(&slots, "deb-1"), ["cachy-3", "deb-1", "deb-2"]);
+        assert_eq!(same_pool(&slots, "deb-1"), ["deb-1", "deb-2"]);
+        assert_eq!(same_host(&slots, "far-4"), ["far-4"]);
+        assert_eq!(same_host(&slots, "apple"), ["apple"]);
+    }
 
     #[test]
     fn retries_are_bound_to_exact_task_inputs() {

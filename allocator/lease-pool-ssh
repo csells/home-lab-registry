@@ -7,8 +7,8 @@
 set -f
 helper="${0%/*}/export_pool_disk.pl"
 # Optional pinned template arguments enable image installs:
-# FIRST LAST STORAGE [TEMPLATE NAME UUID BRIDGE]
-case "$#" in 3|7) ;; *) exit 64 ;; esac
+# FIRST LAST STORAGE [TEMPLATE NAME UUID BRIDGE [display=serial0|std|virtio]]
+case "$#" in 3|7) ;; 8) case "$8" in display=serial0|display=std|display=virtio) ;; *) exit 64 ;; esac ;; *) exit 64 ;; esac
 first=$1 last=$2 store=$3
 shift 3
 pins="$*"

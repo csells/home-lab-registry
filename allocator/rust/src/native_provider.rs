@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 use crate::{
     ProviderKind, Rejected, Slot,
     capacity::{Capacity, Commitment, Observation, Pool},
-    protocol::{APPLE, LINUX, public_key},
+    protocol::{APPLE, LINUX, public_key, recipe_name},
     provider::unavailable,
     proxmox::{
         ControllerVm, CudaDevice, GuestPin, Proxmox, TaskKind, api_id,
@@ -122,6 +122,65 @@ fn reservations(request: &Value) -> Result<[i64; 2], Rejected> {
     Ok(values)
 }
 
+/// The recipe a host pool offers. Pools default to the Debian lease recipe.
+pub(crate) fn pool_recipe(definition: &Value) -> Result<String, Rejected> {
+    match &definition["recipe"] {
+        Value::Null => Ok(LINUX.to_owned()),
+        Value::String(name) if recipe_name(name) && name != APPLE => Ok(name.clone()),
+        _ => Err(invalid()),
+    }
+}
+
+/// The guest IDs of every host pool on each Proxmox node. Pools on one node
+/// share its capacity, so they must agree on its capacity settings, keep
+/// their guest ranges apart and keep every template outside all of them.
+pub(crate) fn host_groups(
+    pools: &serde_json::Map<String, Value>,
+) -> Result<BTreeMap<String, BTreeSet<String>>, Rejected> {
+    let mut groups: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    let mut capacity: BTreeMap<String, &Value> = BTreeMap::new();
+    let mut templates: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for (name, definition) in pools {
+        let valid_name = (1..=20).contains(&name.len())
+            && name.as_bytes()[0].is_ascii_lowercase()
+            && name.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit());
+        let range = &definition["guest_ids"];
+        let (Some(first), Some(last)) = (range["first"].as_u64(), range["last"].as_u64()) else {
+            return Err(invalid());
+        };
+        if !valid_name || first < 100 || last < first || last - first >= 64 || last > 999_999_999 {
+            return Err(invalid());
+        }
+        let node = definition["proxmox"]["node"].as_str().ok_or_else(invalid)?;
+        if *capacity.entry(node.to_owned()).or_insert(&definition["capacity"]) != &definition["capacity"] {
+            return Err(invalid());
+        }
+        let guests = groups.entry(node.to_owned()).or_default();
+        for id in first..=last {
+            if !guests.insert(id.to_string()) {
+                return Err(invalid());
+            }
+        }
+        if let Some(template) = api_id(&definition["dynamic"]["template_id"]) {
+            templates.entry(node.to_owned()).or_default().push(template);
+        }
+    }
+    for (node, ids) in &templates {
+        if ids.iter().any(|id| groups[node].contains(id)) {
+            return Err(invalid());
+        }
+    }
+    Ok(groups)
+}
+
+/// What a pool lease commits: its requirements over its own pool's default,
+/// which the provider attaches for leases of a sibling pool on the node.
+pub(crate) fn lease_shape(default: Shape, row: &Value) -> Shape {
+    row.get("default_shape")
+        .and_then(|value| serde_json::from_value(value.clone()).ok())
+        .unwrap_or(default)
+}
+
 pub(crate) fn verify_requirements(
     requirements: &Value,
     offers: &Value,
@@ -223,25 +282,23 @@ impl NativeProvider {
             if pools.len() > 8 {
                 return Err(invalid());
             }
+            let groups = host_groups(pools)?;
             for (name, definition) in pools {
-                let valid_name = (1..=20).contains(&name.len())
-                    && name.as_bytes()[0].is_ascii_lowercase()
-                    && name.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit());
+                let recipe = pool_recipe(definition)?;
+                let node = definition["proxmox"]["node"].as_str().ok_or_else(invalid)?;
+                let shared = &groups[node];
                 let range = &definition["guest_ids"];
-                let (Some(first), Some(last)) = (range["first"].as_u64(), range["last"].as_u64())
-                else {
-                    return Err(invalid());
-                };
-                if !valid_name || first < 100 || last < first || last - first >= 64 || last > 999_999_999 {
-                    return Err(invalid());
-                }
-                let guests = (first..=last).map(|id| id.to_string()).collect::<BTreeSet<_>>();
-                let mut pool_nodes = BTreeSet::new();
-                for guest in &guests {
+                let (first, last) = (
+                    range["first"].as_u64().ok_or_else(invalid)?,
+                    range["last"].as_u64().ok_or_else(invalid)?,
+                );
+                for guest in (first..=last).map(|id| id.to_string()) {
                     let mut expanded = definition.clone();
                     expanded["proxmox"]["guest_id"] = json!(guest);
-                    let slot = ProviderSlot::open(&expanded, Some((name, &guests)))?;
-                    pool_nodes.insert(slot.descriptor.node.clone());
+                    let slot = ProviderSlot::open(&expanded, Some((name, shared, &recipe)))?;
+                    if slot.descriptor.node != node {
+                        return Err(invalid());
+                    }
                     let id = format!("{name}-{guest}");
                     if slots.contains_key(&id)
                         || !claimed.insert((slot.descriptor.node.clone(), guest.clone()))
@@ -249,9 +306,6 @@ impl NativeProvider {
                         return Err(invalid());
                     }
                     slots.insert(id, slot);
-                }
-                if pool_nodes.len() != 1 {
-                    return Err(invalid());
                 }
             }
         }
@@ -276,7 +330,8 @@ impl NativeProvider {
         })
     }
 
-    pub fn call(&self, request: Value) -> Result<Value, Rejected> {
+    pub fn call(&self, mut request: Value) -> Result<Value, Rejected> {
+        self.attach_lease_shapes(&mut request);
         let action = request["action"].as_str().ok_or_else(unknown_action)?;
         match action {
             "controller-generation" => {
@@ -317,8 +372,38 @@ impl NativeProvider {
     }
 }
 
+impl NativeProvider {
+    /// Pools on one node share capacity, so the controller passes the leases
+    /// of every pool there. Each is committed at its own pool's default shape.
+    fn attach_lease_shapes(&self, request: &mut Value) {
+        let Some(rows) = request.get_mut("host_leases").and_then(Value::as_object_mut) else {
+            return;
+        };
+        for row in rows.values_mut() {
+            let scope = row["slot_id"]
+                .as_str()
+                .and_then(|id| self.slots.get(id))
+                .and_then(|slot| match &slot.worker {
+                    Worker::Linux(host) => match &host.mode {
+                        LinuxMode::Dynamic(scope) => Some(scope.default),
+                        LinuxMode::Fixed { .. } => None,
+                    },
+                    Worker::Tart(_) => None,
+                });
+            if let Some(shape) = scope {
+                row["default_shape"] = json!(shape);
+            }
+        }
+    }
+}
+
 impl ProviderSlot {
-    fn open(definition: &Value, pool: Option<(&String, &BTreeSet<String>)>) -> Result<Self, Rejected> {
+    fn open(
+        definition: &Value,
+        pool: Option<(&String, &BTreeSet<String>, &String)>,
+    ) -> Result<Self, Rejected> {
+        let recipe = pool.map_or(LINUX, |(_, _, recipe)| recipe.as_str()).to_owned();
+        let pool = pool.map(|(name, guests, _)| (name, guests));
         let user = config_text(definition, "guest_user")?.to_owned();
         let (mut identity, descriptor, worker) = if let Some(config) = definition.get("tart") {
             let worker = Tart::open(config)?;
@@ -404,9 +489,14 @@ impl ProviderSlot {
             if let Some(device) = &cuda {
                 identity.push(json!(device));
             }
+            // A slot's binding includes a recipe other than the default, so
+            // re-enrolling a pool under another recipe cannot adopt its leases.
+            if recipe != LINUX {
+                identity.push(json!({"recipe":recipe}));
+            }
             let descriptor = Slot {
                 identity: String::new(),
-                recipe: LINUX.to_owned(),
+                recipe,
                 user: user.clone(),
                 host_key,
                 name,
@@ -642,7 +732,7 @@ impl Linux {
             return Ok(leases);
         };
         for (guest, row) in rows {
-            let shape = scope.default.for_request(&row["requirements"])?;
+            let shape = lease_shape(scope.default, row).for_request(&row["requirements"])?;
             let recorded = ["allocated_disk_mib", "pending_disk_mib"]
                 .iter()
                 .filter_map(|key| row[*key].as_i64())
@@ -1086,5 +1176,64 @@ fn apple(tart: &Tart, action: &str, id: &str, request: &Value) -> Result<Value, 
             Ok(json!(host_key))
         }
         _ => Err(unknown_action()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{host_groups, lease_shape, pool_recipe};
+    use crate::proxmox_dynamic::Shape;
+    use serde_json::json;
+
+    fn pool(node: &str, first: u64, last: u64, template: u64) -> serde_json::Value {
+        json!({"guest_ids":{"first":first,"last":last},
+            "proxmox":{"node":node},
+            "capacity":{"storage":"local-lvm","minimum_storage_mib":20480},
+            "dynamic":{"template_id":template}})
+    }
+
+    #[test]
+    fn a_pool_names_its_recipe_and_defaults_to_debian() {
+        assert_eq!(pool_recipe(&json!({})).unwrap(), "debian13-amd64");
+        assert_eq!(
+            pool_recipe(&json!({"recipe":"cachyos-desktop-amd64"})).unwrap(),
+            "cachyos-desktop-amd64"
+        );
+        for bad in [json!("macos-xcode-arm64"), json!("Bad"), json!(3)] {
+            assert!(pool_recipe(&json!({"recipe":bad})).is_err());
+        }
+    }
+
+    #[test]
+    fn pools_on_one_node_share_one_guest_set() {
+        let pools = json!({"debian":pool("a",3500,3531,3499),"cachy":pool("a",3532,3563,3498),
+            "other":pool("b",3200,3201,3199)});
+        let groups = host_groups(pools.as_object().unwrap()).unwrap();
+        assert_eq!(groups["a"].len(), 64);
+        assert!(groups["a"].contains("3500") && groups["a"].contains("3563"));
+        assert_eq!(groups["b"].len(), 2);
+    }
+
+    #[test]
+    fn pools_on_one_node_must_agree_on_capacity_and_keep_templates_outside_every_range() {
+        let mut differing = pool("a", 3532, 3563, 3498);
+        differing["capacity"]["minimum_storage_mib"] = json!(51200);
+        let pools = json!({"debian":pool("a",3500,3531,3499),"cachy":differing});
+        assert!(host_groups(pools.as_object().unwrap()).is_err());
+        let inside = json!({"debian":pool("a",3500,3531,3499),"cachy":pool("a",3532,3563,3510)});
+        assert!(host_groups(inside.as_object().unwrap()).is_err());
+        let overlapping = json!({"debian":pool("a",3500,3531,3499),"cachy":pool("a",3531,3563,3498)});
+        assert!(host_groups(overlapping.as_object().unwrap()).is_err());
+    }
+
+    #[test]
+    fn a_lease_is_committed_at_its_own_pool_default() {
+        let here = Shape { vcpus: 1, memory_mib: 512, disk_mib: 8192 };
+        let sibling = json!({"vcpus":4,"memory_mib":8192,"disk_mib":24576});
+        assert_eq!(lease_shape(here, &json!({})), here);
+        assert_eq!(
+            lease_shape(here, &json!({"default_shape":sibling})),
+            Shape { vcpus: 4, memory_mib: 8192, disk_mib: 24576 }
+        );
     }
 }

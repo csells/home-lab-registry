@@ -2,7 +2,7 @@ use std::collections::BTreeSet;
 
 use serde_json::{Value, json};
 
-use crate::{Rejected, lifecycle::duration, protocol::{APPLE, LINUX, public_key}};
+use crate::{Rejected, lifecycle::duration, protocol::{APPLE, LINUX, public_key, recipe_name}};
 
 #[derive(Clone, Debug)]
 pub struct AcquireRequest {
@@ -56,7 +56,7 @@ impl AcquireRequest {
             .expect("requirements were serialized immediately before parsing");
         let recipe = match &data["recipe"] {
             Value::Null => None,
-            Value::String(value) if matches!(value.as_str(), LINUX | APPLE) => Some(value.clone()),
+            Value::String(value) if recipe_name(value) => Some(value.clone()),
             _ => {
                 return Err(Rejected::new(
                     "unsupported_recipe",

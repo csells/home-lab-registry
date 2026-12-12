@@ -9,10 +9,13 @@
 #   read-dynamic LEASE UUID GENERATION VOLUME DISK_MIB
 #       Streams the stopped guest's whole boot volume as gzip, holding the
 #       Proxmox config lock until the stream closes.
-#   install-image SHA256 VERSION   (mode "image", pinned TEMPLATE NAME UUID BRIDGE)
+#   install-image SHA256 VERSION   (mode "image", pinned TEMPLATE NAME UUID BRIDGE
+#                                   and optionally display=serial0|std|virtio)
 #       Reads the zstd-compressed lease image on stdin, checks its SHA-256 and
 #       rebuilds the pool template in place with the pinned ID, name, hardware
-#       UUID and bridge, so every pool clones the same versioned image.
+#       UUID, bridge and display, so every pool clones the same versioned image.
+#       The display defaults to the serial console; a desktop recipe pins a
+#       graphical one.
 use strict;
 use warnings;
 use Fcntl qw(O_RDONLY SEEK_END);
@@ -27,7 +30,14 @@ use PVE::INotify;
 
 my ($mode, $first, $last, $store, @request) = @ARGV;
 my ($template, $template_name, $template_uuid, $bridge);
-($template, $template_name, $template_uuid, $bridge) = splice(@request, 0, 4) if ($mode // '') eq 'image';
+my $display = 'serial0';
+if (($mode // '') eq 'image') {
+    ($template, $template_name, $template_uuid, $bridge) = splice(@request, 0, 4);
+    if (@request && $request[0] =~ /^display=(serial0|std|virtio)$/) {
+        $display = $1;
+        shift @request;
+    }
+}
 die "Invalid pool scope\n" unless defined $store && $mode =~ /^(inventory|read|image)$/ &&
     $first =~ /^[1-9][0-9]{2,8}$/ && $last =~ /^[1-9][0-9]{2,8}$/ && $first <= $last &&
     $last - $first < 64 && $store =~ /^[A-Za-z0-9-]+$/;
@@ -108,7 +118,7 @@ if ($mode eq 'image') {
         $run->('qm', 'create', $template, '--name', $template_name, '--memory', '512', '--cores', '1',
             '--cpu', 'host', '--agent', 'enabled=1', '--ostype', 'l26', '--scsihw', 'virtio-scsi-pci',
             '--net0', "virtio,bridge=$bridge", '--ipconfig0', 'ip=dhcp', '--serial0', 'socket',
-            '--vga', 'serial0', '--smbios1', "uuid=$template_uuid",
+            '--vga', $display, '--smbios1', "uuid=$template_uuid",
             '--description', "lease-image $version sha256=$sha");
         $run->('qm', 'disk', 'import', $template, "$work/image.raw", $store, '--format', 'raw');
         my $imported = PVE::QemuConfig->load_config($template)->{unused0} // '';
