@@ -192,4 +192,7 @@ These lines remain, each waiting on a need rather than on work:
   last Badger lease was released on 2026-12-11, the `badger` pool, its template
   and its credentials were removed (2026-12-12). The allocator then offered only
   the Bumble pool, the fixed `primary` slot and the Apple slot, and a Bumble lease
-  was acquired, renewed and released.
+  was acquired, renewed and released. The fixed `primary` slot, a reused
+  1-vCPU guest on Badger, was retired the same day: production runs pool-only
+  (no top-level Proxmox slot) with the Bumble pool and the Apple slot, and the
+  slot's guest, snapshot and credentials were deleted.
