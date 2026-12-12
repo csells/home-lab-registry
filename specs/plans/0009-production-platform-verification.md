@@ -6,8 +6,7 @@ retained for rollback. On top of `b048e0a4` it removes the dashboard's
 one-at-a-time limit on archive searches and pinned downloads. `b048e0a4`
 added the failed-stop recovery below to the release that served the
 [session search handoff](0011-cumulative-agent-session-files.md#migrate-the-existing-recoll-index-without-rebuilding-it).
-Its source commit is not yet on main, and the live registry still names
-`b048e0a4`. After the `b048e0a4` activation all three platform processes ran
+The live registry records it; its source commit is not yet on main. After the `b048e0a4` activation all three platform processes ran
 the staged bundle, authenticated catalog and allocator reads passed, the
 allocator configuration digest matched its pre-cutover value and a production
 lease was acquired, renewed and released. The Apple worker was rebuilt with
