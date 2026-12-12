@@ -29,6 +29,7 @@ def select_latest(rows):
     heads = {}
     layouts = {}
     bb_exports = {}
+    local_folders = set()
     for row in rows:
         path, physical, stamp, snapshot = (row[k] for k in ("path", "member", "stamp", "snapshot"))
         prompt_projection = physical.startswith(VIRTUAL)
@@ -40,6 +41,8 @@ def select_latest(rows):
             single = not tail
             identity = Path(name).stem if single else name
             session = (machine, agent, identity)
+            if not single and "local_capture" in row.keys() and row["local_capture"]:
+                local_folders.add(session)
             if tail[:1] == ["bb-checkpoints"]:
                 continue
             if tail[:1] == ["versions"]:
@@ -81,7 +84,10 @@ def select_latest(rows):
     for (session, _), (rank, single, supplement, row) in heads.items():
         newest_uses_folder = layouts.get(session, (None, not single))[1]
         if not supplement and newest_uses_folder != (not single):
-            continue
+            # A local incremental export may have added only a sibling
+            # to an imported singleton. A newer primary wins via heads.
+            if session not in local_folders or session[1] == "bb":
+                continue
         if rank[0] < bb_exports.get(session, rank[0]):
             continue
         if row["bytes"] and Path(row["path"]).suffix.lower() in TEXT_SUFFIXES:
@@ -104,6 +110,12 @@ def edit_index(confdir, flags, paths):
                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
 
 
+def observations(db):
+    return db.execute("""SELECT f.*,p.stamp, EXISTS(
+        SELECT 1 FROM attestations a WHERE a.snapshot=f.snapshot AND a.proof='local'
+        ) AS local_capture FROM files f JOIN publications p USING(snapshot)""")
+
+
 def publish_latest(database, confdir, mount):
     """Stage missing postings, switch the visible heads together, then prune obsolete postings.
 
@@ -112,7 +124,7 @@ def publish_latest(database, confdir, mount):
     """
     with closing(sqlite3.connect(database, timeout=60)) as db:
         db.row_factory = sqlite3.Row
-        rows = list(db.execute("SELECT f.*,p.stamp FROM files f JOIN publications p USING(snapshot)"))
+        rows = list(observations(db))
         existing = recoll_files(confdir)
         by_hash = {}
         for row in rows:

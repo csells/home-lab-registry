@@ -5,7 +5,9 @@ change feed, six guest streams, hardware and event-assisted delivery from
 five installed collectors, manual comparison and Docker deployment sync.
 The registry now records nineteen runtime publisher enrollments. The owner
 chose enrollment of the remaining user-service publisher as the closing
-check. Its production binding is still missing. Additional services and
+check. A candidate on a separate branch (`0ad4f41`) exercised a lingering
+user service in staging on December 12. Its production binding and a fresh
+observation from the user's service manager are still missing. Additional services and
 deployment tools enroll when they are next deployed or changed.
 
 ## Carried from archived plans

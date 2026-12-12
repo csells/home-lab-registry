@@ -4,6 +4,7 @@ import argparse
 from contextlib import closing
 from datetime import UTC, datetime
 import fcntl
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -13,8 +14,8 @@ import tempfile
 
 from archive_index import HEX, REPO
 from index_archive_receipts import checked, component, file_digest
-from latest_search import publish_latest
-from local_archive import file_under, publish
+from latest_search import observations, publish_latest, select_latest
+from local_archive import check_history, file_under, publish
 from prompt_history import location
 from receive_search_receipt import register_sources, require_populated_index
 
@@ -38,6 +39,11 @@ def clone(source, target):
         src.backup(dst)
 
 
+def mapping(config, profiles):
+    return dict(reference=config["reference_sha256"],
+                profiles=hashlib.sha256(json.dumps(profiles, sort_keys=True).encode()).hexdigest())
+
+
 def collect(work, config, profiles):
     sources = config["sources"]
     if not sources or len({s["id"] for s in sources}) != len(sources):
@@ -51,12 +57,16 @@ def collect(work, config, profiles):
         fleet_inventory.validate_sources(inventory, (s["id"] for s in sources))
     pointer = work / "local-capture.json"
     prior = {}
+    parent = None
     if pointer.exists():
-        previous = json.loads(pointer.read_bytes())["capture"]
-        if not HEX.fullmatch(previous):
+        parent = json.loads(pointer.read_bytes())["capture"]
+        if not HEX.fullmatch(parent):
             raise ValueError("Invalid local capture reference")
-        base = work / "mount" / previous / ROOT.name
-        prior = checked((base / "capture.json").read_bytes(), previous)["sources"]
+        base = work / "mount" / parent / ROOT.name
+        receipt = checked((base / "capture.json").read_bytes(), parent)
+        if "mapping" in receipt and receipt["mapping"] != mapping(config, profiles):
+            raise ValueError("Source mapping changed. Reconcile the previous checkpoint before capture.")
+        prior = receipt["sources"]
         if prior.keys() - {s["id"] for s in sources}:
             raise ValueError("Source missing from the local capture configuration")
     with tempfile.TemporaryDirectory(dir=work) as tmp:
@@ -84,7 +94,8 @@ def collect(work, config, profiles):
             descriptions[name] = dict(kind=source["kind"], scope=scope, sha256=file_digest(manifest),
                                       files=len(data["files"]), deferred=len(data.get("deferred", [])),
                                       missing_attachments=data.get("missing_attachments", 0))
-        receipt = dict(archive=REPO, schema=1, sources=descriptions, stamp=datetime.now(UTC).isoformat())
+        receipt = dict(archive=REPO, schema=2, sources=descriptions, stamp=datetime.now(UTC).isoformat(),
+                       mapping=mapping(config, profiles), parent=parent)
         if inventory is not None:
             receipt["producer_inventory"] = inventory
         save(incoming / "capture.json", receipt)
@@ -108,7 +119,7 @@ def share_members(database, folder, objects, scratch):
                 link.replace(source)
 
 
-def commit(work, library, profiles, catalog):
+def commit(work, library, profiles, catalog, config):
     pending = work / "pending"
     key = (pending / "id").read_text()
     if not HEX.fullmatch(key):
@@ -120,15 +131,21 @@ def commit(work, library, profiles, catalog):
     if (pending / ROOT.name).exists():
         (pending / ROOT.name).rename(destination)
     receipt = checked((destination / "capture.json").read_bytes(), key)
-    if receipt["archive"] != REPO or receipt["schema"] != 1:
+    if receipt["archive"] != REPO or receipt["schema"] != 2:
         raise ValueError("Invalid local capture")
+    if receipt["mapping"] != mapping(config, profiles):
+        raise ValueError("Restore the original profiles and reference to resume this capture")
+    pointer = work / "local-capture.json"
+    prior = json.loads(pointer.read_bytes())["capture"] if pointer.exists() else None
+    if prior not in (key, receipt["parent"]):
+        raise ValueError("Pending capture belongs to a different checkpoint")
     with tempfile.TemporaryDirectory(dir=work) as tmp:
         candidate = Path(tmp) / "candidate.db"
         clone(work / "locations.db", candidate)
         gaps = register_sources(work, destination, ROOT, receipt, key, key, receipt["stamp"],
                                 profiles, catalog, proof="local", database=candidate)
         # Keep new paths invisible to listing until every version is readable.
-        result = publish(library, candidate, work / "mount")
+        result = publish(library, candidate, work / "mount", reuse=True)
         share_members(candidate, folder, library / "objects", Path(tmp))
         clone(candidate, work / "locations.db")
         evidence = dict(capture=key, stamp=receipt["stamp"], unclassified=gaps,
@@ -138,6 +155,88 @@ def commit(work, library, profiles, catalog):
         return dict(evidence, publication=result)
 
 
+def verify_checkpoint(work, library, *, scrub=False):
+    key = json.loads((work / "local-capture.json").read_bytes())["capture"]
+    if not HEX.fullmatch(key):
+        raise ValueError("Invalid capture pointer")
+    with closing(sqlite3.connect((work / "locations.db").as_uri() + "?mode=ro", uri=True)) as db:
+        if check_history(library / "current", db) != db.execute("SELECT count(*) FROM files").fetchone()[0]:
+            raise ValueError("The published generation does not match the locator")
+        receipts = dict(db.execute("SELECT snapshot,manifest FROM attestations WHERE proof='local'"))
+        current = key
+        raw = unmapped = 0
+        while current:
+            if receipts.pop(current, None) != current:
+                raise ValueError("Capture is absent from this locator")
+            folder = work / "mount" / current / ROOT.name
+            receipt = checked((folder / "capture.json").read_bytes(), current)
+            mapped = set(db.execute("SELECT member,hash FROM files WHERE snapshot=?", (current,)))
+            for name, desc in receipt["sources"].items():
+                source = folder / name
+                manifest = checked((source / "manifest.json").read_bytes(), desc["sha256"])
+                for entry in manifest["files"]:
+                    member = file_under(source, "/" + entry["path"])
+                    if member.stat().st_size != entry["bytes"] or (scrub and file_digest(member) != entry["sha256"]):
+                        raise ValueError("Original capture member differs from its source manifest")
+                    raw += 1
+                    if (str(ROOT / name / entry["path"]), entry["sha256"]) not in mapped:
+                        unmapped += 1
+            current = receipt.get("parent")
+        if receipts:
+            raise ValueError("Capture pointer omits retained local receipts")
+    return key, dict(local_original_inputs=raw, local_unmapped_inputs=unmapped)
+
+
+def scrub_objects(library):
+    pins = set()
+    heads = set()
+    generation = (library / "current").resolve(strict=True)
+    with (generation / "manifest.jsonl").open() as stream:
+        for line in stream:
+            row = json.loads(line)
+            path, pin = row["path"], row["hash"]
+            folder = generation / "agent-sessions"
+            if path in heads and not file_under(folder, path).samefile(library / "objects" / pin):
+                folder = generation / "history" / pin
+            if not file_under(folder, path).samefile(library / "objects" / pin):
+                raise ValueError("Published member differs from the object store")
+            heads.add(path)
+            pins.add(pin)
+            if projection := location(row["member"]):
+                original = projection["source_pin"]
+                if not file_under(generation / "sources" / original, "/history.jsonl").samefile(
+                        library / "objects" / original):
+                    raise ValueError("Missing original prompt aggregate")
+                pins.add(original)
+    for pin in pins:
+        if file_digest(file_under(library / "objects", "/" + pin)) != pin:
+            raise ValueError("Archive object failed independent scrub")
+    return len(pins)
+
+
+def preflight(work, config, key):
+    """Verify handoff inputs without creating a backup or changing protection state."""
+    from search_checkpoint import generation
+    require_populated_index(work)
+    indexed = json.loads((work / "local-index.json").read_bytes())
+    if indexed["capture"] != key:
+        raise ValueError("Index is behind the selected capture")
+    receipt = checked((work / "mount" / key / ROOT.name / "capture.json").read_bytes(), key)
+    profiles = json.loads((work / "profiles.json").read_bytes())
+    checked((work / "reference.json").read_bytes(), config["reference_sha256"])
+    if receipt.get("mapping") != mapping(config, profiles):
+        raise ValueError("Missing or stale recovery configuration")
+    with closing(sqlite3.connect((work / "locations.db").as_uri() + "?mode=ro", uri=True)) as db:
+        if db.execute("PRAGMA integrity_check").fetchall() != [("ok",)]:
+            raise ValueError("Locator integrity check failed")
+        db.row_factory = sqlite3.Row
+        wanted = {(r["path"], r["hash"], r["bytes"]) for r in select_latest(observations(db))}
+        actual = {tuple(r) for r in db.execute("SELECT path,hash,bytes FROM search_files")}
+        if wanted != actual:
+            raise ValueError("Indexed pins do not match this capture")
+    return dict(index_generation=generation(work), indexed_files=len(actual), backup_performed=False)
+
+
 def run(config, op):
     work = Path(config["work"]).resolve(strict=True)
     library = Path(config["library"]).resolve()
@@ -145,10 +244,16 @@ def run(config, op):
         raise ValueError("Keep local captures and archive objects on the same filesystem")
     with (work / "locations.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        if op == "index":
+        if op in ("index", "scrub", "preflight"):
             if (work / "pending").exists():
                 raise ValueError("Finish publishing the pending local capture first")
-            key = json.loads((work / "local-capture.json").read_bytes())["capture"]
+            key, raw = verify_checkpoint(work, library, scrub=op != "index")
+            if op != "index":
+                result = dict(capture=key, **raw)
+                if op == "preflight":
+                    result.update(preflight(work, config, key))
+                result["verified_objects"] = scrub_objects(library)
+                return result
             require_populated_index(work)
             counts = publish_latest(work / "locations.db", work / "config", work / "mount")
             result = dict(capture=key, stamp=datetime.now(UTC).isoformat(), publication=counts)
@@ -157,16 +262,18 @@ def run(config, op):
         profiles = json.loads((work / "profiles.json").read_bytes())
         catalog = checked((work / "reference.json").read_bytes(), config["reference_sha256"])
         if not (work / "pending").exists():
+            if (work / "local-capture.json").exists():
+                verify_checkpoint(work, library)
             collect(work, config, profiles)
         else:
             print("Resuming previously verified inputs", flush=True)
-        return commit(work, library, profiles, catalog)
+        return commit(work, library, profiles, catalog, config)
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("config", type=Path)
-    parser.add_argument("op", choices=("capture", "index"))
+    parser.add_argument("op", choices=("capture", "index", "scrub", "preflight"))
     args = parser.parse_args()
     os.umask(0o027)
     print(json.dumps(run(json.loads(args.config.read_bytes()), args.op)))

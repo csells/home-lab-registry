@@ -99,13 +99,19 @@ def linked(result, offset, url=None, collection=None):
 def local(args):
     command, expiry = review()
     call = [str(command), *sys.argv[1:]]
+    if args.op in ("inventory", "turns"):
+        script = Path(__file__).with_name("conversations.py").read_text()
+        os.execv(command, [str(command), "exec", "python3", "-I", "-c", script, json.dumps(vars(args))])
     if args.op in ("read", "exec", "list", "preview"):
         # Preserve stdin for scripts, binary stdout, and tool exit codes (including rg 1).
         os.execv(command, call)
-    if args.op == "cite" and args.stdin:
+    payload = None
+    if args.op == "cite":
         resolver = Path(__file__).with_name("citations.py").read_text()
         call = [str(command), "exec", "python3", "-I", "-c", resolver]
-    reply = subprocess.run(call, stdout=subprocess.PIPE)
+        if not args.stdin:
+            payload = json.dumps(dict(path=args.path, pin=args.pin)).encode()
+    reply = subprocess.run(call, input=payload, stdout=subprocess.PIPE)
     if reply.returncode:
         sys.exit(f"Local archive {args.op} failed (exit {reply.returncode}). No fallback was attempted.")
     result = json.loads(reply.stdout)
@@ -132,6 +138,14 @@ def main():
     read.add_argument("path")
     read.add_argument("pin")
     ops.add_parser("status", help="Local archive size, latest observation times and review expiry")
+    inventory = ops.add_parser("inventory", help="Emit all paths, provisional identities and version pins")
+    inventory.add_argument("--summary", action="store_true")
+    inventory.add_argument("--inspect", action="store_true", help="Decode supported streams and count parser gaps")
+    inventory.add_argument("--provider", help="Restrict inventory to one provider folder")
+    turns = ops.add_parser("turns", help="Stream supported messages from an exact local version")
+    turns.add_argument("path")
+    turns.add_argument("pin")
+    turns.add_argument("--role", help="Only emit turns with this role")
     listing = ops.add_parser("list", help="Browse a local archive folder")
     listing.add_argument("path", nargs="?", default="/")
     listing.add_argument("--offset", type=int, default=0)

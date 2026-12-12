@@ -9,11 +9,29 @@ Resolve the client relative to this skill. In the registry checkout:
 
 ```sh
 client=.bb/skills/agent-home-lab-search/scripts/archive.py
+set -o pipefail  # bash or zsh
 python3 "$client" status
 python3 "$client" search 'allocator'
 ```
 
 Choose the approach that fits the question. Use indexed search for leads, pinned reads for exact versions, and **exec** for arbitrary analysis on the archive VM. Combine them as needed. There is no need to download the whole corpus or to guess every search term.
+
+## Inspect conversation coverage
+
+For broad questions start with `inventory --summary`. For a specific decision start with search, then inspect the matching turns and neighboring events. Send transcript output only to a local parser and limit what it prints.
+
+```sh
+python3 "$client" inventory --summary
+python3 "$client" inventory --provider goose --inspect --summary
+set -o pipefail
+python3 "$client" turns "$path" "$pin" --role user | your_parser || exit 1
+```
+
+`inventory` emits JSON lines for all paths, including projections, metadata and unparsed formats. Each has a provisional machine/provider/identity, a current pin and a map of versions. When `ambiguous` is true inspect the tied revisions. A longer transcript may be under history. Identity counts include mirrors and different layouts. Verify relationships before counting conversations.
+
+`--inspect` reads each supported current stream and reports decoded records, empty results and errors. Start with a provider when possible. A whole-archive inspection takes minutes. The summary counts records emitted by the parser, including tools and possible echoes. No decoded turns can mean metadata, compaction, an unsupported event or incomplete capture.
+
+`turns` verifies the pin and streams JSON lines with the original role or initiator, event type, raw timestamp, UTC when known, path, pin and one-based line or array position. BB also carries the event sequence. Check relay origin. Codex event messages can repeat response items. Prompt history only establishes a request. Include tool events for approvals. Check stderr and exit status before interpreting a partial stream. For unrecognized layouts, skipped records or contradictory evidence use the raw member. [Provider notes](references/archive-wide-coverage.md#working-with-unfamiliar-producers) describe format differences.
 
 ## Find and read evidence
 
@@ -22,7 +40,8 @@ Search covers all producers by default. Quote a phrase inside the query for an e
 When a term matches recurring instructions, tool logs or copied summaries, use `exec` to separate original speaker turns from echoes. Search the user's words and nearby replies across providers. Sort by the timestamp of the turn, then inspect the earliest relevant requests and later corrections. A commit date can differ from the date of a decision. See [finding original turns](references/archive-wide-coverage.md#finding-original-turns).
 
 ```sh
-python3 "$client" read "$path" "$pin" | your_parser
+set -o pipefail
+python3 "$client" read "$path" "$pin" | your_parser || exit 1
 python3 "$client" preview "$path" "$pin" --chunk 0
 python3 "$client" list /
 ```
@@ -34,7 +53,9 @@ Use the result's exact path and SHA-256 pin. The local reader verifies the full 
 `exec` runs an argv command as a read-only account in one published generation. Pipe a Python script to stdin or use `sh -c` for remote pipelines. Files in `$TMPDIR` last one invocation. Commands outside `exec` run on the operator host.
 
 ```sh
-python3 "$client" exec rg --files agent-sessions | wc -l
+set -o pipefail
+count=$(python3 "$client" exec rg --files agent-sessions | wc -l) || exit 1
+printf '%s\n' "$count"
 python3 "$client" exec rg -il -F 'exact phrase' agent-sessions
 python3 "$client" exec python3 - <<'PY'
 from pathlib import Path
@@ -51,7 +72,7 @@ For counts, trends, broad surveys or absence claims, start with the [producer ce
 
 ## Scope and access
 
-Check `status` for the imported observations and lease expiry. A newer review-only observation is a separate test input. Its timestamp says nothing about fleet freshness. The review is a point-in-time import. Production collection excludes staging and Warp and has known gaps. For current equipment or service health, use the home-lab registry skill.
+Check `status` for imported observations and lease expiry. Check `writer_busy`, `pending` and `index_matches_capture` before comparing files and search. A null `verified_restore` means independent recovery is unverified. A newer review-only observation is a separate test input. Its timestamp says nothing about fleet freshness. The review is a point-in-time import. Production collection excludes staging and Warp and has known gaps. For current equipment or service health, use the home-lab registry skill.
 
 The client discovers the review command and its digest in the live registry. It finds the home-lab registry client in the normal BB, Codex or Claude skill locations, or via `HOME_LAB_REGISTRY_CLIENT`. Run through the authorized Mac operator route if working elsewhere. The client never silently switches sources. An expired lease, failed read, zero matches, empty session and uninspected session have different implications. Ripgrep exits 1 for no matches.
 

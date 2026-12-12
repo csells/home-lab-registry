@@ -12,7 +12,8 @@ The rollback bundle added failed-stop recovery to the release that served the
 At its activation all three platform processes ran the staged bundle,
 authenticated catalog and allocator reads passed, the allocator configuration
 digest matched and a production lease was acquired, renewed and released.
-A new pool awaits storage. Two OpenBao checks remain conditional below.
+The replacement Linux pool passed a real lease lifecycle on December 12.
+Its storage move and two conditional OpenBao checks remain open.
 
 ## Carried from archived plans
 
@@ -171,16 +172,17 @@ still applies to a stale ledger row.
   removed from the registry VM.
 - [x] Retire the pool on the production host and its fixed primary slot.
   After the last lease was released, the pool, template, fixed guest,
-  snapshot and dedicated credentials were removed. The allocator now offers
-  one Linux pool and the Apple slot. A lease on the retained pool passed
+  snapshot and dedicated credentials were removed. A lease on the retained pool passed
   acquisition, renewal and release. The registry records both retirements
   on 2026-12-12 UTC.
-- [ ] Add the replacement Linux pool once the new NVMe is installed. The
-  current storage is already overcommitted by provisioned size, so admission
-  would refuse every lease. Use a separate thin pool, a free guest range,
-  scoped credentials and a disk reserve. Protect existing guests and verify
-  acquisition, renewal and release with a real lease. The allocator record
-  identifies the host and proposed range.
+- [x] Add the replacement Linux pool. Reclaiming provisioned space allowed
+  the pool to use existing thin storage on December 12. The registry records
+  a dedicated guest range, protected guests, scoped credentials and reserves
+  for storage, memory and production growth. A lease reached readiness in
+  about a minute, accepted SSH, renewed and released. The guest and disk
+  were gone and the template remained intact.
+- [ ] Move the replacement pool to dedicated NVMe storage when installed.
+  Recheck capacity admission, guest protection and the lease lifecycle there.
 
 ## Deferred verification
 

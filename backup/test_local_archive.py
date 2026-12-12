@@ -74,14 +74,36 @@ class PublishedArchiveTests(unittest.TestCase):
                 serve(self.root, dict(op="collection-preview", path=name, pin=pin), page)
                 self.assertEqual(json.loads(page.getvalue())["bytes"], row["bytes"])
 
+    def test_text_preview_matches_original(self):
+        from browse import TEXT_LIMIT
+        for large in (False, True):
+            path = next(p for p in self.live.joinpath("agent-sessions").rglob("*.md")
+                        if (TEXT_LIMIT < p.stat().st_size < 3 * TEXT_LIMIT if large
+                            else 0 < p.stat().st_size < TEXT_LIMIT))
+            data = path.read_bytes()
+            name = "/" + str(path.relative_to(self.live / "agent-sessions"))
+            digest = hashlib.sha256(data).hexdigest()
+            pages = []
+            for i in range((len(data) + TEXT_LIMIT - 1) // TEXT_LIMIT):
+                out = BytesIO()
+                serve(self.root, dict(op="collection-preview", path=name, pin=digest, chunk=i), out)
+                page = json.loads(out.getvalue())
+                self.assertEqual(page["kind"], "text")
+                self.assertEqual(page["more"], (i + 1) * TEXT_LIMIT < len(data))
+                pages.append(page["text"])
+            self.assertEqual("".join(pages).encode(), data)
+
     def test_bad_bindings_do_not_release_data(self):
         path, pin = min(self.versions, key=lambda k: self.versions[k]["bytes"])
         other = next(p for _, p in self.versions if (path, p) not in self.versions)
         for name, digest in [(path, other), (path, ""), (path + "/..", pin), ("/", pin)]:
-            data = BytesIO()
-            with self.assertRaises((BrowseError, OSError)):
-                serve(self.root, dict(op="collection-read", path=name, pin=digest), data)
-            self.assertEqual(data.getvalue(), b"")
+            for op in ("collection-read", "collection-preview"):
+                if not digest and op == "collection-preview":
+                    continue  # Browsing without a pin is supported.
+                data = BytesIO()
+                with self.assertRaises((BrowseError, OSError)):
+                    serve(self.root, dict(op=op, path=name, pin=digest), data)
+                self.assertEqual(data.getvalue(), b"")
 
     def tearDown(self):
         self.assertEqual(self.live, (self.root / "current").resolve(strict=True))

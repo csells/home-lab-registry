@@ -62,6 +62,17 @@ def register_sources(work, destination, root, cap, sid, pin, stamp, profiles, ca
     dbpath = database or work / "locations.db"
     mount = work / "mount"
     gaps = {}
+    days = None
+    if proof == "local":
+        days = {}
+        with closing(sqlite3.connect(dbpath.as_uri() + "?mode=ro", uri=True)) as db:
+            for (path,) in db.execute("SELECT DISTINCT path FROM files"):
+                parts = path.strip("/").split("/")
+                if len(parts) >= 4:
+                    machine, agent, day, name = parts[:4]
+                    identity = Path(name).stem if len(parts) == 4 else name
+                    key = "/".join((machine, agent, identity))
+                    days[key] = min(day, days.get(key, day))
     for source, description in cap["sources"].items():
         base = destination / component(source)
         manifest = checked((base / "manifest.json").read_bytes(), description["sha256"])
@@ -72,7 +83,10 @@ def register_sources(work, destination, root, cap, sid, pin, stamp, profiles, ca
         profile = profiles.get(source)
         mapped = []
         if profile and profile["kind"] == description["kind"]:
-            mapped = [v for v in raw_members(profile, manifest, root / source, catalog, base) if v is not None]
+            mapped = [v for v in raw_members(profile, manifest, root / source, catalog, base,
+                                              local_days=days) if v is not None]
+        elif proof == "local":
+            raise ValueError("Local source profile changed during capture")
         unmapped = len(manifest["files"]) - len(mapped)
         if profile and profile["kind"] == description["kind"] == "native":
             from prompt_history import rows as prompt_rows

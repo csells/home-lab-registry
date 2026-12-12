@@ -529,3 +529,66 @@ metadata, including unmapped files, for independent encrypted backup.
 A successful capture or index update gives no assurance of off-host recovery.
 Keep the old production checkpoint, reader and backup chain independently
 recoverable during migration.
+
+#### Recreate the review route
+
+Use the disposable VM's dedicated task account. Install this directory's
+Python modules, including `search_checkpoint.py` and `exporters/`, in its
+private `~/candidate/`. Put the writer's absolute-path configuration there
+as `local.json`. Keep `routes.json` beside `remote_search_reader.py`.
+The index route invokes `indexed_reader.py` with the working locator and
+Recoll configuration. Set the final reader argument to `/bin/false` in
+local-only review. The local archive route runs `local_archive.py` from a
+separate read-only installation as `archive-reader`. Install that copy and
+the reader tests under `/srv/agent-archive/candidate` with root ownership,
+group archive-reader and no group write access. Use
+`/srv/agent-archive/library` for the setgid library. The task SSH account
+needs permission to run the reader and scratch shell as archive-reader.
+Keep the operator identity and VM host pins outside the checkout.
+
+Install [archive_operator.py](archive_operator.py) as `review` (0700) in a
+private directory under the operator's BB thread storage. Put a 0600
+`review.json` beside it with string keys `destination` (SSH user@host),
+`identity` and `known_hosts` (absolute local file references). Record the
+executable path and SHA-256 on the staging service with the lease expiry.
+The executable uses [archive_status.py](archive_status.py) for status and
+dashboard availability. Both citation forms resolve against one generation's
+manifest using the project client. Recheck after installation with
+`python3 backup/qualify_archive_client.py -v` from the checkout on the
+operator Mac. This suite needs retained T3, BB, Gas City, ambiguous heads
+and a review-only file. It does not generate conversation data.
+
+#### Failure and recovery qualification
+
+On an isolated VM, run from the installed Python directory. Use a real
+replayable export and private scratch. The first command copies the supplied
+object directory, so use a verified pre-local sample with its matching
+locator and enough scratch space. It deliberately terminates its own child
+writer and corrupts a private copy. The second uses real Goose revisions
+and holds out their identities to check partial member updates.
+
+```sh
+python3 qualify_local_capture.py CONFIG PRE_LOCAL_SAMPLE_DB SAMPLE_OBJECTS
+python3 qualify_local_delta.py CONFIG
+python3 local_capture.py CONFIG scrub
+python3 local_capture.py CONFIG preflight
+```
+
+The writer binds new receipts to the previous capture, profile hash and
+pinned reference. Resume with those same inputs. Earlier unbound pending
+receipts must finish with their original writer first. New local sessions
+use named members even when one file changed. The single writer may reuse
+verified object signatures while preparing a generation. A separate scrub
+checks hard links, original local inputs and every digest independently of
+the cache. A pinned read still verifies the bytes. Keep the signature file
+private and disposable.
+
+Preflight also checks SQLite integrity, selected pins, populated Recoll
+locations, receipt agreement and the index checkpoint identity. It holds
+the writer lock for a consistent inspection and performs no transfer.
+The original-input counts cover local receipts only. Imported observations
+are bounded by the historical locator. Keep local raw inputs including
+unmapped files, manifests, published history, profiles, reference, receipts,
+SQLite snapshot and index checkpoint in the recovery scope. A null verified
+restore means no independent restore has been recorded. Never infer off-host
+protection from a passing preflight or a matching index receipt.
