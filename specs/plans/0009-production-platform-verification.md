@@ -11,7 +11,7 @@ the staged bundle, authenticated catalog and allocator reads passed, the
 allocator configuration digest matched its pre-cutover value and a production
 lease was acquired, renewed and released. The Apple worker was rebuilt with
 `4c6b4959`.
-Open lines: the deferred plan 0010 items below and adding a Wolverine lease pool. The
+Open lines: the deferred plan 0010 items below and adding a Wolverine lease pool, which waits for its new NVMe. The
 owner dropped the Google Drive reauthorization drill, the signed-in Cloudflare
 Access revocation drill and the Windows client check on 2026-12-11.
 
@@ -184,3 +184,9 @@ devices. Start any of them fresh when a need appears.
   guest range, scoped Proxmox credentials, a disk reserve and its production
   guests protected, verified with a real lease before use. Move its storage to
   the new NVMe once that is installed.
+  Blocked on that NVMe (checked 2026-12-12): Wolverine's only lease-capable
+  storage, the `local-lvm` thin pool, has 1,072 GiB provisioned on 816 GiB
+  (307 GiB physically free). The allocator counts provisioned size against a
+  pool's storage, so a pool there would refuse every lease. Nothing was created
+  on Wolverine. Build the pool on the new drive with its own thin pool; guest
+  IDs 3500-3563 are free on every host.
