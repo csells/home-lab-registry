@@ -48,7 +48,8 @@ cleanup() {
     mountpoint -q "$work/iso" 2>/dev/null && umount "$work/iso"
     rm -rf "$work"
 }
-trap cleanup EXIT INT TERM
+trap cleanup EXIT
+trap 'exit 1' INT TERM
 
 mkdir "$work/iso"
 mount -o loop,ro "$iso" "$work/iso"
@@ -61,9 +62,9 @@ qm create "$vmid" --name "$name" --description "Temporary $version image build; 
     --memory 8192 --cores 4 --cpu host --agent enabled=1 --ostype l26 \
     --scsihw virtio-scsi-pci --scsi0 "$store:$DISK_GIB,discard=on,ssd=1" \
     --ide2 "$volume,media=cdrom" --net0 "virtio,bridge=$bridge" --serial0 socket --vga std \
-    --args "-kernel $work/vmlinuz -initrd $work/initramfs -append 'archisobasedir=arch archisosearchuuid=$ISO_LABEL cow_spacesize=10G copytoram=n console=ttyS0,115200 console=tty0'"
+    --args "-kernel $work/vmlinuz -initrd $work/initramfs -append 'archisobasedir=arch archisosearchuuid=$ISO_LABEL cow_spacesize=10G copytoram=n console=ttyS0,115200 console=tty0'" >&2
 created=1
-qm start "$vmid"
+qm start "$vmid" >&2
 
 guest() { qm guest exec "$vmid" --timeout 120 -- "$@"; }
 # Prints the command's stdout; fails when it exits non-zero.

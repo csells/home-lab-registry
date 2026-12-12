@@ -38,13 +38,28 @@ ssh-keygen -q -t ed25519 -N '' -f "$check/key"
 sshd -t -h "$check/key"
 rm -rf "$check"
 
+# CachyOS enables ufw with incoming traffic denied. Leases are reached over
+# SSH, so add ufw's own rule entries for port 22; ufw loads them at boot.
+if [ -f /etc/ufw/user.rules ]; then
+    for rules in /etc/ufw/user.rules /etc/ufw/user6.rules; do
+        [ -f "$rules" ] || continue
+        grep -q -- '--dport 22 -j ACCEPT' "$rules" && continue
+        any=0.0.0.0/0
+        [ "$rules" = /etc/ufw/user6.rules ] && any=::/0
+        sed -i "/^### RULES ###\$/a ### tuple ### allow tcp 22 $any any $any in\n-A ufw-user-input -p tcp --dport 22 -j ACCEPT\n" "$rules"
+        [ "$rules" = /etc/ufw/user6.rules ] && sed -i 's/^-A ufw-user-input -p tcp --dport 22 -j ACCEPT$/-A ufw6-user-input -p tcp --dport 22 -j ACCEPT/' "$rules"
+        grep -q -- '--dport 22 -j ACCEPT' "$rules"
+    done
+fi
+
 install -D -m 0644 "$here/90-lease.cfg" /etc/cloud/cloud.cfg.d/90-lease.cfg
 # Proxmox's seed asks for a package upgrade on first boot; a lease starts from
 # the image as built, so that module is left out.
 sed -i '/package[-_]update[-_]upgrade[-_]install/d' /etc/cloud/cloud.cfg
 for unit in sshd.service cloud-init-main.service cloud-init-local.service \
     cloud-init-network.service cloud-init.service cloud-config.service cloud-final.service; do
-    if systemctl cat "$unit" >/dev/null 2>&1; then systemctl enable "$unit" >/dev/null; fi
+    # Enable only real unit files; some cloud-init names are aliases.
+    if [ -f "/usr/lib/systemd/system/$unit" ]; then systemctl enable "$unit" >/dev/null; fi
 done
 # The guest agent starts from its udev rule when the virtio port appears.
 systemctl get-default | grep -qx graphical.target
