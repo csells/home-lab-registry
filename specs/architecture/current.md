@@ -214,8 +214,10 @@ at the provisioned size from guest configurations, and vCPUs against a
 configured share of hardware threads. A refusal names each host's free and
 requested amounts. Each pool sets its own floors (`minimum_storage_mib`,
 `minimum_memory_mib`, `other_reserved_memory_mib`) and protected guest IDs, so a
-pool on a host that also runs production keeps larger floors and memory held
-for production growth. Capacity reservations exist but production configures
+pool on a host that also runs production holds extra memory for production
+growth. Storage floors stay small (20 GiB) because admission already counts
+every guest disk at its full provisioned size; on 2026-12-12 a 50 GiB floor on
+such a host refused leases with hundreds of GiB physically free. Capacity reservations exist but production configures
 no reservation credential: the owner decided on 2026-12-06 to issue one only
 when a workflow needs it, and staging verified reservations by pool name. This replaced, on 2026-12-06, single-guest dynamic slots
 capped by a configured maximum, which refused requests while hosts sat idle.
