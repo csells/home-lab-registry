@@ -1,16 +1,18 @@
 # Production platform verification
 
-Status: active, reconciled 2026-12-11. The combined production release is
-`b048e0a4` with `c60363bc` retained for rollback. It adds the failed-stop
-recovery below to the release that served the
+Status: active, reconciled 2026-12-12 UTC. The production bundle
+`4c6b4959` (source `5ab5856`) removed serialization of archive searches and
+pinned reads. The Apple worker was rebuilt from the same revision. Three
+concurrent searches and three concurrent pinned reads each returned verified
+HTTP 200 responses without retries. The registry records the production
+lifecycle check and rollback bundle `b048e0a4`.
+
+The rollback bundle added failed-stop recovery to the release that served the
 [session search handoff](0011-cumulative-agent-session-files.md#migrate-the-existing-recoll-index-without-rebuilding-it).
-After activation all three platform processes ran the staged bundle, authenticated
-catalog and allocator reads passed, the allocator configuration digest matched
-its pre-cutover value and a production lease was acquired, renewed and released.
-The Apple worker stays at the `c60363bc` build because the fix does not change
-its code. The live registry records the release and its verification evidence.
-Open lines: removing the Badger pool, the deferred drills and plan 0001's
-on-need remainder.
+At its activation all three platform processes ran the staged bundle,
+authenticated catalog and allocator reads passed, the allocator configuration
+digest matched and a production lease was acquired, renewed and released.
+A new pool awaits storage. Two OpenBao checks remain conditional below.
 
 ## Carried from archived plans
 
@@ -49,7 +51,7 @@ on-need remainder.
 - [Rust and TypeScript migration](archive/0008-remove-python-and-javascript.md#production-rollout-and-remaining-qualification)
   verified the combined cutover and normal production workflows. The
   production dashboard, registry and allocator share the same release, and the encrypted backup restored matching catalog and
-  allocator state. Retain the Windows validation below.
+  allocator state. The owner closed the Windows check below.
 
 ## Carried from archived plan 0010
 
@@ -78,30 +80,12 @@ on-need remainder.
 [Renewable test environments](archive/0001-renewable-test-environments.md#remaining-allocator-acceptance)
 met its purpose: agents in bb Claude Code, Pi and Codex onboard through the
 skill and launcher, then acquire, use, refresh and release production leases.
-These lines remain, each waiting on a need rather than on work:
-
-- Onboard further agent runtimes and hosts as they come into use, with the
-  same acquire, refresh and release check.
-- Finish cross-provider schema, quota and API compatibility acceptance. With
-  Proxmox and Tart in production, check that both providers share one request,
-  refusal and quota contract. Apply the grant isolation checks to any enrolled
-  production build binding.
-- Version and qualify a newly enrolled recipe, including independent image
-  provenance. Additional Apple recipes, native host admission and concurrency,
-  GUI login and cold host recovery have their own acceptance requirements.
-  Evaluate ephemerd if a GitHub Actions workload needs a bounded lab pool.
-- Repeat the opted-in OpenBao launcher handoff's assign-and-withdraw lifecycle
-  on the shared vault when a task needs per-task vault access; the production
-  launcher is not configured for it. Per-agent vault identities through other
-  launchers (C-001/C-004) wait for a concrete need.
-- Measure the plan's
-  [success measures](archive/0001-renewable-test-environments.md#success-measures)
-  as a repeatable benchmark: admission, readiness and slot-return time with
-  failure reasons per phase. The orphan count was zero on 2026-12-08.
-- A restored older ledger keeps a stale lease row that no longer matches its
-  guest. That row holds its guest ID until an operator edits the ledger.
-- Windows guest qualification and physical-device access stay deferred (see
-  below).
+On 2026-12-12 UTC the owner dropped the remaining work on additional
+runtimes, cross-provider acceptance, recipes, per-task vault handoff,
+benchmarks, stale ledger rows, Windows guests and physical devices. The
+linked plan preserves the requirements if a future use case warrants them.
+The [restore limitation](../architecture/current.md#environment-allocator)
+still applies to a stale ledger row.
 
 ## Production operations found 2026-12-06
 
@@ -185,25 +169,23 @@ These lines remain, each waiting on a need rather than on work:
   (2026-12-07). The Tart worker was rebuilt from the same commit. Older
   releases `1f3f85a8` and `83d2ef2a` and the retired workers' archives were
   removed from the registry VM.
-- Remove Badger from the lease pools. The owner decided on 2026-12-09 that
-  test VMs no longer run on Badger, which hosts production services. The
-  `badger` pool now admits no new leases: its range is narrowed to guest 3400,
-  which holds another task's lease awaiting review. The allocator refuses to
-  start while an active lease names a slot missing from its configuration, so
-  removing the pool, its template and its credentials waits until that lease
-  is released.
+- [x] Retire the pool on the production host and its fixed primary slot.
+  After the last lease was released, the pool, template, fixed guest,
+  snapshot and dedicated credentials were removed. The allocator now offers
+  one Linux pool and the Apple slot. A lease on the retained pool passed
+  acquisition, renewal and release. The registry records both retirements
+  on 2026-12-12 UTC.
+- [ ] Add the replacement Linux pool once the new NVMe is installed. The
+  current storage is already overcommitted by provisioned size, so admission
+  would refuse every lease. Use a separate thin pool, a free guest range,
+  scoped credentials and a disk reserve. Protect existing guests and verify
+  acquisition, renewal and release with a real lease. The allocator record
+  identifies the host and proposed range.
 
 ## Deferred verification
 
-- The operator deferred the independent Google Drive reauthorization drill.
-  Verify recovery with a fresh read-only grant on a clean backup controller
-  when the drill resumes. The existing controller restored the production
-  snapshot through its enrolled connection.
-- The operator deferred signed-in Cloudflare Access revocation. Exercise the
-  effect on an approved signed-in identity and measure the revocation delay
-  when the drill resumes. Routine dashboard session recovery is tracked above.
-- A real Windows host still needs to install the packaged task and registry
-  clients and exercise TLS and credential ACLs against lab interfaces. Native
-  CI passed the transport and ACL tests and generated the client bundles.
-  Windows guest provisioning remains separately deferred in
-  [plan 0001](archive/0001-renewable-test-environments.md#remaining-allocator-acceptance).
+The owner dropped independent Drive reauthorization, signed-in Access
+revocation and a Windows client installation on 2026-12-11. The existing
+controller restored its snapshot through its enrolled connection. Native
+Windows CI built the client bundles and tested transport and credential ACLs.
+These checks leave the dropped scenarios unverified.

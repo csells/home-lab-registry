@@ -51,7 +51,7 @@ The [renewable test-environment service plan](specs/plans/archive/0001-renewable
 records how the production allocator was delivered and qualified. The
 [usage research](specs/research/2026-11-20-bb-home-lab-usage-audit.md) explains the
 Proxmox/Cloudpods and Mac-worker recommendations; the
-[source-consolidation plan](specs/plans/0004-platform-source-consolidation.md) defines
+[source-consolidation plan](specs/plans/archive/0004-platform-source-consolidation.md) defines
 which reusable components belong here. Deployment policy, inventory, credentials
 and personal integration values remain operator-controlled.
 

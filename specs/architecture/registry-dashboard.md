@@ -1,6 +1,6 @@
 # Registry and dashboard architecture
 
-Reconciled 2026-11-23 against the live production deployment. The dashboard
+Publisher coverage checked 2026-12-12 UTC against the live registry. The dashboard
 uses React and TypeScript with a Rust backend. The registry serves its existing
 TLS API and SQLite catalog through Rust. Backrest uses the Rust export hook
 for enrolled fleet plans. Artifact digests, exact deployed scope and rollback
@@ -151,8 +151,8 @@ tracks deployment coverage.
 [`Reconciliation tests`](../../dashboard/rust/src/reconcile.rs) cover stream
 delivery, freshness and discrepancy semantics. The production rollout verified
 all six configured streams, authenticated mobile rendering and manual comparison.
-Registry metadata changes, native events and presence outside guest inventory
-remain in [plan 0005](../plans/0005-inventory-coverage-and-change-delivery.md).
+Production also verified metadata changes and native guest events. The
+remaining publisher enrollment check is in [plan 0005](../plans/0005-inventory-coverage-and-change-delivery.md).
 [Delivery record](../plans/archive/0003-inventory-reconciliation.md)
 
 The IP audit is an on-demand, read-only operation run from an operator machine,
@@ -238,8 +238,9 @@ registry accepts only while the record's binding equals the enrolled one
 (`runtime_publishers` in the registry configuration). Runtime reports
 distinguish fresh absence, unavailable observation and expired observation, and
 the dashboard reports a native binding without a fresh observation as
-unverified. Since 2026-12-09 production publishers report thirteen deployments
-every five minutes with a 15-minute expiry. See
+unverified. The December 12 UTC registry check found nineteen enrolled deployments.
+Publishers report every five minutes with a 15-minute expiry. Enrollment alone
+cannot establish a fresh observation. See
 [inventory coverage](../plans/0005-inventory-coverage-and-change-delivery.md).
 
 ## Change discipline

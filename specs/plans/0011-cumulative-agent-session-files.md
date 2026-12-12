@@ -21,8 +21,8 @@ has verified a normal unattended delivery. A naturally missed production
 delivery, recurring checkpoints and publication after an interrupted write
 remain open. The replacement staging collector is scheduled for December 12.
 
-The project skill now searches from the agent shell using the authenticated
-production dashboard API. A root-scoped search returned 1,301 matches in
+The skill's `--production` route searches from the agent shell using the
+authenticated production dashboard API. A root-scoped search returned 1,301 matches in
 1.13 seconds, including BB, Claude Code and Goose on the first page. A
 second page returned distinct results. A pinned 2,359-byte Goose session
 opened in 13.47 seconds and matched its digest. An incorrect pin produced
@@ -282,7 +282,7 @@ Production collection covers the operator Mac, the BB server and the production 
 - [x] Reconciled 449 BB thread streams and 1,318,085 ordered events against a consistent source transaction. Checked 331 attachment associations. The review dashboard opens the T3 files. The verification receipt reports coverage at the source cutoff. That review catalog contained 5,241 source IDs, including mirrors, partials and metadata-only histories.
 - [x] The live registry identified four enrolled producer bindings, three separately owned staging guests and fourteen retired producer records. The running trial had 13 Codex filenames. The other two guests were powered off and their transcript counts are unknown. No transcript contents were collected from those three guests. A pre-transfer test rejected each guest. Checking a real T3-only receipt against the four enrolled bindings correctly flagged the three missing sources and omitted every excluded guest.
 - [x] Captured all four enrolled production sources together in a manually dispatched review job. Independent restic readback verified its receipt and all four source manifests. The first run found 140 changed Mac files, 125 BB files, three worker-host files and zero T3 changes. No files were deferred and no attachment was reported missing.
-- [x] Repeated the four-source capture directly from the review VM with expiring exporter credentials. Readback verified 25 changed native files, 44 BB files, four worker-host files and zero T3 changes. No deferrals or missing attachments were reported. The review timer is enabled daily at 3 p.m. Pacific December 10–16 with catch-up. Production collects three sources on Drive.
+- [x] Repeated the four-source capture directly from the review VM with expiring exporter credentials. Readback verified 25 changed native files, 44 BB files, four worker-host files and zero T3 changes. No deferrals or missing attachments were reported. The original review timer was enabled daily at 3 p.m. Pacific December 10–16 with catch-up. Production collects three sources on Drive.
 - [x] Verified native recorder continuity on three real CLI journals in staging. A missed upload, journal rewrite and low-space check exercised the alert and retry paths. A separate forced termination during replay of a native compaction hook left a detectable unfinished operation after retry. The recovered transcript matched the source.
 - [x] Joined 453 provider links across 429 BB threads to native history. Of 119 links missing from the staged native catalog, 44 now have independently verified native transcripts on Drive. The cumulative browser retained every previous catalog entry and added those 44, reaching 5,285 source IDs. A complete newly added file matched its source digest through the browser.
 - [x] Verified eight older versions of the recovered native files against three daily Drive captures. Each was a byte-for-byte prefix of its retained successor. Two genuine daily Drive receipts also supplied successive versions of a growing BB thread. Both versions were searchable and readable byte-for-byte in a staged CASS index.
@@ -325,7 +325,7 @@ Production collection covers the operator Mac, the BB server and the production 
 
 ### Search implementation decision
 
-Use the stock Recoll incremental file indexer and Xapian for the registry and project-scoped agent-home-lab-search skill. Keep the encrypted restic repository authoritative. Store searchable terms and immutable file locations locally. Disable stored document text. Use the existing authenticated reader for decryption. Recoll/Xapian is the sole supported archive index. The former CASS trial and its offline volume remain historical evidence. On December 10 the obsolete review timer and publisher were removed. The separate capture timer stayed active. Production returned 179 matches and verified two pinned Drive reads. The review reader verified a 738,273-byte session and the ordinary-file browser listed all four roots.
+Use the stock Recoll incremental file indexer and Xapian for the registry and project-scoped agent-home-lab-search skill. Production uses the encrypted restic repository through cutover. Plan 0013 moves the working files to local storage and keeps restic for recovery. Store searchable terms and immutable file locations locally. Disable stored document text. Use the existing authenticated reader for decryption. Recoll/Xapian is the sole supported archive index. The former CASS trial and its offline volume remain historical evidence. On December 10 the obsolete review timer and publisher were removed. The separate capture timer stayed active. Production returned 179 matches and verified two pinned Drive reads. The review reader verified a 738,273-byte session and the ordinary-file browser listed all four roots.
 
 A real-data trial on the disposable review dashboard covered 795 file references across three verified Drive captures. The first native Recoll pass took 2 minutes 15 seconds. A repeat took 1.2 seconds and added zero documents. Two further verified daily versions of one BB transcript were searchable with the index input offline. Their opened contents matched the saved SHA-256 values. This measures a subset. Full-corpus sizing and automatic receipt coverage remain open.
 
@@ -583,8 +583,9 @@ native transcript and the newest separately exported members.
   prompt against its immutable aggregate without a sibling-module dependency.
   After cleanup of temporary plaintext inputs, the browser skill verified the
   same three hashes with three full-read requests. Searches took 157–1,747 ms
-  and full reads took 11.28–13.31 seconds. The skill retries an explicit
-  rate-limit response before read admission. Two Claude tool results and four
+  and full reads took 11.28–13.31 seconds. At that time, the skill retried an explicit
+  rate-limit response before read admission. Release `4c6b4959` removed
+  dashboard serialization and verified concurrent reads without retries. Two Claude tool results and four
   Goose logs also opened by pin from Drive in 11.16–12.41 seconds.
 - [x] After verifying the off-host checkpoint, confirm the old worker has
   no readers, writers or competing hold. Gracefully shut down that guest and

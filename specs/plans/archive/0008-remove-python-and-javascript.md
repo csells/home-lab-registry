@@ -117,9 +117,9 @@ and timestamp and retained them when the replacement released and re-exported.
 
 The macOS client links system libraries. Native CI ran Windows task transport
 and registry private-configuration ACL tests and built and packaged both
-Windows x86-64 clients. A Windows installation using lab endpoints and
-credentials remains deferred in [plan 0009](../0009-production-platform-verification.md#deferred-verification).
-Windows guest provisioning is tracked separately in
+Windows x86-64 clients. The owner dropped the Windows installation check
+with live lab credentials as recorded in [plan 0009](../0009-production-platform-verification.md#deferred-verification).
+The earlier Windows guest requirements remain in
 [plan 0001](0001-renewable-test-environments.md).
 
 ## Held export and address-audit follow-up

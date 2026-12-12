@@ -1,10 +1,11 @@
 # Reusable platform source and deployment boundaries
 
-Status: active, reconciled 2026-12-06. The Rust backup collector and allocator
-run in production. The reviewed firmware and exporters have source
-provenance, and a clean Apple image rebuild passed on a disposable worker.
-Reusable Mac tooling packaging and component-by-component source review
-remain open.
+Status: closed by owner decision on 2026-12-12 UTC. The collector,
+allocator and Tart worker shipped. The owner ended the open-ended import
+campaign. Future imports follow the [source review rules](#work) when
+a component changes or is needed. The separate Mac helper and recipe
+packaging work has not landed on main. The checkboxes below describe
+the original scope and its limits at closure.
 
 ## Outcome
 
@@ -17,9 +18,9 @@ Neither public nor private Git stores credentials, live inventory or recovery ar
 | Component | Source home and work required |
 |---|---|
 | Registry, dashboard, collector, browser terminal and reconciliation | Existing source in this repository; preserve current review branches and source ownership |
-| Environment allocation and lifecycle | Reusable controller and provider adapters here, following [plan 0001](archive/0001-renewable-test-environments.md); one reservation authority and a separate provider-mutation authorization boundary |
+| Environment allocation and lifecycle | Reusable controller and provider adapters here, following [plan 0001](0001-renewable-test-environments.md); one reservation authority and a separate provider-mutation authorization boundary |
 | Mac worker and service-management tooling | Reusable executor, reviewed setup/helper templates, stable automation identity procedures and image tooling here; audit existing helper source before import; signing identities, certificates, accounts and device assignments stay private |
-| Central backup integration | The Python collector shipped from main and the [Rust port](archive/0008-remove-python-and-javascript.md) now runs the enrolled production plans. Compare other deployed exporters and controller scripts with tracked source before extracting reusable hooks. Keep operator schedules, deployment manifests, credentials and recovery inputs private |
+| Central backup integration | The Python collector shipped from main and the [Rust port](0008-remove-python-and-javascript.md) now runs the enrolled production plans. Compare other deployed exporters and controller scripts with tracked source before extracting reusable hooks. Keep operator schedules, deployment manifests, credentials and recovery inputs private |
 | Plex sync/maintenance, Alook deployment and mail dynamic DNS | Audit custom integration source and maintain deployment-specific units/templates privately; these use third-party products, not new internally authored Plex/Alook/DNS services |
 | Device firmware and household configuration | Establish actual custom content and ownership first; publish reusable tooling only after review; household configuration remains private |
 | Applications and shared services with existing repositories | Preserve their existing source owners; correct stale private registry pointers instead of importing duplicate code |
@@ -42,8 +43,8 @@ repository pointer is unknown ownership, not permission to relocate code.
   Finish reusable packaging and review any additional device integration individually.
 - [ ] Import one bounded reusable component at a time, with placeholders/secret
   references, source history where useful, and build/deployment/recovery instructions.
-  The [scoped collector](../../backup/README.md) is available on main. The
-  [allocator source](../../allocator/README.md) includes the Rust Tart
+  The [scoped collector](../../../backup/README.md) is available on main. The
+  [allocator source](../../../allocator/README.md) includes the Rust Tart
   worker; its capture tool was removed with checkpoints on 2026-12-06. The
   combined release is verified in production.
   Reusable setup and image tooling packaging and any later exporter imports
@@ -80,9 +81,9 @@ source. Private SSH profiles preserve required tunnels and host-key aliases.
 The deployment record owns current source identities, coverage and recovery
 evidence. Disabled historical plans retain their archives.
 
-Remaining source work covers reusable setup and image tooling packaging
+The original scope also covered reusable setup and image tooling packaging
 and individual review for integrations outside the verified component scope.
-The [Rust Tart worker](../../allocator/rust/src/tart_worker.rs) and the
+The [Rust Tart worker](../../../allocator/rust/src/tart_worker.rs) and the
 former [stopped-workspace capture](https://github.com/csells/home-lab-registry/blob/7d0be57/allocator/rust/src/bin/lab-tart-capture.rs)
 had prepared-host and production checkpoint and replacement evidence for
 one recipe. Capture was removed with checkpoints on 2026-12-06; the worker was
