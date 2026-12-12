@@ -13,6 +13,7 @@ the public repository and this index.
 | --- | --- |
 | [0005 Inventory coverage and change delivery](0005-inventory-coverage-and-change-delivery.md) | One closing item: enroll the user-service publisher, whose candidate passed staging. |
 | [0013 Local agent archive](0013-local-agent-archive.md) | Staging verified index reuse, interrupted writes, a coverage inventory, pinned turns and backup preflight. Fleet collection, comparative evaluation, browser checks, independent encrypted recovery and plan 0011's carried collection, delivery and checkpoint checks remain open. |
+| [0014 Pool recipes for every test VM](0014-pool-recipes-for-every-test-vm.md) | Planned: several recipe pools per host sharing its capacity, a CachyOS desktop recipe, and moving hand-made test guests into pools. |
 
 ## Archived
 
