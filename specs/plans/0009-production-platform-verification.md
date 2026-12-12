@@ -11,7 +11,7 @@ the staged bundle, authenticated catalog and allocator reads passed, the
 allocator configuration digest matched its pre-cutover value and a production
 lease was acquired, renewed and released. The Apple worker was rebuilt with
 `4c6b4959`.
-Open lines: the deferred plan 0010 items below and adding a Wolverine lease pool, which waits for its new NVMe. The
+Open lines: the deferred plan 0010 items below and adding a Wolverine lease pool, which now fits on its existing thin pool. The
 owner dropped the Google Drive reauthorization drill, the signed-in Cloudflare
 Access revocation drill and the Windows client check on 2026-12-11.
 
@@ -184,9 +184,15 @@ devices. Start any of them fresh when a need appears.
   guest range, scoped Proxmox credentials, a disk reserve and its production
   guests protected, verified with a real lease before use. Move its storage to
   the new NVMe once that is installed.
-  Blocked on that NVMe (checked 2026-12-12): Wolverine's only lease-capable
-  storage, the `local-lvm` thin pool, has 1,072 GiB provisioned on 816 GiB
+  First check (2026-12-12): Wolverine's only lease-capable storage, the
+  `local-lvm` thin pool, had 1,072 GiB of guest disks provisioned on 816 GiB
   (307 GiB physically free). The allocator counts provisioned size against a
-  pool's storage, so a pool there would refuse every lease. Nothing was created
-  on Wolverine. Build the pool on the new drive with its own thin pool; guest
-  IDs 3500-3563 are free on every host.
+  pool's storage, so a pool there would have refused every lease.
+  Rechecked the same day after the owner's guest review: six unused guests were
+  deleted after verified archives on another machine, and the Bazel service
+  disk was shrunk offline from 512 to 384 GiB (149 GiB used) and its remote
+  execution reverified. Guest disks now total 672 GiB on the 816 GiB pool, with
+  375 GiB physically free, so the pool math leaves about 144 GiB before the
+  pool's storage floor. A small Wolverine pool now fits without the new NVMe.
+  Nothing was created on Wolverine yet; move the pool to the new drive when it
+  is installed. Guest IDs 3500-3563 are free on every host.
