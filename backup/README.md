@@ -203,7 +203,7 @@ An unchanged database and journal reuse the prior projection inventory.
 
 ### Search and archive readback
 
-Use the registry dashboard or the project [agent-session-search skill](../.bb/skills/agent-session-search/SKILL.md) to search the latest retained transcripts and open a pinned version. The [indexed search procedure](#indexed-conversation-search) covers daily updates and encrypted readback.
+The project [agent-home-lab-search skill](../.bb/skills/agent-home-lab-search/SKILL.md) defaults to the [local archive under review](#local-archive-candidate). Check its snapshot coverage with `status`. The registry dashboard and explicit `--production` route search the production archive. The [indexed search procedure](#indexed-conversation-search) covers daily updates and encrypted readback.
 
 Run unit checks with `cargo test --locked --manifest-path backup/rust/Cargo.toml`.
 Real admission, credential and recovery acceptance must additionally run against
@@ -459,6 +459,73 @@ browse API. Its adjacent private `routes.json` supplies two command argument
 arrays. `index` performs conversation lookups. `files` opens the resulting
 pinned snapshot member and serves other backup folders. Each command can use
 its own restricted SSH identity. The project search skill discovers the
-dashboard's SSO URL from the search service in the registry.
+production collection from the registry and returns dashboard links for human review.
 
-Configure the dashboard helper with `indexed_reader.py --database <locations> --recoll-config <confdir> -- <existing-authorized-reader-command>`. The helper queries Recoll, resolves a selected version against its receipt and uses the existing restic reader for each preview page. All other backup operations go to the existing reader. A staging-only selector allows qualification alongside the existing archive. The project skill is `agent-session-search`.
+Configure the dashboard helper with `indexed_reader.py --database <locations> --recoll-config <confdir> -- <existing-authorized-reader-command>`. The helper queries Recoll, resolves a selected version against its receipt and uses the existing restic reader for each preview page. All other backup operations go to the existing reader. A staging-only selector allows qualification alongside the existing archive. The project skill is `agent-home-lab-search`. Use the shell client's explicit `--production` option to search and read through the registered dashboard route.
+
+### Local archive candidate
+
+This is the [local archive migration](../specs/plans/0013-local-agent-archive.md)
+under review. Production still uses the encrypted reader described above.
+Keep this tree on a private Linux filesystem with hard links and Python 3.11
+or later. The writer owns a private work directory and a separate library on
+the same volume. Give the library a setgid reader group and mode 2750.
+Only authorized readers may traverse it. For review, the project skill
+discovers the single active `agent-session-archive-staging` service. Its
+private resources provide `lease_expiry`, `review_protocol` (1), a
+`review_command` under the enrolled operator's private thread storage,
+and `review_command_sha256`. The command supports status, search, list,
+preview, verified read, citation lookup and read-only exec. The client
+checks the lease and command before dispatch. Search and citation results
+identify which pins are available on the production dashboard. Keep exporter credentials, the
+locator, Recoll files and unfinished captures private to their respective
+services. Use a separate scratch directory for analysis.
+
+1. Copy a consistent populated checkpoint under the receipt writer lock.
+   Include the SQLite backup, Recoll configuration, Xapian files, profiles,
+   reference and applied receipts. Preserve indexed URL strings. Compare
+   published locations with Recoll and validate representative searches.
+   Do not point a recursive index scan at the restored tree.
+2. Restore members into a private `MOUNT/<full snapshot id>/<member>` tree.
+   Restore the original prompt aggregate for projected members. Run
+   `python3 local_archive.py LIBRARY publish WORK/locations.db MOUNT`.
+   Imports can resume with existing objects. Publication verifies SHA-256
+   and size, refuses to drop observations, then atomically switches
+   `LIBRARY/current`. A repeat with identical links leaves the pointer alone.
+   Each prior generation uses hard links to the same objects. Keep earlier
+   generations through review and while any reader may still be using them.
+3. Run `ARCHIVE_REVIEW_ROOT=LIBRARY python3 -m unittest test_local_archive`
+   from this directory as the read-only account. The suite reads and hashes
+   every unique file. Use `current/agent-sessions` for the most recently
+   observed version of each path, `current/history/<sha256>` for other
+   versions and `current/sources` for original prompt aggregates.
+   `current/manifest.jsonl` records each observation, including the source
+   member, capture ID, timestamp and digest. Paths can alias one session.
+4. Add the optional `local_archive` command array to the private reader
+   routes. Run `python3 local_archive.py LIBRARY serve` under the reader
+   account through the restricted operator route. Search and directory
+   listings still use `index`. Conversation previews and pinned downloads
+   use local files exclusively. Other backup folders continue to use
+   `files`. Keep the dashboard's authentication and the client's final
+   digest check. Test both incorrect pins and missing bytes.
+5. For new captures, use one local writer and a dedicated copy of the work
+   directory. Stop competing receipt delivery to that copy. Run
+   `python3 local_capture.py CONFIG capture` and independently
+   `python3 local_capture.py CONFIG index`. The private configuration supplies
+   absolute `work` and `library` paths, the pinned `reference_sha256`, and
+   the existing raw exporter `sources` with matching profiles. Use
+   `expected_source_ids` and `producer_inventory` for fleet reconciliation.
+   The initial capture requests full inputs. Subsequent incremental exports
+   use verified local manifests for matching scopes. An interrupted commit
+   resumes the pending capture first. Compare the capture IDs and times in
+   `local-capture.json` and `local-index.json`. Check unclassified files,
+   deferred inputs, missing assets and the individual source manifests.
+   The index command requires a populated checkpoint.
+
+In a local receipt the locator's snapshot field is the digest of
+`capture.json`. The manifest labels this origin `local`. Only `restic`
+origins identify encrypted snapshots. Preserve raw inputs and all capture
+metadata, including unmapped files, for independent encrypted backup.
+A successful capture or index update gives no assurance of off-host recovery.
+Keep the old production checkpoint, reader and backup chain independently
+recoverable during migration.

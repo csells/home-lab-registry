@@ -9,6 +9,7 @@ the public repository and this index.
 
 | Plan | Current state |
 | --- | --- |
+| [0013 Local agent archive](0013-local-agent-archive.md) | Staging verified all catalogued versions, read-only file access and incremental updates to the reused index. Fleet collection, authenticated browser checks and independent encrypted recovery remain open. |
 | [0004 Platform source consolidation](0004-platform-source-consolidation.md) | The backup collector and allocator run in production. Reusable Mac tooling packaging and additional component provenance remain open. |
 | [0005 Inventory coverage and change delivery](0005-inventory-coverage-and-change-delivery.md) | Production verified a connected catalog feed, six guest collectors and fresh hardware from five publishers. A benign registry change reached the reconnected production dashboard. All five installed collectors deliver guest changes event-assisted within about a second. Docker deployment sync shipped, and production publishers verify thirteen native deployments; the remaining services' presence and deployment-tool coverage stay open. |
 | [0009 Production platform verification](0009-production-platform-verification.md) | Dashboard reconnection, live discrepancies and an idle performance sample passed in production. Release `c60363bc` serves archive search and pinned session reads, with `e85a47e2` retained for rollback. An off-host OpenBao restore drill passed on 2026-12-08. Tracks the empty Drive folder, deferred drills and plan 0001's on-need remainder. |

@@ -338,19 +338,37 @@ has verified a saved generation and reused it on repeat in staging.
 Recurring production checkpoint verification remains open. The [locator catalog](../../backup/archive_index.py)
 maps hits to full snapshot IDs, member paths and content hashes. The
 [dashboard reader](../../backup/indexed_reader.py) uses the existing authorized restic reader
-to open the selected file version. The [dashboard adapter](../../backup/remote_search_reader.py) routes session queries to the permanent index and full reads to the backup controller. The project skill discovers the same SSO dashboard from the registry. In the [production browser](../../dashboard/frontend/backup-browser.tsx),
+to open the selected file version. The [dashboard adapter](../../backup/remote_search_reader.py) routes session queries to the permanent index and full reads to the backup controller. The project [shell client](../../.bb/skills/agent-home-lab-search/scripts/archive.py)
+defaults to the registered [local archive review](../plans/0013-local-agent-archive.md).
+Its explicit `--production` option calls the authenticated dashboard API
+over the operator SSH route. In the [production browser](../../dashboard/frontend/backup-browser.tsx),
 the archive entry opens the cumulative tree with one folder-scoped search field.
-The project [session reader](../../.bb/skills/agent-session-search/scripts/session-archive.js)
+The optional [browser session reader](../../.bb/skills/agent-home-lab-search/scripts/session-archive.js)
 verifies the SHA-256 of the bytes it returns. The production dashboard advertises a single-request read in its search
-response and verifies the pinned bytes before serving them. The skill uses
+response and verifies the pinned bytes before serving them. The browser reader uses
 paged previews with dashboards that omit that capability.
+The December 11 production release removed the single-client gates on
+archive searches and pinned downloads in the [dashboard](../../dashboard/rust/src/backup_browser.rs).
+The local review uses a separate writer. Its [capture job](../../backup/local_capture.py)
+calls `collect` and `commit` to retain source bytes and receipts. It shares
+`register_sources` with the Drive receiver. The [local publisher](../../backup/local_archive.py)
+checks that all previous observations survive, builds a tree of hard links
+to verified objects and atomically replaces the current generation. Its
+`serve` function checks pinned content before streaming. File publication
+precedes incremental index publication so readers can inspect a new file
+while search still sees the prior selection. The [readback tests](../../backup/test_local_archive.py)
+exercise the published archive under the reader account. The review reused
+the index, retained 16,795 entries and added one. Each capture still hashes
+the full tree. Scheduled fleet ingestion and independent encrypted recovery
+of this layout remain open.
+
 The production [member selection](../../backup/latest_search.py) keeps the newest
 Codex projection and rendered transcript alongside the native rollout. Claude
 tool results keep their own entries. A verified native transcript takes
 precedence over a prompt-only record for the same identity. For a prompt-only
 hit, the [controller](../../backup/browse.py) checks both the encrypted archive
 member’s plaintext hash and the selected prompt bytes before returning them.
-The skill retries a busy reader slot after HTTP 429 for up to 20 seconds.
+The dashboard runs archive searches and pinned downloads concurrently. Production verification on December 11 completed three overlapping searches and three overlapping downloads. All downloads matched their SHA-256 pins.
 The [receipt tests](../../backup/test_receipt_index.py) cover member selection,
 and the [reader tests](../../backup/test_browse.py) exercise prompt extraction in
 the isolated controller process.

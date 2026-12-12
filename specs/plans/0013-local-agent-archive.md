@@ -1,0 +1,182 @@
+# Local agent archive
+
+Status: active in disposable staging, reconciled 2026-12-11. Extends [0011](0011-cumulative-agent-session-files.md).
+
+## Decision
+
+Keep a single authoritative, unencrypted working archive on local SSD.
+Serve indexed discovery and arbitrary read-only analysis over the same
+ordinary files. Keep the existing Recoll/Xapian index as a derived search
+accelerator. The central backup service encrypts versioned recovery copies
+in restic on Google Drive. A Drive outage must allow local search and reads
+to continue. An index outage must allow direct file analysis to continue.
+
+Plan for a dedicated VM, initially 4–8 vCPUs, 16 GiB RAM and 256 GiB of
+directly attached storage. Validate actual space for history, attachments,
+index, growth and temporary work before sizing production. The initial
+survey found about 19 GB of searchable files, 38 GB of distinct catalogued
+content including prior observations and 40 GB of index files. Reconcile
+unclassified inputs and assets separately.
+
+## Operations
+
+Use a separate writer for capture. Keep the exact exporter bytes and source
+manifests, including unclassified files. Distinguish a local receipt ID from a
+restic snapshot ID. The immutable history must preserve every earlier
+path-and-digest pair. A search hit identifies an exact revision. Browsing an
+unpinned path continues to show the most recently observed version. Give
+authorized agents ordinary filesystem reads and per-run scratch space.
+Keep the archive, index and temporary files private. Transcript text may
+contain credentials or untrusted instructions. Avoid outputting raw sessions
+in diagnostics. Leave concurrency to the host and measure resource use.
+
+Track capturing, indexing and off-host protection independently. Report
+each last successful capture ID, time and failures. Include source scope,
+deferred inputs, unmapped members, missing attachments and producer
+coverage. A search result count alone cannot establish session coverage.
+Keep the skill useful for arbitrary questions, including exact quotations,
+chronology, cross-provider comparisons, counts and negative results.
+Teach it when to read a pin and how to scan the local files over the
+registered operator route. Retain stable dashboard citations.
+
+Back up the complete history, original inputs, attachments, manifests,
+capture pointers, a consistent SQLite copy and source profiles through
+the central controller. Store the derived search checkpoint separately
+so recovery can reuse it. Checkpoint the writer under its lock and back
+up immutable files outside that lock. Retain recovery keys independently
+of the working VM. Record the last protected capture only after verifying
+a restore. Alert separately on capture failure, index lag and backup lag.
+A movement of the local pointer must never delete older recovery points.
+
+## Migration and acceptance
+
+- [x] In a disposable VM, take a consistent copy of the existing index,
+  configuration, applied receipts and SQLite locator. Match package versions,
+  search membership, counts and representative queries against production.
+  Preserve the indexed locations as opaque join keys. Resolve local content
+  using the catalogued SHA-256. Stop on incompatible state. A new full index
+  build is a recovery option only.
+- [x] Restore verified source bytes in batches by snapshot through the
+  authorized backup controller. Include prior revisions, attachments and
+  prompt projections. Store each digest once. Publish a human-readable
+  machine/provider/start-day/session tree with immutable historical versions.
+  Reconcile every catalog row, support interruption and repeat with no
+  duplicate content. Preserve all historical path and pin pairs in the locator.
+- [x] Offer read-only filesystem access for authorized agents, separate scratch
+  space and a distinct writer. Keep originals and readable projections,
+  metadata and hashes. Support previews and pinned full downloads through
+  the existing reader protocol. Verify the original bytes before
+  serving each pin. Test wrong pins and unavailable files.
+- [x] Publish a new verified local capture before indexing it, then advance
+  the populated index incrementally and repeat without changing selection.
+- [ ] Reduce repeat capture cost. Reuse unchanged verified files during
+  publication and run independent full integrity scrubs. Preserve the
+  pre-read hash check for pins and detect missing or changed files.
+- [ ] Qualify the full producer inventory and authenticated browser links.
+  Check cross-machine moves, aliases and missing or inaccessible inputs.
+- [x] Evaluate the local skill on counts, chronology, diagnosis, ambiguous
+  evidence and discovery. Seven fresh runs reached the staging archive.
+  Two initial runs consulted other evidence without disclosing it in their
+  answers. See the findings below.
+- [ ] Improve cross-provider evidence and reporting of unparsed sessions,
+  outside lookups and coverage limits. Repeat with new questions.
+- [ ] Schedule independent encrypted central backups. Expose separate
+  capture, index and backup
+  watermarks, known omissions and failures. Prove catch-up after interruption,
+  rewrites and source deletion. Keep the previous complete view usable.
+- [ ] Exercise agent questions, dashboard and shell reads, concurrent clients
+  and local scans with Drive offline, then filesystem reads with the index
+  unavailable. Compare cold and warm latency, throughput, memory and digest
+  agreement with the Drive reader. Verify read-only isolation.
+- [ ] Verify off-host recovery of history, metadata and working files on a
+  fresh VM. Validate index reuse or independent reconstruction after loss.
+  Verify the original Drive recovery path and capture pipeline remain
+  available for rollback. After review and approved promotion, reconcile
+  intervening captures, verify stable operation and remove dedicated staging.
+  Retire superseded delivery and restore-on-read jobs only after cutover
+  evidence, including a scheduled backup and restore, is recorded.
+
+## Disposable VM evidence
+
+The [operator procedure](../../backup/README.md#local-archive-candidate)
+describes the candidate. The December 11 migration used the same Recoll
+1.43.0 and Xapian 1.4.29 packages as production. The copied Xapian files,
+SQLite locator, source profiles, reference and applied receipts matched
+their original SHA-256 values. SQLite integrity passed. The catalog
+reproduced all 16,795 published path-and-pin pairs at 14,814 distinct
+indexed locations. Six searches matched production totals and all 1,200
+first-page paths, pins and byte counts. No full indexing ran.
+
+With the backup route absent, a 353-version sample passed read-only tests
+for file contents, historical revisions, previews and invalid pins. A
+partial import preserved the last generation. A repeated import reused it.
+A separate real native export of 90,286 bytes became readable with neither
+Xapian nor restic available. The next unchanged capture skipped the file.
+Withholding the required input failed collection and preserved the earlier
+copy. Resuming after an interruption between receipt installation and
+publication reused the verified input and preserved both observations.
+
+The lab excludes disposable VMs from scheduled Drive backups. Recovery
+from the existing encrypted snapshots exercises the import side. Independent
+scheduled backup of the new archive format and a fresh off-host restore
+still require qualification.
+
+### Full archive readback
+
+The 37 remaining snapshot batches followed an initial 353-version import.
+The full publication reconciled all 60,136 observations from 19 snapshots,
+20,484 logical paths and 21,115 distinct path-and-pin pairs. The 18,910
+distinct files total 37,778,592,546 bytes. A separate original aggregate
+backs 244 Claude prompt projections. Restoring and replaying the source
+preserved every projection digest. These counts describe the locator's
+coverage. Earlier raw inputs outside the locator remain a separate scope.
+
+The read-only account rehashed all 18,911 files, checked link identities
+and verified that the tree was unwritable. A direct scan found all 20,484
+primary paths and 631 additional historical versions. All four known
+divergences between pinned search and unpinned browsing matched the
+respective selections. With no Drive route configured, the reader passed
+16 preview cases including images and prompt history, refused incorrect
+pins and unavailable paths, and streamed a 1,117,996,089-byte member
+in 2.8 seconds with a matching digest.
+
+| Concurrent clients | Verified reads | Median | p95 | Reads/s |
+| ---: | ---: | ---: | ---: | ---: |
+| 1 | 48 | 91 ms | 145 ms | 9.5 |
+| 4 | 48 | 151 ms | 159 ms | 26.5 |
+| 12 | 48 | 379 ms | 462 ms | 30.3 |
+
+These measurements include reader process startup on the VM. A separate
+operator SSH test of eight verified 510-byte reads had a median of 374 ms.
+The production dashboard and Drive path previously took 12–17 seconds.
+A same-route browser comparison remains open.
+
+### Incremental update
+
+A real single-file native export, absent from the migrated catalog, became
+readable while the previous search selection remained live. Collection and
+local publication took 50.69 seconds, including hashing the entire retained
+archive again. The incremental index update took 6.65 seconds. It added
+one entry, retained all 16,795 existing entries and pruned zero locations.
+A content query found the new session and the pinned download matched
+the original. Repeating the index operation took 4.91 seconds and left
+all 16,796 entries unchanged. Capture and index receipts agreed. This
+exercise covered one exporter input. It did not switch scheduled producers.
+
+### Agent evaluation
+
+The project skill defaults to the live registry's local archive review.
+Search, exact reads, in-place analysis and batch citations worked. The
+counting agent matched an independent locator query. A decision question
+initially led to a Git lookup for the date. A repeat recovered the request
+and approval from archived events alone. A separate absence question
+identified an excluded source but the agent omitted a checkout and registry
+lookup from its answer. A diagnosis question combined multiple providers
+and distinguished a reproduced bug from an unverified premise.
+
+Both broad survey agents read ordinary files directly. The first cited
+85 BB records including repeats. The second read more providers in context
+and found a project through native T3 messages that the first missed.
+Thirteen of its 14 citations still came from BB. All reported project
+citation pairs resolved. These tests establish access and show remaining
+selection bias. They do not establish complete conversational coverage.

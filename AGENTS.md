@@ -22,7 +22,7 @@ deployment configuration. Use the deployed contract identified by the live regis
   `specs/plans/0009-production-platform-verification.md`. The plans index links
   prior delivery and rollback evidence.
 
-For retained agent sessions, use the project-scoped [agent-session-search skill](.bb/skills/agent-session-search/SKILL.md). BB, Claude Code and Codex share its instructions.
+For retained agent sessions, use the project-scoped [agent-home-lab-search skill](.bb/skills/agent-home-lab-search/SKILL.md). BB, Claude Code and Codex share its instructions.
 
 ## Execution and verification
 
