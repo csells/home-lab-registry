@@ -182,7 +182,8 @@ still applies to a stale ledger row.
   lease-capable thin pool had more guest disk provisioned than its size, and
   the allocator counts provisioned size, so admission would have refused every
   lease. The owner then reviewed that host's guests the same day: six unused
-  guests were deleted after verified archives on another machine, and one
+  test and staging guests were deleted, with no retirement images kept per
+  the backup policy, and one
   production guest's disk was shrunk offline with its service reverified.
   The pool was then built on the existing thin pool, mirroring the retained
   pool: a free 64-ID guest range, a template installed by
