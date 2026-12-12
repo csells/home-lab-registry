@@ -69,19 +69,30 @@ version and the upstream ISO digest are recorded.
 
 ## Qualification and acceptance
 
-- [ ] Unit tests cover recipe parsing, node-shared capacity grouping,
+- [x] Unit tests cover recipe parsing, node-shared capacity grouping,
   per-pool commitment shapes and recipe refusal.
-- [ ] In disposable staging against the real lab, a candidate allocator
+- [x] In disposable staging against the real lab, a candidate allocator
   runs in its own lease with dedicated least-privilege credentials and two
   staging pools on one host: Debian and CachyOS.
-- [ ] A Debian lease and a CachyOS lease are each acquired, reach ready,
+- [x] A Debian lease and a CachyOS lease are each acquired, reach ready,
   accept the task's SSH key, renew and release, and their guests are
   deleted. The CachyOS guest reports its OS identity, a graphical Plasma
   session target and the qemu guest agent.
-- [ ] A concurrent lease on the second pool is admitted against the
+- [x] A concurrent lease on the second pool is admitted against the
   combined headroom, and a request that exceeds the shared headroom is
   refused with numbers.
 - [ ] The owner reviews the staged candidate before promotion.
+
+Staging evidence, 2026-12-12: a Debian lease was ready in 73 s and a CachyOS
+lease in 173 s. Both accepted the task key and renewed. The CachyOS guest reported
+`ID=cachyos`, `graphical.target`, a running Plasma login manager and an active
+guest agent. Both releases completed in 6–11 s and left no guest or volume
+behind. With the Debian lease active, both pools reported the same reduced
+headroom. A 40 GiB request was refused with the free disk, the reserve and the
+request size. An unenrolled recipe was refused as `unsupported_recipe`. The
+first CachyOS image passed readiness but was unreachable because CachyOS ships
+`ufw` denying inbound traffic. The recipe now adds the SSH rule, and that is why
+readiness alone does not count as acceptance.
 
 ## Migration of existing test guests
 
