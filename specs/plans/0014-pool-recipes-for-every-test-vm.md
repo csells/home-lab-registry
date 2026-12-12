@@ -46,6 +46,11 @@ console while server recipes keep the serial console.
    not overlap; otherwise the configuration is refused. Admission, the
    ledger's commitments and open reservations are summed across the node's
    pools. Each lease's commitment uses its own pool's default shape.
+   Every pool host keeps a 20 GiB storage reserve
+   (`capacity.minimum_storage_mib` 20480), the same on both pool hosts. The
+   owner lowered the replacement pool host's reserve from 50 GiB on
+   2026-12-12. Admission already counts every guest at its full disk size,
+   so the larger reserve protected nothing and only refused leases.
 3. A request's `recipe` may be any enrolled recipe. An unknown recipe is
    refused with `unsupported_recipe` before any provider work.
 4. The pool helper's pinned image arguments accept an optional display
@@ -119,21 +124,48 @@ pools configured with `dynamic.console` offer it.
   refused with numbers.
 - [x] Unit tests cover the console requirement, the console state machine,
   helper command construction and the ISO CD-ROM rule.
-- [ ] A CachyOS lease acquired with a console returns a working token. From
+- [x] A CachyOS lease acquired with a console returns a working token. From
   the lease shell it opens a VNC console through the Proxmox API,
   takes a screenshot, sends keys, attaches an allowed ISO and resets the
   guest. The token is refused on another guest, on a protected guest, and on
   node, storage and access endpoints. Release deletes the user and token.
-- [ ] The pool token still cannot touch a protected guest, and the helper
+- [x] The pool token still cannot touch a protected guest, and the helper
   refuses console work outside its range or for a guest with another name.
 - [ ] The owner reviews the staged candidate before promotion.
 
-Console staging so far, 2026-12-12: the candidate offers a console only on
-the CachyOS pool. Its helper refused out-of-range, protected, absent and
-misnamed guests, a token without a grant, a malformed lease ID and a pool key
-without the console pin. Both staging pool tokens still show no permissions on
-protected guests, the root path, access control or the node. The console lease
-itself waits for host disk headroom above the reserve.
+Console staging evidence, 2026-12-12. A CachyOS lease acquired with
+`--console` was ready in 174 s with the grant recorded. Proxmox showed one
+user with two ACLs, neither propagating: the console role on the lease's
+guest and ISO read access on the ISO storage. `lab-lease console` returned a
+token without privilege separation that expires at the deadline plus grace.
+
+From the lease shell, the token:
+- opened a VNC console through `vncproxy` and `vncwebsocket` and captured
+  the Plasma lock screen;
+- switched to a text console with `sendkey` and typed the login name over
+  VNC;
+- attached an ISO from the allowed storage, which the guest saw after a
+  token-driven stop and start, while an ISO from another storage was refused;
+- reset the guest.
+
+Every other request got 403: VNC on another guest and on a protected guest,
+a protected guest's configuration, its own guest's configuration, the QEMU
+monitor, node status and the lease storage. Proxmox reported the token's
+effective rights as exactly the three console privileges on its own guest
+and `Datastore.Audit` on the ISO storage, with none at the root, the node,
+the lease storage, access control or pools.
+
+Asking for a token again replaced the previous one, which then got 401.
+Release with the ISO still attached finished in 13 s. It deleted the guest,
+the user, its ACLs and its token. The first run showed that Proxmox keeps a
+deleted user's token secrets, so the helper now removes the user's tokens
+before deleting the user and checks that no secret remains. A second cycle
+left nothing behind. The helper and the pool tokens refused everything out
+of scope.
+
+Two caveats for owners. A hard reset loses guest writes that were not yet
+flushed to disk. An IDE CD-ROM attached while the guest runs takes effect
+at the next stop and start, not at a reset.
 
 Staging evidence, 2026-12-12: a Debian lease was ready in 73 s and a CachyOS
 lease in 173 s. Both accepted the task key and renewed. The CachyOS guest reported

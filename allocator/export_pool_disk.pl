@@ -25,8 +25,8 @@
 #       ISO storage pinned, PREFIXIsoReader (Datastore.Audit) on that storage.
 #       VMID must be in the pinned range and named lease-LEASE. A token request
 #       replaces the user's "console" token, without privilege separation and
-#       expiring at EXPIRE, and prints its secret. Revocation deletes the user,
-#       which removes its tokens and permissions.
+#       expiring at EXPIRE, and prints its secret. Revocation removes the
+#       user's tokens and then the user, which removes its permissions.
 use strict;
 use warnings;
 use Fcntl qw(O_RDONLY SEEK_END);
@@ -210,8 +210,10 @@ PVE::QemuConfig->lock_config($id, sub {
 });
 
 sub pve_json {
-    my $text = `@_ --output-format json`;
-    die "Cannot read Proxmox access control\n" if $?;
+    # A list open runs the command without a shell, so no argument is split.
+    open(my $output, '-|', @_, '--output-format', 'json') or die "Cannot read Proxmox access control\n";
+    my $text = do { local $/; <$output> };
+    close($output) or die "Cannot read Proxmox access control\n";
     return JSON::PP::decode_json($text);
 }
 
@@ -236,8 +238,18 @@ sub console_request {
         die "Console user belongs to another guest\n" unless ($existing->{comment} // '') eq $comment;
     }
     if ($verb eq 'console-revoke') {
-        system('pveum', 'user', 'delete', $user) == 0 or die "Cannot delete the console user\n" if $users->{$user};
+        if ($users->{$user}) {
+            # Deleting a user leaves its token secrets behind, so remove the
+            # tokens first.
+            for my $token (@{ pve_json('pveum', 'user', 'token', 'list', $user) }) {
+                system('pveum', 'user', 'token', 'remove', $user, $token->{tokenid}) == 0
+                    or die "Cannot remove a console token\n";
+            }
+            system('pveum', 'user', 'delete', $user) == 0 or die "Cannot delete the console user\n";
+        }
         die "Console permissions remain\n" if @{ $grants->() };
+        open(my $secrets, '<', '/etc/pve/priv/token.cfg') or die "Cannot read token secrets\n";
+        die "A console token secret remains\n" if grep { index($_, "$user!") == 0 } <$secrets>;
         print encode_json({ revoked => JSON::PP::true }), "\n";
         return;
     }
