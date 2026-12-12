@@ -1,10 +1,11 @@
 # Reusable platform source and deployment boundaries
 
-Status: active, reconciled 2026-12-06. The Rust backup collector and allocator
+Status: active, reconciled 2026-12-11. The Rust backup collector and allocator
 run in production. The reviewed firmware and exporters have source
 provenance, and a clean Apple image rebuild passed on a disposable worker.
-Reusable Mac tooling packaging and component-by-component source review
-remain open.
+The Mac service helper with its installer and the Tart recipe qualification
+are packaged here. Packaging the private Tart image setup and
+component-by-component source review remain open.
 
 ## Outcome
 
@@ -39,14 +40,25 @@ repository pointer is unknown ownership, not permission to relocate code.
   Review for credentials, private catalog data, personal data, licensing and attribution.
   The collector separates generic export and provider code from private deployment
   profiles. The reviewed Apple helper and toolchain inputs have source and hash evidence.
-  Finish reusable packaging and review any additional device integration individually.
+  The [Mac service helper](../../deploy/mac-service/README.md) now ships with an
+  installer whose owner and prefix are parameters and a signing-identity script;
+  the setup's service-specific migration steps stay private. Package the Tart
+  image setup and review any additional device integration individually.
 - [ ] Import one bounded reusable component at a time, with placeholders/secret
   references, source history where useful, and build/deployment/recovery instructions.
   The [scoped collector](../../backup/README.md) is available on main. The
   [allocator source](../../allocator/README.md) includes the Rust Tart
   worker; its capture tool was removed with checkpoints on 2026-12-06. The
   combined release is verified in production.
-  Reusable setup and image tooling packaging and any later exporter imports
+  On 2026-12-11 two Apple components were imported from the private source
+  home at `0548cb9`. The service helper is byte-identical to the installed
+  root-owned helper (SHA-256 `1a7c6822…`), and its macOS CI test checks
+  that hash, the installer and each validation rule. The Tart recipe
+  qualification (`4902c6e1…`, the registry's maintained qualification
+  revision) ran unchanged from this tree against the production Mac. A
+  disposable clone passed native Swift, Metal compute, simulator boot and the
+  XCUITest tap, then was deleted and its registry record retired. Both are
+  the owner's own code. The Tart image setup and any later exporter imports
   still require individual source and license review.
 - [ ] Give deployment-specific assets a maintained private source home. Configuration
   backups provide recovery evidence, not a substitute for reviewed source ownership.
@@ -80,8 +92,9 @@ source. Private SSH profiles preserve required tunnels and host-key aliases.
 The deployment record owns current source identities, coverage and recovery
 evidence. Disabled historical plans retain their archives.
 
-Remaining source work covers reusable setup and image tooling packaging
-and individual review for integrations outside the verified component scope.
+Remaining source work covers packaging the Tart image setup and individual
+review for integrations outside the verified component scope. The service
+helper and recipe qualification were imported on 2026-12-11 (see Work).
 The [Rust Tart worker](../../allocator/rust/src/tart_worker.rs) and the
 former [stopped-workspace capture](https://github.com/csells/home-lab-registry/blob/7d0be57/allocator/rust/src/bin/lab-tart-capture.rs)
 had prepared-host and production checkpoint and replacement evidence for

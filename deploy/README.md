@@ -6,6 +6,8 @@ lease ledger have separate service accounts, persistent state and credentials.
 The allocator's enrolled providers and workers can run on other machines. The
 Apple host's Tart worker is built from the same commit and installed there
 separately.
+[Mac service management](mac-service/README.md) installs the narrow helper
+that lets agents manage launchd services on that host without its password.
 
 ## Assemble the release
 
