@@ -1,0 +1,54 @@
+"""Read the writer's pointers without exposing its private paths or source commands."""
+import fcntl
+import json
+from pathlib import Path
+import sqlite3
+import sys
+from contextlib import closing
+
+
+def status(work):
+    def receipt(name):
+        path = work / f"local-{name}.json"
+        if not path.exists():
+            return None
+        data = json.loads(path.read_bytes())
+        fields = ("stamp", "capture")
+        if name == "capture":
+            fields += ("unclassified", "sources")
+        return {k: data[k] for k in fields}
+
+    with (work / "locations.lock").open("r") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
+            busy = False
+        except BlockingIOError:
+            busy = True
+        pending = (work / "pending").exists()
+        with closing(sqlite3.connect((work / "locations.db").as_uri() + "?mode=ro", uri=True)) as db:
+            captured = receipt("capture")
+            indexed = receipt("index")
+            return dict(indexed_files=db.execute("SELECT count(*) FROM search_files").fetchone()[0],
+                        observations=db.execute("SELECT count(*) FROM files").fetchone()[0],
+                        logical_paths=db.execute("SELECT count(distinct path) FROM files").fetchone()[0],
+                        last_observed=dict(db.execute("""SELECT CASE WHEN EXISTS(
+                        SELECT 1 FROM attestations a WHERE a.snapshot=p.snapshot AND a.proof='local')
+                        THEN 'review_only' ELSE 'imported' END, max(stamp) FROM publications p GROUP BY 1""")),
+                        writer_busy=busy, pending=pending, capture=captured, index=indexed,
+                        index_matches_capture=bool(not busy and not pending and captured and indexed and
+                                                   indexed["capture"] == captured["capture"]),
+                        verified_restore=receipt("verified-restore"))
+
+
+if __name__ == "__main__":
+    work = Path(json.loads(Path(sys.argv[1]).read_bytes())["work"])
+    if sys.argv[2:] == ["search"]:
+        result = json.load(sys.stdin)
+        with closing(sqlite3.connect((work / "locations.db").as_uri() + "?mode=ro", uri=True)) as db:
+            for hit in result["entries"]:
+                hit["dashboard"] = bool(db.execute("""SELECT 1 FROM files f WHERE path=? AND hash=?
+                    AND NOT EXISTS(SELECT 1 FROM attestations a WHERE a.snapshot=f.snapshot AND a.proof='local')
+                    LIMIT 1""", (hit["path"], hit["pin"])).fetchone())
+    else:
+        result = status(work)
+    print(json.dumps(result))

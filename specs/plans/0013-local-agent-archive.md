@@ -1,6 +1,6 @@
 # Local agent archive
 
-Status: active in disposable staging, reconciled 2026-12-11. Extends [0011](0011-cumulative-agent-session-files.md).
+Status: active in disposable staging, updated 2026-12-12. Extends [0011](0011-cumulative-agent-session-files.md).
 
 ## Decision
 
@@ -69,7 +69,7 @@ A movement of the local pointer must never delete older recovery points.
   serving each pin. Test wrong pins and unavailable files.
 - [x] Publish a new verified local capture before indexing it, then advance
   the populated index incrementally and repeat without changing selection.
-- [ ] Reduce repeat capture cost. Reuse unchanged verified files during
+- [x] Reduce repeat capture cost. Reuse unchanged verified files during
   publication and run independent full integrity scrubs. Preserve the
   pre-read hash check for pins and detect missing or changed files.
 - [ ] Qualify the full producer inventory and authenticated browser links.
@@ -80,9 +80,11 @@ A movement of the local pointer must never delete older recovery points.
   answers. See the findings below.
 - [ ] Improve cross-provider evidence and reporting of unparsed sessions,
   outside lookups and coverage limits. Repeat with new questions.
-- [ ] Schedule independent encrypted central backups. Expose separate
-  capture, index and backup
-  watermarks, known omissions and failures. Prove catch-up after interruption,
+- [x] Expose capture and index receipts separately from the last verified
+  restore. A missing restore receipt leaves recovery unverified.
+- [ ] Schedule independent encrypted central backups on an eligible source.
+  Report the last successful backup, known omissions and failures separately
+  from restore evidence. Prove catch-up after interruption,
   rewrites and source deletion. Keep the previous complete view usable.
 - [ ] Exercise agent questions, dashboard and shell reads, concurrent clients
   and local scans with Drive offline, then filesystem reads with the index
@@ -95,6 +97,91 @@ A movement of the local pointer must never delete older recovery points.
   intervening captures, verify stable operation and remove dedicated staging.
   Retire superseded delivery and restore-on-read jobs only after cutover
   evidence, including a scheduled backup and restore, is recorded.
+
+## Priorities after the December 12 review
+
+Keep the existing index and original files. Execute and verify these steps
+in disposable staging. Report coverage separately for source bytes, locator
+observations, indexed files and usable conversations.
+
+1. [x] Bind pending input to its source profiles and reference. Preserve
+   member identity on partial deltas. Interrupt between filesystem publication,
+   locator installation and acknowledgement. Require safe replay and reject
+   stale recovery inputs before advancing the index receipt. Compare single
+   and batch citations. Exercise preview content, bad pins and shell failures.
+2. [x] Track the operator and metadata programs with installation instructions.
+   Recreate the reader route from source with private configuration only.
+3. [x] Verify the recovery inputs up to the backup boundary. Reconcile the
+   local original manifests, check the checkpoint and pins, and show capture,
+   index and verified restore progress separately. Keep the disposable VM
+   excluded. Fleet reconciliation, scheduled backup and independent restore
+   remain in migration acceptance above.
+4. [x] Provide an inventory that groups identities, shows native and derived
+   evidence, revisions, conflicting heads, metadata-only records, parser
+   failures and unsupported files. Account for every retained path and pin.
+5. [ ] Run the blind comparison on discovery, counts, chronology and absence.
+   Streaming turns, events, native locators and direct reads are available.
+   Extend the raw-record checks below to the other supported layouts.
+6. [x] Measure repeat publication with verified object reuse and separate
+   integrity scrubs. Detect missing or changed objects and keep pre-read checks.
+7. Defer semantic ranking until comparison with the inventory and turn reader
+   identifies a retrieval problem that justifies another index.
+
+### December 12 validation
+
+The staged operator executable and VM metadata program were installed
+from tracked source with private configuration. The [operator acceptance
+suite](../../backup/qualify_archive_client.py) passed all four checks.
+Single and batch citations agreed for tied versions and a local-only
+capture. All four reader tests passed on the VM. Separate in-memory
+mutations removed preview verification and preview text respectively.
+Each failed a test. The local test command skips the four reader tests
+without a published archive. The authenticated browser is a separate check.
+
+The [writer exercise](../../backup/qualify_local_capture.py) used an isolated
+copy of a real 353-observation sample, verified objects and a native exporter.
+It killed the writer before receipt validation, after generation publication,
+before locator installation, before pointer advancement and before pending
+cleanup. Each retry refused a changed profile and recovered the same receipt
+after restoring its original configuration. Stale locator, changed content
+and missing object controls failed as required. A [partial update exercise](../../backup/qualify_local_delta.py)
+held two real Goose identities out of the reference and replayed earlier
+and later transcript bytes with an unchanged metadata sibling. Both retained
+the sibling and selected the updated member. This checks member selection.
+Live hook-only native deltas still need qualification.
+
+Two unchanged full-library captures took 48.66 and 7.99 seconds. The second
+reused verified object signatures. Both retained 16,796 search entries at
+14,815 Recoll locations with zero pruned. A one-shot system timer later
+advanced capture and indexing to the same receipt using the single staged
+source. This is a scheduling check, with no evidence of recurring fleet
+coverage. The controller handoff preflight verified the locator, checkpoint,
+19-snapshot import plus local input, all 18,912 objects, original local
+manifests and index selection. The only local original was mapped.
+Historical raw inputs outside the locator remain outside that count.
+Per the owner's decision the disposable VM remains excluded from backups.
+Verification stops before transfer. Independent recovery remains open.
+
+The [project client](../../.bb/skills/agent-home-lab-search/SKILL.md) enumerated
+20,485 paths and 21,116 path-and-pin pairs, including 15 paths with tied
+heads. Inspecting supported current files took 142 seconds.
+
+| Classification | Paths |
+| --- | ---: |
+| Inspected streams, prompts, events and structured records | 7,213 |
+| Projections and rendered views | 7,272 |
+| Recognized metadata | 1,423 |
+| Other unparsed files including assets | 4,577 |
+
+Of the inspected files, 1,274 emitted no turns. One Pi stream had a
+malformed final line. Direct verification confirmed the position and
+nonzero exit on partial parsing. T3 text and roles matched all 39 original
+messages. A separate sample matched all 11 user request sequences and UTC
+times across three BB event files. Empty Gas City message fields were
+confirmed on 158 files. These are file and record checks. A blind comparison
+of answer quality across the original skill, inventory alone and turn access
+remains open. Compare matched prompts, independent primary evidence, time,
+skipped inputs, duplicate attribution and false absence claims.
 
 ## Disposable VM evidence
 

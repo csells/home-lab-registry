@@ -201,9 +201,10 @@ change delivery, native event sources and coverage beyond hypervisor guests.
 
 ## Environment allocator
 
-One durable SQLite ledger governs provider slots. Since the December 12
-UTC retirement of a pool and the fixed primary slot, production offers one
-Proxmox host pool and a prepared Tart Xcode slot. The allocator still
+One durable SQLite ledger governs provider slots. Production offers two
+Proxmox host pools and a prepared Tart Xcode slot. On December 12 the
+operator retired a pool and the fixed primary slot, then verified a
+replacement pool on existing thin storage. The allocator still
 supports fixed slots. A host pool expands into one slot per reserved guest
 ID and admits several leases at once, each sized to the request with
 no shape maximum. Admission reads live provider state and the ledger: every
@@ -339,7 +340,8 @@ every 15 minutes. The [sender](../../backup/search_receipt_feed.py) skips applie
 receipts. The [receiver](../../backup/receive_search_receipt.py) requires an existing
 populated index, records unclassified files and publishes the verified members.
 The December 10 receipt added a net 204 indexed locations. A repeat transferred
-zero files. Off-host readback verified the encrypted pre-update index checkpoint.
+zero files. On December 11 unattended delivery published 16,795 file entries
+at 14,814 indexed locations. Off-host readback verified the encrypted pre-update index checkpoint.
 A fresh VM opened that checkpoint without rebuilding and matched all 14,149
 baseline locations and four scoped queries. The interrupted successor update
 remained unacknowledged when the drill ended. The [checkpoint job](../../backup/search_checkpoint.py)
@@ -367,9 +369,16 @@ to verified objects and atomically replaces the current generation. Its
 precedes incremental index publication so readers can inspect a new file
 while search still sees the prior selection. The [readback tests](../../backup/test_local_archive.py)
 exercise the published archive under the reader account. The review reused
-the index, retained 16,795 entries and added one. Each capture still hashes
-the full tree. Scheduled fleet ingestion and independent encrypted recovery
-of this layout remain open.
+the index, retained 16,795 entries and added one. Since December 12 the staging writer binds pending
+receipts to the parent, profiles and reference. New local identities retain
+member names even for a single changed file. Repeated publication can reuse
+verified inode signatures. Scrubs and pinned reads still hash content.
+The [operator](../../backup/archive_operator.py) and [status reader](../../backup/archive_status.py)
+expose separate capture, index and verified restore state. Single and batch
+citations read one generation's manifest. The [conversation reader](../../.bb/skills/agent-home-lab-search/scripts/conversations.py)
+derives provisional identities and normalized records on demand. It reports
+ties and parser failures and leaves original evidence available by pin.
+Scheduled fleet ingestion and independent encrypted recovery remain open.
 
 The production [member selection](../../backup/latest_search.py) keeps the newest
 Codex projection and rendered transcript alongside the native rollout. Claude
@@ -447,6 +456,6 @@ not remove the need to exercise recovery.
 
 Current status, restore results and hardware readiness are in the live
 registry. [Plan 0009](../plans/0009-production-platform-verification.md) tracks
-the replacement pool and conditional OpenBao checks.
+the replacement pool's storage move and conditional OpenBao checks.
 When a plan is implemented, update the affected architecture boundaries with actual
 behavior and validation; keep proposed capabilities in plans until then.

@@ -6,7 +6,7 @@ working tree below. Keep the existing production reader and encrypted
 recovery path through verification and cutover. The collection, history,
 identity and coverage requirements here still apply.
 
-Status: active, reconciled 2026-12-11. The production dashboard and the
+Status: active, reconciled 2026-12-12. The production dashboard and the
 skill's explicit production route search the migrated Recoll index. The
 project skill defaults to the disposable local copy during review. The December 10 receipt advanced the
 copied index to 14,353 distinct text locations. Search and pinned Drive reads
@@ -20,6 +20,9 @@ sessions in one Drive read. A staging drill verified catch-up after a missed del
 has verified a normal unattended delivery. A naturally missed production
 delivery, recurring checkpoints and publication after an interrupted write
 remain open. The replacement staging collector is scheduled for December 12.
+The [December 12 writer tests](0013-local-agent-archive.md#december-12-validation)
+verified replay on the local copy. The production receipt path still needs
+its own interruption and checkpoint catch-up checks.
 
 The skill's `--production` route searches from the agent shell using the
 authenticated production dashboard API. A root-scoped search returned 1,301 matches in

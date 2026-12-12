@@ -59,7 +59,7 @@ def index_receipt(database, confdir, mount, sid, raw, pin, root, stamp):
     index_rows(database, confdir, mount, sid, pin, stamp, list(members(catalog, str(root))), proof="catalog")
 
 
-def raw_members(source, manifest, root, catalog, mounted_root=None):
+def raw_members(source, manifest, root, catalog, mounted_root=None, *, local_days=None):
     """Resolve by producer, session ID and member. A matching digest alone is ambiguous."""
     rules = matchers(source, source["kind"])
     seen = set()
@@ -85,13 +85,16 @@ def raw_members(source, manifest, root, catalog, mounted_root=None):
         member = "/".join(quote(part, safe="._-") for part in leaf.split("/"))
         identified.append((key, member))
         if local is not None and key not in catalog:
-            new = discovered.setdefault(key, {"date": UNKNOWN_START, "members": {}, "revisions": {}})
+            prior_day = local_days.get(key, UNKNOWN_START) if local_days is not None else UNKNOWN_START
+            new = discovered.setdefault(key, {"date": prior_day, "members": {}, "revisions": {}})
             new["members"][member] = row["sha256"]
             day = member_start(local, agent, leaf, identity)
             if day:
                 new["date"] = min(day, new["date"])
     for key, session in discovered.items():
-        if len(session["members"]) == 1:
+        # One changed member is not evidence of a single-file session.
+        # New local identities always keep their native member name.
+        if local_days is None and len(session["members"]) == 1:
             suffix = Path(next(iter(session["members"]))).suffix
             if suffix:
                 session["single"] = key.rsplit("/", 1)[-1] + suffix
@@ -105,7 +108,7 @@ def raw_members(source, manifest, root, catalog, mounted_root=None):
         if known is None:
             yield None
             continue
-        if "single" in known and member not in known["members"]:
+        if local_days is None and "single" in known and member not in known["members"]:
             recovered_native = (agent == "claude-code" and set(known["members"]) == {"prompt-history.jsonl"}
                                 and (member in {"session.jsonl", "latest.jsonl"} or member.startswith("streams/")))
             if not recovered_native and not supplemental_member(agent, identity, row["path"]):

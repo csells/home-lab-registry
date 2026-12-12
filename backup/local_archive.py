@@ -31,12 +31,21 @@ def verify(stream, pin):
     stream.seek(0)
 
 
-def import_member(objects, mount, snapshot, member, pin):
+def signature(path):
+    info = path.stat()
+    return [info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns]
+
+
+def import_member(objects, mount, snapshot, member, pin, cache):
     target = objects / pin
     if target.exists():
-        with file_under(objects, "/" + pin).open("rb") as stream:
-            verify(stream, pin)
+        obj = file_under(objects, "/" + pin)
+        if cache.get(pin) != signature(obj):
+            with obj.open("rb") as stream:
+                verify(stream, pin)
         return target
+    if pin in cache:
+        raise ValueError("A previously verified archive object is missing.")
     descriptor = location(member)
     physical = descriptor["path"] if descriptor else member
     source = file_under(mount, "/" + snapshot + absolute(physical))
@@ -52,7 +61,7 @@ def import_member(objects, mount, snapshot, member, pin):
     return target
 
 
-def populate(db, mount, objects, generation):
+def populate(db, mount, objects, generation, cache):
     # Match unpinned browsing in archive_index.indexed. A search hit can
     # select a different revision, which remains available by pin.
     total = db.execute("SELECT count(*) FROM files").fetchone()[0]
@@ -85,13 +94,13 @@ def populate(db, mount, objects, generation):
             projection = location(row["member"])
             if projection and projection["source_pin"] not in originals:
                 source_pin = projection["source_pin"]
-                original = import_member(objects, mount, row["snapshot"], projection["path"], source_pin)
+                original = import_member(objects, mount, row["snapshot"], projection["path"], source_pin, cache)
                 folder = generation / "sources" / source_pin
                 folder.mkdir(parents=True)
                 os.link(original, folder / "history.jsonl")
                 originals.add(source_pin)
             if pin not in seen:
-                seen[pin] = import_member(objects, mount, row["snapshot"], row["member"], pin)
+                seen[pin] = import_member(objects, mount, row["snapshot"], row["member"], pin, cache)
                 stat = seen[pin].stat()
                 if stat.st_gid != reader_group or stat.st_mode & 0o777 != 0o440:
                     raise ValueError("Archive object has the wrong reader group or permissions.")
@@ -109,8 +118,8 @@ def populate(db, mount, objects, generation):
                 print(f"Verified {count}/{total} observations, {len(seen)} distinct objects", flush=True)
     if count != total:
         raise ValueError("Archive contains observations without a publication.")
-    return dict(observations=count, objects=len(seen), paths=len(paths), versions=len(versions),
-                prompt_sources=len(originals))
+    return (dict(observations=count, objects=len(seen), paths=len(paths), versions=len(versions),
+                 prompt_sources=len(originals)), seen.keys() | originals)
 
 
 def same_tree(current, generation):
@@ -134,16 +143,21 @@ def check_history(current, db):
         if current.exists():
             raise ValueError("Expected a generation link.")
         return
+    count = 0
     with (current / "manifest.jsonl").open() as manifest:
         for line in manifest:
             row = json.loads(line)
-            if not db.execute("""SELECT 1 FROM files
+            if not db.execute("""SELECT 1 FROM files JOIN publications USING(snapshot)
                     WHERE path=:path AND snapshot=:snapshot AND member=:member
-                      AND hash=:hash AND bytes=:bytes""", row).fetchone():
+                      AND hash=:hash AND bytes=:bytes AND stamp=:stamp AND manifest=:manifest_sha256
+                      AND EXISTS(SELECT 1 FROM attestations a WHERE a.snapshot=:snapshot
+                        AND a.proof='local') = (:origin='local')""", row).fetchone():
                 raise ValueError("The locator would discard a retained observation.")
+            count += 1
+    return count
 
 
-def publish(root, database, mount):
+def publish(root, database, mount, *, reuse=False):
     root.mkdir(parents=True, exist_ok=True)
     with (root / "writer.lock").open("a") as lock, closing(
         sqlite3.connect(database.as_uri() + "?mode=ro", uri=True)
@@ -156,19 +170,29 @@ def publish(root, database, mount):
         objects.mkdir(mode=0o700, exist_ok=True)
         generation = Path(tempfile.mkdtemp(dir=root, prefix="generation-"))
         try:
-            stats = populate(db, mount, objects, generation)
+            verified = objects / ".verified.json"
+            cache = json.loads(verified.read_bytes()) if reuse and verified.exists() else {}
+            stats, pins = populate(db, mount, objects, generation, cache)
             if same_tree(root / "current", generation):
                 shutil.rmtree(generation)
-                return dict(stats, changed=False)
-            generation.chmod(0o750)
-            link = generation / "next"
-            link.symlink_to(generation.name)
-            link.replace(root / "current")
+                changed = False
+            else:
+                generation.chmod(0o750)
+                link = generation / "next"
+                link.symlink_to(generation.name)
+                link.replace(root / "current")
+                changed = True
+            # Creating or dropping hard links changes ctime. Record it only
+            # after linking, under the sole writer's lock. Never trust this
+            # optimization for downloads, independent scrubs or initial imports.
+            with tempfile.NamedTemporaryFile(dir=objects, mode="w", delete=False) as out:
+                json.dump({pin: signature(objects / pin) for pin in pins}, out)
+            Path(out.name).replace(verified)
         except BaseException:
             if (root / "current").resolve() != generation:
                 shutil.rmtree(generation)
             raise
-        return dict(stats, changed=True)
+        return dict(stats, changed=changed)
 
 
 def serve(root, request, dest):
