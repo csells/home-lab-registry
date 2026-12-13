@@ -1,11 +1,15 @@
 import { Fragment, useSyncExternalStore } from 'react';
+import { consoleLabel, imageLabel } from './leases.ts';
 import type { Lease, LeaseList } from './leases.ts';
 
 const date = (value: number) => new Date(value * 1000).toLocaleString();
 
 function LeaseCard({ lease }: { lease: Lease }) {
+  const image = imageLabel(lease);
+  const consoleBadge = consoleLabel(lease);
   const fields = [
     ['Owner', lease.owner],
+    image && ['Image', image],
     lease.released_at ? ['Released', date(lease.released_at)] : ['Renew by', date(lease.deadline)],
     lease.hold_mode && ['Review hold', lease.hold_mode + ' · ' + lease.hold_reason],
     lease.reviewer && ['Reviewer', lease.reviewer],
@@ -17,7 +21,10 @@ function LeaseCard({ lease }: { lease: Lease }) {
     lease.pinned ? ['Latest checkpoint', 'Pinned'] : lease.retained_through && ['Retained until', date(lease.retained_through)],
   ];
   return <article className="lease">
-    <header><h3>{lease.task}</h3><strong>{lease.phase.replaceAll('-', ' ')}</strong></header>
+    <header><h3>{lease.task}</h3><span className="lease-state">
+      <strong>{lease.phase.replaceAll('-', ' ')}</strong>
+      {consoleBadge && <span className="badge">{consoleBadge}</span>}
+    </span></header>
     <dl>{fields.map(field => field && <Fragment key={field[0]}><dt>{field[0]}</dt><dd>{field[1]}</dd></Fragment>)}</dl>
   </article>;
 }
