@@ -384,7 +384,7 @@ mod tests {
         assert!(template_pin(&row, (3576, 3577), 40960).is_err());
         assert!(template_pin(&row, (3574, 3575), 10240).is_err());
         let mut renamed = row.clone();
-        renamed["template_name"] = json!("lease-pool-template-wolverine");
+        renamed["template_name"] = json!("lease-pool-template-other");
         assert!(template_pin(&renamed, (3574, 3575), 40960).is_err());
     }
 }
