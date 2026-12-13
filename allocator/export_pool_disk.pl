@@ -25,7 +25,7 @@
 #       one that decompresses beyond MAX_DISK GiB, and builds the template
 #       lease-image-<first 12 hex> in the lowest free ID with a new hardware
 #       UUID. An existing template with that digest is reused. Each pinned
-#       USER!TOKEN:ROLE grant, whose role holds exactly VM.Audit and VM.Clone,
+#       USER[!TOKEN]:ROLE grant, whose role holds exactly VM.Audit and VM.Clone,
 #       lets the allocator clone it. Removal refuses while a pool clone is in
 #       flight. Templates are never rebuilt in place: one digest, one template.
 #   console-grant LEASE VMID          (mode "console", pinned ROLE_PREFIX and
@@ -65,8 +65,11 @@ if (($mode // '') eq 'custom') {
         $custom_bridge =~ /^vmbr[0-9]{1,4}$/;
     ($max_disk_gib, $bridge) = ($max, $custom_bridge);
     for my $grant (split /,/, $grants) {
-        die "Invalid clone grant\n" unless $grant =~ /^([a-z][a-z0-9._-]{0,63}\@pve![A-Za-z][A-Za-z0-9_-]{0,63}):([A-Z][A-Za-z0-9]{0,62})$/;
-        push @clone_grants, [$1, $2];
+        # A privilege-separated token holds only what both it and its user
+        # are granted, so a grant names the user, the token or both.
+        my ($who, $role) = $grant =~ /^([a-z][a-z0-9._-]{0,63}\@pve(?:![A-Za-z][A-Za-z0-9_-]{0,63})?):([A-Z][A-Za-z0-9]{0,62})$/
+            or die "Invalid clone grant\n";
+        push @clone_grants, [$who, $role, index($who, '!') >= 0 ? '--tokens' : '--users'];
     }
     die "Invalid clone grant\n" unless @clone_grants && @clone_grants <= 4;
 }
@@ -435,7 +438,7 @@ sub custom_request {
         $run->('qm', 'disk', 'resize', $id, 'scsi0', "${gib}G") if $bytes != $gib * 1073741824;
         $run->('qm', 'template', $id);
         for my $grant (@clone_grants) {
-            $run->('pveum', 'acl', 'modify', "/vms/$id", '--tokens', $grant->[0], '--roles', $grant->[1], '--propagate', '0');
+            $run->('pveum', 'acl', 'modify', "/vms/$id", $grant->[2], $grant->[0], '--roles', $grant->[1], '--propagate', '0');
         }
         1;
     };

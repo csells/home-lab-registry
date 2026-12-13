@@ -8,8 +8,8 @@
 #   isos=STORAGE                 the ISO-only storage consoles may attach from
 #   templates=A-B                a custom-image pool's template range, with
 #   max_disk=GIB                 its largest image disk, its network bridge
-#   bridge=vmbrN                 and the clone grants, USER!TOKEN:ROLE[,...],
-#   clone=GRANTS                 written on each template it builds
+#   bridge=vmbrN                 and the clone grants
+#   clone=GRANTS                 USER[!TOKEN]:ROLE[,...], written on each template it builds
 # export_pool_disk.pl sits beside this script; sudoers pins every mode.
 # The client's words follow without shell expansion; the helper validates them.
 set -f
