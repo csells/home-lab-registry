@@ -28,6 +28,8 @@ pub(crate) struct ImageStore {
     fetch_ca: Option<Vec<u8>>,
     /// The fewest template IDs any custom-image pool has.
     template_slots: u64,
+    /// When each pool's templates were last compared with the ledger.
+    reconciled: BTreeMap<String, std::time::Instant>,
 }
 
 impl ImageStore {
@@ -58,6 +60,7 @@ impl ImageStore {
             quota: Quota::open(settings)?,
             fetch_ca,
             template_slots,
+            reconciled: BTreeMap::new(),
         }))
     }
 
@@ -77,6 +80,9 @@ pub enum ImageJob {
     Install { digest: String, pool: String, slot: String, path: PathBuf, display: String },
     Remove { digest: String, pool: String, slot: String },
     Delete { digest: String, path: PathBuf },
+    /// Removes templates a pool holds that the ledger never recorded (a
+    /// build whose reply was lost) and that nothing needs.
+    Reconcile { pool: String, slot: String, keep: BTreeSet<String> },
 }
 
 pub enum ImageOutcome {
@@ -150,6 +156,23 @@ pub fn run_image_job(job: &ImageJob, provider: &Provider, fetch_ca: Option<&[u8]
                 Ok(_) => ImageOutcome::Done,
                 Err(error) => ImageOutcome::Failed(error),
             }
+        }
+        ImageJob::Reconcile { slot, keep, .. } => {
+            let listed = match provider.call(json!({"action":"custom-list","slot_id":slot})) {
+                Ok(listed) => listed,
+                Err(error) => return ImageOutcome::Failed(error),
+            };
+            for template in listed.as_array().into_iter().flatten() {
+                let Some(digest) = template["sha256"].as_str() else { continue };
+                if keep.contains(digest) {
+                    continue;
+                }
+                tracing::warn!(template = template["template_id"].as_str(), "Removing an unrecorded image template");
+                if let Err(error) = provider.call(json!({"action":"custom-remove","slot_id":slot,"sha256":digest})) {
+                    return ImageOutcome::Failed(error);
+                }
+            }
+            ImageOutcome::Done
         }
         ImageJob::Delete { path, .. } => match fs::remove_file(path) {
             Ok(()) => ImageOutcome::Done,
@@ -355,7 +378,23 @@ impl Controller {
     }
 
     pub fn image(&self, owner: &str, name: &str) -> Result<Value, Rejected> {
-        self.describe_image(&self.image_row(owner, name)?)
+        let row = self.image_row(owner, name)?;
+        let mut image = self.describe_image(&row)?;
+        // An owner about to upload learns how many bytes it may send, so a
+        // refusal comes before the transfer rather than cutting it off.
+        if row["state"] == "awaiting-upload" && row["retired_at"].is_null() {
+            image["upload_limit"] = json!(self.upload_allowance(owner)?);
+        }
+        Ok(image)
+    }
+
+    /// How many bytes an owner's image awaiting upload may hold. Its name and
+    /// digest are already counted, so only its bytes need room.
+    fn upload_allowance(&self, owner: &str) -> Result<u64, Rejected> {
+        let mut usage = self.usage(owner)?;
+        usage.owner_images = usage.owner_images.saturating_sub(1);
+        usage.digests = usage.digests.saturating_sub(1);
+        self.store()?.quota.admit(&usage, true)
     }
 
     /// Stops new leases of the image. Its template and file are deleted once
@@ -384,11 +423,7 @@ impl Controller {
             ));
         }
         let digest = row["sha256"].as_str().unwrap_or_default().to_owned();
-        // This name is already counted; only its bytes need room.
-        let mut usage = self.usage(owner)?;
-        usage.owner_images -= 1;
-        usage.digests = usage.digests.saturating_sub(1);
-        let limit = self.store()?.quota.admit(&usage, true)?;
+        let limit = self.upload_allowance(owner)?;
         Ok((self.store()?.part(&digest), limit, digest))
     }
 
@@ -561,6 +596,26 @@ impl Controller {
                 path: directory.join(format!("{digest}.raw.zst")),
                 digest,
             }));
+        }
+        // 4. Now and then, templates the ledger does not know about.
+        let mut keep = active.clone();
+        keep.extend(leased);
+        {
+            let mut query = self.database().prepare("SELECT sha256 FROM image_template")?;
+            for digest in query.query_map([], |row| row.get::<_, String>(0))? {
+                keep.insert(digest?);
+            }
+        }
+        let store = self.images.as_mut().ok_or_else(store_unavailable)?;
+        for (pool, slot) in pools {
+            let due = store
+                .reconciled
+                .get(&pool)
+                .is_none_or(|last| last.elapsed() >= Duration::from_secs(600));
+            if due {
+                store.reconciled.insert(pool.clone(), std::time::Instant::now());
+                return Ok(Some(ImageJob::Reconcile { pool, slot, keep }));
+            }
         }
         Ok(None)
     }

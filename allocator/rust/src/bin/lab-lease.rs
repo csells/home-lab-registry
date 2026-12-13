@@ -362,6 +362,21 @@ fn execute(args: Args) -> Result<Value, TaskError> {
                 send(client, "/v1/images", body)
             }
             ImageOperation::Upload { name, file } => {
+                // Ask first: a refusal after the transfer starts reaches the
+                // client only as a broken connection.
+                let image = client.request(&image_route(&name, "")?, None)?;
+                if image["state"] != "awaiting-upload" {
+                    return Err(error(&format!(
+                        "Image {name} is {}, not awaiting an upload",
+                        image["state"].as_str().unwrap_or("unknown")
+                    )));
+                }
+                let size = fs::metadata(&file)?.len();
+                if let Some(limit) = image["upload_limit"].as_u64().filter(|limit| size > *limit) {
+                    return Err(error(&format!(
+                        "The file is {size} bytes; this owner may store {limit} more"
+                    )));
+                }
                 client.upload(&image_route(&name, "/content")?, &file)
             }
             ImageOperation::List => client.request("/v1/images", None),

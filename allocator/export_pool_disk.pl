@@ -327,6 +327,12 @@ sub console_request {
 }
 
 sub custom_request {
+    # Proxmox commands report progress on standard output; only this
+    # helper's JSON reply may reach the allocator there.
+    open(my $reply, '>&', \*STDOUT) or die "Cannot keep the reply channel\n";
+    open(STDOUT, '>', '/dev/null') or die "Cannot quiet Proxmox commands\n";
+    select($reply);
+    $| = 1;
     my $node = PVE::INotify::nodename();
     die "The template range overlaps the lease slots\n" if $templates_first <= $last && $templates_last >= $first;
     my $conf_path = sub {
