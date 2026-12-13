@@ -64,7 +64,9 @@ function HeldView({ report }: { report: HeldReport }) {
       {report.outside.length > 0 && <p>{size(totals.outside)} held</p>}
       <div className="held-list">{report.outside.map(guest => <Card key={guest.node + '/' + guest.id}
         title={(guest.name ?? 'Guest') + ' (' + guest.id + ')'} state={guest.status} fields={[
-          ['Owner', guest.owner ?? 'Not recorded in the registry'], ['Host', guest.node], ['Age', age(guest.age_seconds)],
+          ['Owner', guest.owner ?? 'Not recorded in the registry'],
+          // Guest IDs are reused, so name the record the owner came from.
+          guest.record && ['Registry record', guest.record], ['Host', guest.node], ['Age', age(guest.age_seconds)],
           ['Holds', size(guest)]]} />)}
         {!report.outside.length && <p>No guests outside the pools.</p>}</div></section>
     <section aria-labelledby="held-oversized"><h3 id="held-oversized">Leases larger than their use <span className="count">{report.oversized.length}</span></h3>

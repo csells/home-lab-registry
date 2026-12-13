@@ -20,7 +20,9 @@ test("Held capacity shows overdue leases, guests outside the pools and oversized
         overdue: [{ lease: "l1", task: "review task", owner: "agent-1", pool: "debian", node: "node-a", overdue_seconds: 2 * 86400 + 5,
           hold: "running", hold_reason: "awaiting owner review", vcpus: 4, memory_mib: 16384, disk_mib: 65536 }],
         outside: [{ node: "node-a", id: "4130", name: "hand-made-test", type: "qemu", status: "stopped", age_seconds: 3 * 3600,
-          owner: null, record: null, vcpus: 2, memory_mib: 6144, disk_mib: 38916 }],
+          owner: null, record: null, vcpus: 2, memory_mib: 6144, disk_mib: 38916 },
+          { node: "node-a", id: "3812", name: "store", type: "qemu", status: "running", age_seconds: 70 * 86400,
+          owner: "Chris", record: "store-service", vcpus: 1, memory_mib: 1024, disk_mib: 8196 }],
         oversized: [{ lease: "l2", task: "idle task", owner: "agent-2", pool: "debian", node: "node-a", guest: "3502", age_seconds: 600,
           used_memory_mib: 2048, vcpus: 8, memory_mib: 32768, disk_mib: 65536 }],
         totals: { overdue: { vcpus: 4, memory_mib: 16384, disk_mib: 65536 }, outside: { vcpus: 2, memory_mib: 6144, disk_mib: 38916 },
@@ -45,9 +47,13 @@ test("Held capacity shows overdue leases, guests outside the pools and oversized
       await expect(overdue.locator("article")).toContainText("Overdue for2 d");
       await expect(overdue.locator("article")).toContainText("Holdrunning · awaiting owner review");
       const outside = page.locator("#held section").nth(2);
-      await expect(outside.locator("article")).toContainText("hand-made-test (4130)");
-      await expect(outside.locator("article")).toContainText("OwnerNot recorded in the registry");
-      await expect(outside.locator("article")).toContainText("Age3 h");
+      const handMade = outside.locator("article").filter({ hasText: "hand-made-test (4130)" });
+      await expect(handMade).toContainText("OwnerNot recorded in the registry");
+      await expect(handMade).toContainText("Age3 h");
+      await expect(handMade).not.toContainText("Registry record");
+      const recorded = outside.locator("article").filter({ hasText: "store (3812)" });
+      await expect(recorded).toContainText("OwnerChrisRegistry recordstore-service");
+      await expect(recorded).toContainText("Age70 d");
       const oversized = page.locator("#held section").nth(3);
       await expect(oversized).toContainText("30 GiB of memory unused");
       await expect(oversized.locator("article")).toContainText("Memory in use2 GiB of 32 GiB");

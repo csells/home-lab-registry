@@ -211,7 +211,13 @@ The allocator is usable from any agent platform with its standard HTTPS
 interface or the native lease client. A trusted launcher can run
 `lab-prepare-task CONFIG TASK_REF --reuse` against its private session root
 to issue or refresh the same task's access. Give the agent only the resulting
-task files. A registry reader token only authorizes discovery. Each shared
+task files. `lab-lease --session` renews an expired session itself: when the
+manifest has expired, or will within a minute, it runs the `lab-prepare-task`
+installed beside it with the launcher configuration
+(`~/.config/home-lab/lab-lease/launcher.json`, or `--launcher PATH`) and the
+session's task, then continues. It does so only when that configuration's
+`task_sessions` is the session's own directory root, and the launcher issues
+the credential with its usual scope and lifetime. A registry reader token only authorizes discovery. Each shared
 service's registry record specifies its own access procedure.
 
 ```sh
@@ -321,6 +327,16 @@ It requests the projection on guest identity or power-state changes and manual
 reconciliation. Unchanged heartbeats use the cached comparison. If the
 projection is unavailable, the dashboard surfaces the ownership check as
 unverified. The read-only join has no authority over placement or cleanup.
+
+The same credential reads `GET /v1/lease-review?scope=held`, which reads every
+host pool's node and reports the capacity an owner could free: ready leases
+past their deadline (with any hold and its reason), guests on a pool host that
+are neither in a pool nor protected nor templates, and running leases using at
+most a quarter of at least 4 GiB of memory. Each item carries its size and
+age (a VM's creation, or the moment a clone or restore got its own identity).
+The dashboard adds the registry owner of each outside guest, matched through
+`inventory_machines`, and shows the report as the Leases tab's **Held
+capacity** view. It is an observation: nothing is stopped or deleted.
 
 ### Capability admission and reviewer holds
 
@@ -472,20 +488,22 @@ ID. A pool-only allocator omits the top-level `proxmox` slot and sets
   `storage_type` to `lvmthin` or `zfspool` and omits `maximum`. Every lease of the pool
   shares its Proxmox `pool`; each owns only its guest ID.
 - `capacity.storage` is the thin pool (LVM thin or ZFS). Admission counts the larger of what the
-  host reports and what the ledger has committed for every pool guest, so a
-  lease that is still cloning, stopped or growing keeps its share. Memory is
-  the smaller of available memory and total memory less committed guests,
-  counting VMs at their maximum and running containers at their use.
-  Storage is the smaller of the pool's free data and its size less every
-  volume's provisioned size, so thin overcommit cannot exhaust the pool. A
-  lease waiting for deletion keeps only its disk.
+  host reports and what the ledger has committed for every pool guest's
+  memory and vCPUs, so a lease that is still cloning, stopped or growing keeps
+  its share. Memory is the smaller of available memory and total memory less
+  committed guests, counting VMs at their maximum and running containers at
+  their use. Storage is counted physically: the pool's free data, less the
+  whole disk of every lease whose guest has no volume on the pool yet, less
+  the request. Provisioned sizes do not count, so thin overcommit does not
+  refuse leases while the pool is physically free. A lease waiting for
+  deletion keeps only its disk.
+- `capacity.minimum_storage_percent` (0–50, default 10) keeps that share of
+  the thin pool physically free. The larger of it and `minimum_storage_mib`
+  applies, so the reserve grows with the pool and admission stops before
+  guests writing into their provisioned disks can exhaust it.
 - `capacity.vcpu_commit_percent` (100–1600) bounds committed vCPUs as a
   percentage of the host's hardware threads. One lease cannot exceed the
   thread count.
-- `capacity.capture_spool_volume` optionally names a volume left on the same
-  thin pool by the retired capture spool. Admission counts it as the largest
-  lease disk rather than its virtual size. Remove the setting when the volume
-  is deleted.
 
 Refusals name the limit with numbers, for example `host_cpu`,
 `host_cpu_headroom`, `host_memory_headroom`, `host_storage_headroom` or
