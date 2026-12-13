@@ -13,7 +13,8 @@ the public repository and this index.
 | --- | --- |
 | [0005 Inventory coverage and change delivery](0005-inventory-coverage-and-change-delivery.md) | One closing item: enroll the user-service publisher, whose candidate passed staging. |
 | [0013 Local agent archive](0013-local-agent-archive.md) | Staging verified index reuse, interrupted writes, a coverage inventory, pinned turns and backup preflight. Fleet collection, comparative evaluation, browser checks, independent encrypted recovery and plan 0011's carried collection, delivery and checkpoint checks remain open. |
-| [0014 Pool images for every test VM](0014-pool-recipes-for-every-test-vm.md) | Open: a Debian lease on the retained pool host under the current release, moving hand-made test guests into pools and the NVMe move. The shipped design is in the architecture. |
+| [0014 Pool images for every test VM](0014-pool-recipes-for-every-test-vm.md) | Open: moving hand-made test guests into pools and the NVMe move. The shipped design is in the architecture. |
+| [0015 Leases on demand](0015-leases-on-demand.md) | Remove barriers between agents and leases: admission by physical use, self-refreshing task credentials, review holds instead of 24-hour timers, visible held capacity, and a lease on every pool host. |
 
 ## Archived
 
