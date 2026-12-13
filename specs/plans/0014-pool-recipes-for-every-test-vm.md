@@ -1,76 +1,132 @@
-# Pool recipes for every test VM
+# Pool images for every test VM
 
-Status: active, planned 2026-12-12. Development and disposable staging only;
-production is unchanged.
+Status: active, planned 2026-12-12, reworked 2026-12-13. Development and
+disposable staging only; production is unchanged.
 
 ## Decision
 
 Every test VM lives in an allocator pool. The owner decided on 2026-12-12
 that hand-made test guests outside the pools must move into them, including
-desktop-integration guests that need an operating system other than the
-pinned Debian lease image.
+desktop-integration guests that need an operating system other than Debian.
 
-A host may carry several host pools, one per recipe. Each pool names its
-recipe, its own pinned and provenance-checked image, its own template and
-its own guest ID range. Pools on the same Proxmox node share one capacity
-budget: admission counts every lease, reservation and pool guest of that
-node, whichever pool it belongs to. A request picks a recipe; the
-controller considers only pools that offer it. Protected guests, floors and
-guest ranges keep their current meaning.
+On 2026-12-13 the owner decided that the platform offers exactly two kinds of
+image:
 
-A recipe's template may also declare a display profile (serial console,
-standard VGA or virtio graphics), so a desktop recipe boots with a graphical
-console while server recipes keep the serial console.
+- **The Debian lease image**, which the platform maintains. Each Debian pool
+  keeps its one pinned template, as now.
+- **Custom images**, which their owners supply. An owner builds an image,
+  registers it with a pinned SHA-256 and retires it when it is done. The
+  platform keeps no other per-operating-system recipes.
+
+Pools on one Proxmox node share one capacity budget: admission counts every
+lease, reservation and pool guest of that node, whichever pool it belongs to.
+Protected guests, floors and guest ranges keep their meaning.
 
 ## Why
 
-- One pool per recipe keeps each slot's recorded identity, template check,
-  qualification hash and release path exactly as they are now. Routing
-  several templates through one slot would change every provider operation
-  and the persisted slot bindings.
-- Sharing capacity by node, rather than by pool, keeps two recipe pools on
-  one host from each admitting against the same headroom.
-- Images stay reproducible: each recipe builds from a pinned upstream
-  artifact whose checksum and, where published, signature are verified
-  before use, and the allocator refuses a template that does not carry the
-  configured image digest.
+- Owners know what their guests need. A platform recipe per operating system
+  would make the platform maintain desktops it does not use.
+- A pinned digest keeps an owner's image reproducible and tamper-evident
+  without the platform judging its contents. The allocator verifies only the
+  SHA-256; signature and provenance details are the owner's attestation,
+  stored and shown with the image.
+- One template per digest keeps each template immutable. A lease's recorded
+  identity then names exactly what it cloned, and the template is reused
+  while the digest is unchanged.
+- Sharing capacity by node, not by pool, keeps two pools on one host from
+  each admitting against the same headroom.
 
 ## Design
 
-1. `host_pools.NAME.recipe` names the pool's recipe. It defaults to
-   `debian13-amd64`. A recipe name is a lowercase identifier and cannot be
-   the Apple recipe. `capabilities` lists every enrolled recipe and each
-   pool's recipe.
+1. A host pool serves either the Debian image (`recipe` absent or
+   `debian13-amd64`) or custom images (`dynamic.custom_images` with
+   `templates` and `max_disk_mib`). A custom-image pool has no fixed
+   template. The top `templates` IDs of its guest range hold image
+   templates; the rest are lease slots. A request names `recipe` (Debian or
+   Apple) or `image`, never both. Any other recipe is refused as
+   `unsupported_recipe`.
 2. Pools whose `proxmox.node` matches share capacity. Their `capacity`
-   settings must be identical and their guest ID ranges and templates must
-   not overlap; otherwise the configuration is refused. Admission, the
-   ledger's commitments and open reservations are summed across the node's
-   pools. Each lease's commitment uses its own pool's default shape.
-   Every pool host keeps a 20 GiB storage reserve
+   settings must be identical, and their guest ID ranges and templates must
+   not overlap. Each lease's commitment uses its own pool's default shape,
+   or its image's disk size. Every pool host keeps a 20 GiB storage reserve
    (`capacity.minimum_storage_mib` 20480), the same on both pool hosts. The
    owner lowered the replacement pool host's reserve from 50 GiB on
    2026-12-12. Admission already counts every guest at its full disk size,
    so the larger reserve protected nothing and only refused leases.
-3. A request's `recipe` may be any enrolled recipe. An unknown recipe is
-   refused with `unsupported_recipe` before any provider work.
-4. The pool helper's pinned image arguments accept an optional display
-   profile (`serial0`, `std` or `virtio`). The helper creates the template
-   with that display; the default stays the serial console.
-5. `lab-allocator --install-images` installs each pool's image on its own
-   template, as it does now.
+3. The pool helper builds custom templates through its pinned forced
+   command, so pool API tokens gain no privilege. It builds only in the
+   pinned template range and grants only the pinned clone tokens, whose role
+   must hold exactly `VM.Audit` and `VM.Clone`. Templates stay outside the
+   Proxmox pool, so the pool's target role never reaches them.
 
-### CachyOS desktop recipe
+### Custom images
 
-`cachyos-desktop-amd64` builds from the official CachyOS desktop ISO. The
-build verifies the ISO's SHA-256 and its detached OpenPGP signature against
-the documented signing fingerprint, installs with the release's headless
-installer (KDE Plasma, ext4, BIOS GRUB) in a temporary build guest, and
-then adds what every lease needs: the guest agent, cloud-init with its
-network configuration left to NetworkManager, the `lease-task` account with
-passwordless sudo and a workspace, SSH that reads only the task key file,
-fresh host keys and machine identity on first boot, and an image stamp.
-The build guest is deleted after export. Only the image digest, its
-version and the upstream ISO digest are recorded.
+- **Register.** `POST /v1/images` (`lab-lease image register`) takes a name,
+  the SHA-256 of the compressed file and the image's readiness (`ssh` or
+  `console`). It also accepts an optional display (`serial0`, `std` or
+  `virtio`), an optional `https` URL and an optional provenance object of up
+  to 2 KiB. Without a URL the owner uploads the file with
+  `PUT /v1/images/{name}/content` (`lab-lease image upload`). With one, the
+  allocator fetches it, trusting the system roots and an optional configured
+  CA. Either way the file streams to the controller's image store while it
+  is hashed. A file over the owner's remaining quota is cut off, and a
+  digest mismatch is refused and nothing is kept.
+- **Build.** A background worker builds the template for each stored digest
+  in every custom-image pool, one job at a time and outside the controller
+  lock. The worker records each step in the ledger before and after the job.
+  The helper rechecks the SHA-256 and decompresses with a file-size limit of
+  the pool's `max_disk_mib`. It then builds `lease-image-<first 12 hex>` in
+  the lowest free template ID with a new hardware UUID and the marker
+  `sha256=…`. When every pool holds the template, the image is `ready`. An
+  existing template for that digest is reused without sending the file
+  again.
+- **Lease.** `acquire` takes `image` as a registered name or
+  `sha256:<digest>`. The lease records the template it was placed on. Every
+  provider step, including clone, identity checks and deletion, checks that
+  template's ID, name, UUID, volume, disk size and marker.
+- **Who may use an image.** Only the task principal that registered it.
+  Another principal gets `unknown_image`, the same answer as for a name that
+  does not exist, so names do not leak. Two owners who register the same
+  digest share its template and stored file.
+- **Quotas.** The controller's `images` settings bound one file
+  (`max_image_bytes`), one owner's stored bytes (`max_owner_bytes`), one
+  owner's active images (`max_owner_images`) and the whole store
+  (`max_store_bytes`). Each pool's `templates` count bounds the active digests
+  across all owners, and `max_disk_mib` bounds each template's disk. A
+  registration or upload over any bound is refused with the numbers. A
+  shared digest counts against each owner who names it. Templates occupy
+  host storage that admission sees as used, and the 20 GiB reserve still
+  applies to leases.
+- **Retire.** `POST /v1/images/{name}/retire` (`lab-lease image retire`)
+  stops new leases of the image at once; they get `unknown_image`. Leases
+  already running keep their guests until release. Garbage collection
+  removes a digest's templates and stored file once no active name holds it
+  and no unreleased lease uses it. The helper refuses to remove a template
+  while any pool clone is in flight. A failed image keeps its error for the
+  owner and counts against no quota; registering the name again replaces it.
+
+### Image contract
+
+An image registered with readiness `ssh` must:
+
+- boot with SeaBIOS from a raw disk compressed with zstd, the SHA-256 being
+  over the compressed bytes;
+- run cloud-init with the NoCloud seed Proxmox attaches as `ide2`;
+- run the QEMU guest agent, allowing file read and write;
+- have the user `lease-task`, with sshd reading that user's keys from
+  `/etc/ssh/lease_authorized_keys`. The allocator writes that file through
+  the guest agent and reads `/etc/ssh/ssh_host_ed25519_key.pub` to pin the
+  host key;
+- admit inbound SSH on port 22.
+
+A lease of such an image is ready when SSH with the task key works, as for
+Debian. Any other image registers with readiness `console`. It can be leased
+only with `"console": true`; it is ready once its guest runs, has no SSH
+section, and its owner drives it with the console token.
+
+The CachyOS desktop build is kept only as an
+[example](../../allocator/examples/cachyos-desktop-custom-image/README.md) of
+a compliant custom image, for Mac Mode to own.
 
 ### Own-VM console
 
@@ -110,27 +166,27 @@ pools configured with `dynamic.console` offer it.
 
 ## Qualification and acceptance
 
-- [x] Unit tests cover recipe parsing, node-shared capacity grouping,
-  per-pool commitment shapes and recipe refusal.
-- [x] In disposable staging against the real lab, a candidate allocator
-  runs in its own lease with dedicated least-privilege credentials and two
-  staging pools on one host: Debian and CachyOS.
-- [x] A Debian lease and a CachyOS lease are each acquired, reach ready,
-  accept the task's SSH key, renew and release, and their guests are
-  deleted. The CachyOS guest reports its OS identity, a graphical Plasma
-  session target and the qemu guest agent.
-- [x] A concurrent lease on the second pool is admitted against the
-  combined headroom, and a request that exceeds the shared headroom is
-  refused with numbers.
+- [x] Unit tests cover recipe and image parsing, registration, quotas, the
+  console-only rule, template pins and range, the garbage-collection plan,
+  bounded hashing, node-shared capacity grouping and per-pool commitments.
 - [x] Unit tests cover the console requirement, the console state machine,
   helper command construction and the ISO CD-ROM rule.
-- [x] A CachyOS lease acquired with a console returns a working token. From
-  the lease shell it opens a VNC console through the Proxmox API,
-  takes a screenshot, sends keys, attaches an allowed ISO and resets the
-  guest. The token is refused on another guest, on a protected guest, and on
-  node, storage and access endpoints. Release deletes the user and token.
-- [x] The pool token still cannot touch a protected guest, and the helper
-  refuses console work outside its range or for a guest with another name.
+- [x] A CachyOS lease acquired with a console returned a working token on
+  the earlier recipe candidate; see the console evidence below. The console
+  feature is unchanged since.
+- [ ] In disposable staging against the real lab, with a candidate in its own
+  lease using dedicated least-privilege credentials and with a Debian pool
+  and a custom-image pool on one host:
+  - [ ] The CachyOS example image registers and uploads as a custom image,
+    and its template is built in the template range.
+  - [ ] A lease of it with SSH readiness accepts the task key. A lease with
+    `--console` passes the console acceptance again: screenshot, keys, ISO
+    swap, reset, refusals and revocation at release.
+  - [ ] A digest mismatch is refused and nothing is stored. Another principal
+    cannot see or lease the image. A quota refusal reports its numbers.
+  - [ ] Retiring an image refuses new leases, and garbage collection removes
+    its template and file once no lease uses it.
+  - [ ] A Debian lease works unchanged.
 - [ ] The owner reviews the staged candidate before promotion.
 
 Console staging evidence, 2026-12-12. A CachyOS lease acquired with
@@ -167,16 +223,12 @@ Two caveats for owners. A hard reset loses guest writes that were not yet
 flushed to disk. An IDE CD-ROM attached while the guest runs takes effect
 at the next stop and start, not at a reset.
 
-Staging evidence, 2026-12-12: a Debian lease was ready in 73 s and a CachyOS
-lease in 173 s. Both accepted the task key and renewed. The CachyOS guest reported
-`ID=cachyos`, `graphical.target`, a running Plasma login manager and an active
-guest agent. Both releases completed in 6–11 s and left no guest or volume
-behind. With the Debian lease active, both pools reported the same reduced
-headroom. A 40 GiB request was refused with the free disk, the reserve and the
-request size. An unenrolled recipe was refused as `unsupported_recipe`. The
-first CachyOS image passed readiness but was unreachable because CachyOS ships
-`ufw` denying inbound traffic. The recipe now adds the SSH rule, and that is why
-readiness alone does not count as acceptance.
+Earlier recipe staging, 2026-12-12, before the custom-image rework: the
+same CachyOS image as a platform recipe reached ready in 173 s, reported
+`ID=cachyos`, `graphical.target` and an active guest agent, and released
+cleanly. Its first build passed readiness but refused SSH because CachyOS
+ships `ufw` denying inbound traffic. That is why the image contract requires
+inbound SSH and why readiness alone does not count as acceptance.
 
 ## Migration of existing test guests
 
@@ -186,7 +238,7 @@ are saved first.
 
 | Guests | Owner | Path |
 | --- | --- | --- |
-| Three Mac Mode desktop-integration guests on the replacement pool host | Mac Mode | CachyOS recipe lease with a console |
+| Three Mac Mode desktop-integration guests on the replacement pool host | Mac Mode | Its own CachyOS custom image, leased with a console |
 | One Mac Mode Plasma guest on the production host | Mac Mode | Same; the production host runs no test VMs |
 | Three expired hand-made guests on the retained pool host (Instax staging, a UX prototype, a site-finishing candidate) | Their task threads | Debian lease, or delete if the work is finished |
 

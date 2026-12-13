@@ -1,6 +1,6 @@
 #!/bin/sh
 # Runs inside the freshly installed CachyOS system (arch-chroot), from the
-# recipe directory, to add what the allocator needs in every lease: the guest
+# example directory, to add what the SSH image contract needs: the guest
 # agent, cloud-init, the task account and workspace, SSH that reads only the
 # task key file, and a fresh identity on first boot. Safe to run again.
 set -eu

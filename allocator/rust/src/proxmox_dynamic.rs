@@ -112,6 +112,56 @@ pub(crate) struct DynamicScope {
     pub online_disk_growth: bool,
     /// Pools that offer each lease a console on its own guest.
     pub console: Option<ConsoleScope>,
+    /// Pools that serve owner-registered images keep one template per image
+    /// digest in the top of their guest range instead of one fixed template.
+    pub custom: Option<CustomImages>,
+}
+
+/// A custom-image pool's template range and the largest image disk a
+/// template may hold.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct CustomImages {
+    pub first: u64,
+    pub last: u64,
+    pub max_disk_mib: i64,
+}
+
+impl CustomImages {
+    /// The last `templates` IDs of the guest range hold templates; the rest
+    /// are lease slots.
+    pub fn open(value: &Value, first: u64, last: u64) -> Result<Option<Self>, Rejected> {
+        if value.is_null() {
+            return Ok(None);
+        }
+        let map = value.as_object().ok_or_else(invalid)?;
+        let templates = value["templates"].as_u64().filter(|count| *count >= 1);
+        let max_disk_mib = value["max_disk_mib"]
+            .as_i64()
+            .filter(|disk| *disk >= 1024 && disk % 1024 == 0);
+        let (Some(templates), Some(max_disk_mib)) = (templates, max_disk_mib) else {
+            return Err(invalid());
+        };
+        if map.len() != 2 || last < first || templates > last - first {
+            return Err(invalid());
+        }
+        Ok(Some(Self {
+            first: last + 1 - templates,
+            last,
+            max_disk_mib,
+        }))
+    }
+
+    pub fn holds(&self, guest: u64) -> bool {
+        (self.first..=self.last).contains(&guest)
+    }
+}
+
+pub(crate) fn image_required() -> Rejected {
+    Rejected::new(
+        "image_required",
+        "This pool serves registered images; name one with image.",
+        422,
+    )
 }
 
 /// A pool's own-VM console settings: optionally the ISO-only storage whose
@@ -393,14 +443,28 @@ impl DynamicScope {
             Value::String(name) if identifier(name) => Ok(Some(name.clone())),
             _ => Err(invalid()),
         };
-        let template_id = api_id(&settings["template_id"])
-            .filter(|value| *value != api.guest_id)
-            .ok_or_else(invalid)?;
-        let template_name = config_text(settings, "template_name")?.to_owned();
-        let template_uuid = uuid_field(&settings["template_uuid"])
-            .ok_or_else(invalid)?
-            .to_owned();
-        let template_volume = config_text(settings, "template_volume")?.to_owned();
+        let custom = settings.get("custom_images").is_some();
+        let (template_id, template_name, template_uuid, template_volume) = if custom {
+            // Each lease brings its image's template; see `for_image`.
+            if ["template_id", "template_name", "template_uuid", "template_volume", "image", "qualification"]
+                .iter()
+                .any(|key| settings.get(*key).is_some())
+            {
+                return Err(invalid());
+            }
+            Default::default()
+        } else {
+            (
+                api_id(&settings["template_id"])
+                    .filter(|value| *value != api.guest_id)
+                    .ok_or_else(invalid)?,
+                config_text(settings, "template_name")?.to_owned(),
+                uuid_field(&settings["template_uuid"])
+                    .ok_or_else(invalid)?
+                    .to_owned(),
+                config_text(settings, "template_volume")?.to_owned(),
+            )
+        };
         let default: Shape =
             serde_json::from_value(settings["default"].clone()).map_err(|_| invalid())?;
         let maximum: Option<Shape> = match &settings["maximum"] {
@@ -417,8 +481,8 @@ impl DynamicScope {
         let thin = storage_type != "dir";
         let positive = default.vcpus > 0 && default.memory_mib > 0 && default.disk_mib > 0;
         if !identifier(storage)
-            || !identifier(&template_name)
-            || !template_volume.starts_with(&format!("{storage}:"))
+            || (!custom && !identifier(&template_name))
+            || (!custom && !template_volume.starts_with(&format!("{storage}:")))
             || !positive
             || maximum.is_some_and(|maximum| !default.fits(maximum) || maximum.disk_mib % 1024 != 0)
             || default.disk_mib % 1024 != 0
@@ -473,10 +537,24 @@ impl DynamicScope {
                 .transpose()?
                 .unwrap_or(false),
             console: ConsoleScope::open(&settings["console"])?,
+            custom: None,
         })
     }
 
     pub fn identity(&self, api: &Proxmox) -> Vec<Value> {
+        if let Some(custom) = &self.custom {
+            return vec![
+                json!(api.base()),
+                json!(api.node),
+                json!(api.guest_id),
+                json!(api.identity),
+                json!(self.storage),
+                json!({"custom_images":{"first":custom.first,"last":custom.last,"max_disk_mib":custom.max_disk_mib}}),
+                json!(self.default),
+                json!({"storage_type":self.storage_type,"shared_pool":self.shared_pool}),
+                json!(self.pool),
+            ];
+        }
         let mut binding = vec![
             json!(api.base()),
             json!(api.node),
@@ -600,6 +678,70 @@ impl DynamicScope {
             ));
         }
         Ok(())
+    }
+
+    /// This pool's scope bound to one lease's image template: clones,
+    /// identity checks and sizing then use that template and its disk.
+    pub fn for_image(&self, pin: &Value) -> Result<Self, Rejected> {
+        let custom = self.custom.ok_or_else(|| {
+            Rejected::new("image_unsupported", "This pool serves only its own image.", 422)
+        })?;
+        let pin = crate::custom_images::template_pin(pin, (custom.first, custom.last), custom.max_disk_mib)?;
+        let text = |key: &str| pin[key].as_str().unwrap_or_default().to_owned();
+        let digest = text("sha256");
+        let template_id = text("template_id");
+        Ok(Self {
+            template_volume: format!("{}:base-{template_id}-disk-0", self.storage),
+            template_id,
+            template_name: text("template_name"),
+            template_uuid: text("template_uuid"),
+            default: Shape {
+                disk_mib: pin["disk_mib"].as_i64().unwrap_or_default(),
+                ..self.default
+            },
+            image: Some(LeaseImage {
+                version: text("template_name"),
+                sha256: digest,
+                file: std::path::PathBuf::new(),
+            }),
+            ..Clone::clone(self)
+        })
+    }
+
+    /// Runs one image verb on the pool's host helper, streaming `input` as
+    /// its standard input, and returns its JSON reply.
+    pub(crate) fn image_helper(
+        &self,
+        words: &[&str],
+        input: Option<&std::fs::File>,
+        timeout: Duration,
+    ) -> Result<Value, Rejected> {
+        let failed = || {
+            Rejected::new(
+                "image_install_failed",
+                "The host helper did not complete the image operation.",
+                502,
+            )
+        };
+        let command = self
+            .inventory_command
+            .as_deref()
+            .and_then(|inventory| helper_command(inventory, words))
+            .ok_or_else(failed)?;
+        let (program, args) = command.split_first().ok_or_else(failed)?;
+        let output = crate::process::bounded(Command::new(program).args(args), input, timeout, 64 * 1024)
+            .map_err(|_| failed())?;
+        if !output.status.success() {
+            return Err(Rejected::new(
+                "image_install_failed",
+                format!(
+                    "The host helper refused the image: {}",
+                    String::from_utf8_lossy(&output.stderr).trim().chars().take(300).collect::<String>()
+                ),
+                502,
+            ));
+        }
+        serde_json::from_slice(&output.stdout).map_err(|_| failed())
     }
 
     /// Runs one console verb on the pool's host helper and returns its JSON

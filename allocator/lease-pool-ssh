@@ -6,6 +6,10 @@
 #   console=PREFIX               enables own-VM consoles with roles PREFIXConsole
 #                                and PREFIXIsoReader
 #   isos=STORAGE                 the ISO-only storage consoles may attach from
+#   templates=A-B                a custom-image pool's template range, with
+#   max_disk=GIB                 its largest image disk, its network bridge
+#   bridge=vmbrN                 and the clone grants, USER!TOKEN:ROLE[,...],
+#   clone=GRANTS                 written on each template it builds
 # export_pool_disk.pl sits beside this script; sudoers pins every mode.
 # The client's words follow without shell expansion; the helper validates them.
 set -f
@@ -13,23 +17,33 @@ helper="${0%/*}/export_pool_disk.pl"
 [ "$#" -ge 3 ] || exit 64
 first=$1 last=$2 store=$3
 shift 3
-image="" display="" console="" isos=""
+image="" display="" console="" isos="" templates="" max_disk="" bridge="" clone=""
 case "${1-}" in ''|*=*) ;; *) [ "$#" -ge 4 ] || exit 64; image="$1 $2 $3 $4"; shift 4 ;; esac
 for pin in "$@"; do
     case "$pin" in
         display=serial0|display=std|display=virtio) [ -n "$image" ] && [ -z "$display" ] || exit 64; display=$pin ;;
         console=*) [ -z "$console" ] || exit 64; console=${pin#console=} ;;
         isos=*) [ -z "$isos" ] || exit 64; isos=${pin#isos=} ;;
+        templates=*) [ -z "$templates" ] && [ -z "$image" ] || exit 64; templates=${pin#templates=} ;;
+        max_disk=*) [ -z "$max_disk" ] || exit 64; max_disk=${pin#max_disk=} ;;
+        bridge=*) [ -z "$bridge" ] || exit 64; bridge=${pin#bridge=} ;;
+        clone=*) [ -z "$clone" ] || exit 64; clone=${pin#clone=} ;;
         *) exit 64 ;;
     esac
 done
 [ -z "$isos" ] || [ -n "$console" ] || exit 64
+if [ -n "$templates$max_disk$bridge$clone" ]; then
+    [ -n "$templates" ] && [ -n "$max_disk" ] && [ -n "$bridge" ] && [ -n "$clone" ] || exit 64
+fi
 set -- ${SSH_ORIGINAL_COMMAND-}
 case "${1-}" in
     inventory) [ "$#" -eq 2 ] && exec /usr/bin/sudo -n "$helper" inventory "$first" "$last" "$store" "$@" ;;
     read-dynamic) [ "$#" -eq 6 ] && exec /usr/bin/sudo -n "$helper" read "$first" "$last" "$store" "$@" ;;
     install-image) [ "$#" -eq 3 ] && [ -n "$image" ] && exec /usr/bin/sudo -n "$helper" image "$first" "$last" "$store" $image $display "$@" ;;
     console-grant|console-revoke) [ "$#" -eq 3 ] && [ -n "$console" ] && exec /usr/bin/sudo -n "$helper" console "$first" "$last" "$store" "$console" "${isos:--}" "$@" ;;
+    custom-install) [ "$#" -eq 3 ] && [ -n "$templates" ] && exec /usr/bin/sudo -n "$helper" custom "$first" "$last" "$store" "$templates" "$max_disk" "$bridge" "$clone" "$@" ;;
+    custom-remove) [ "$#" -eq 2 ] && [ -n "$templates" ] && exec /usr/bin/sudo -n "$helper" custom "$first" "$last" "$store" "$templates" "$max_disk" "$bridge" "$clone" "$@" ;;
+    custom-list) [ "$#" -eq 1 ] && [ -n "$templates" ] && exec /usr/bin/sudo -n "$helper" custom "$first" "$last" "$store" "$templates" "$max_disk" "$bridge" "$clone" "$@" ;;
     console-token) [ "$#" -eq 4 ] && [ -n "$console" ] && exec /usr/bin/sudo -n "$helper" console "$first" "$last" "$store" "$console" "${isos:--}" "$@" ;;
 esac
 exit 2

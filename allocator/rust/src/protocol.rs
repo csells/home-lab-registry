@@ -6,16 +6,6 @@ use crate::Rejected;
 pub(crate) const LINUX: &str = "debian13-amd64";
 pub(crate) const APPLE: &str = "macos-xcode-arm64";
 
-/// A recipe name: a lowercase identifier of at most 64 bytes that starts
-/// with a letter or digit, such as `debian13-amd64`.
-pub(crate) fn recipe_name(value: &str) -> bool {
-    (1..=64).contains(&value.len())
-        && value.as_bytes()[0].is_ascii_alphanumeric()
-        && value
-            .bytes()
-            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'.')
-}
-
 pub(crate) fn public_key(value: &Value) -> Result<String, Rejected> {
     let approved = || {
         Rejected::new(

@@ -131,12 +131,19 @@ pub fn task_contract() -> Value {
             "renew":{"method":"POST","path":"/v1/leases/{id}/renew","body_schema":"renew"},
             "grow_disk":{"method":"POST","path":"/v1/leases/{id}/resize","body_schema":"grow_disk"},
             "release":{"method":"POST","path":"/v1/leases/{id}/release","body_schema":"release"},
-            "console":{"method":"POST","path":"/v1/leases/{id}/console"}
+            "console":{"method":"POST","path":"/v1/leases/{id}/console"},
+            "register_image":{"method":"POST","path":"/v1/images","body_schema":"register_image"},
+            "upload_image":{"method":"PUT","path":"/v1/images/{name}/content",
+                "content_type":"application/octet-stream"},
+            "list_images":{"method":"GET","path":"/v1/images"},
+            "inspect_image":{"method":"GET","path":"/v1/images/{name}"},
+            "retire_image":{"method":"POST","path":"/v1/images/{name}/retire"}
         },
         "schemas":{
             "acquire":{"type":"object","required":["task","request_key","seconds","ssh_public_key"],
                 "properties":{"task":short,"request_key":short,"seconds":duration,"ssh_public_key":text,
                     "recipe":text,"reclaim_on_expiry":{"const":true},
+                    "image":{"type":"string","pattern":"^([a-z0-9][a-z0-9.-]{0,63}|sha256:[0-9a-f]{64})$"},
                     "requirements":{"type":"object","additionalProperties":false,"properties":{
                         "memory_mib":positive,"disk_mib":positive,"vcpus":positive,
                         "gpu":text,"os":text,"architecture":text,"distribution":text,
@@ -149,7 +156,15 @@ pub fn task_contract() -> Value {
             "renew":{"type":"object","required":["seconds"],"properties":{"seconds":duration}},
             "grow_disk":{"type":"object","required":["disk_mib"],"additionalProperties":false,
                 "properties":{"disk_mib":{"type":"integer","minimum":1024,"multipleOf":1024}}},
-            "release":{"type":"object"}
+            "release":{"type":"object"},
+            "register_image":{"type":"object","required":["name","sha256","readiness"],
+                "additionalProperties":false,"properties":{
+                    "name":{"type":"string","pattern":"^[a-z0-9][a-z0-9.-]{0,63}$"},
+                    "sha256":{"type":"string","pattern":"^[0-9a-f]{64}$"},
+                    "readiness":{"enum":["ssh","console"]},
+                    "display":{"enum":["serial0","std","virtio"]},
+                    "url":{"type":"string","pattern":"^https://"},
+                    "provenance":{"type":"object"}}}
         }
     })
 }
@@ -279,6 +294,19 @@ async fn handler(State(state): State<HttpState>, request: Request<Body>) -> Resp
         }
         _ => return unauthorized(),
     };
+    if method == Method::PUT
+        && role == RouteRole::Task
+        && let ["v1", "images", name, "content"] = parts.as_slice()
+    {
+        let Some(controller) = state.controller else {
+            return unavailable();
+        };
+        let name = (*name).to_owned();
+        return match upload(controller, temporary.then_some(secret), access, name, request).await {
+            Ok(value) => answer(StatusCode::OK, value),
+            Err(error) => reject(error),
+        };
+    }
     if !matches!(method, Method::GET | Method::POST)
         || role == RouteRole::Review && method != Method::GET
     {
@@ -312,6 +340,86 @@ async fn handler(State(state): State<HttpState>, request: Request<Body>) -> Resp
     })
     .await
     .unwrap_or_else(|_| unavailable())
+}
+
+/// Streams an image upload into the store without holding the controller,
+/// hashing as it goes; the registration's SHA-256 decides whether it stays.
+async fn upload(
+    controller: Arc<Mutex<Controller>>,
+    temporary: Option<String>,
+    owner: String,
+    name: String,
+    request: Request<Body>,
+) -> Result<Value, Rejected> {
+    use http_body_util::BodyExt;
+    use std::io::Write;
+
+    let reauthorize = |controller: &mut Controller| -> Result<(), Rejected> {
+        if let Some(secret) = &temporary
+            && controller.task_token(secret)?.as_deref() != Some(owner.as_str())
+        {
+            return Err(Rejected::new("unauthorized", "The task credential is no longer valid.", 401));
+        }
+        Ok(())
+    };
+    let (part, limit, _) = {
+        let mut held = controller.lock().await;
+        reauthorize(&mut held)?;
+        tokio::task::block_in_place(|| held.begin_upload(&owner, &name))?
+    };
+    let too_large = || {
+        Rejected::new(
+            "image_quota_exceeded",
+            format!("The image is larger than the {limit} bytes this owner may still store."),
+            413,
+        )
+    };
+    if request
+        .headers()
+        .get(header::CONTENT_LENGTH)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.parse::<u64>().ok())
+        .is_some_and(|length| length > limit)
+    {
+        return Err(too_large());
+    }
+    let failed = || Rejected::new("image_store_failed", "The image could not be stored.", 503);
+    let mut file = std::fs::File::create(&part).map_err(|_| failed())?;
+    let mut context = ring::digest::Context::new(&ring::digest::SHA256);
+    let mut size = 0u64;
+    let mut body = request.into_body();
+    let outcome = loop {
+        let frame = match tokio::time::timeout(Duration::from_secs(120), body.frame()).await {
+            Err(_) | Ok(Some(Err(_))) => {
+                break Err(Rejected::new("image_upload_incomplete", "The upload stopped before it finished.", 400));
+            }
+            Ok(None) => break Ok(()),
+            Ok(Some(Ok(frame))) => frame,
+        };
+        let Ok(data) = frame.into_data() else { continue };
+        size += data.len() as u64;
+        if size > limit {
+            break Err(too_large());
+        }
+        context.update(&data);
+        if tokio::task::block_in_place(|| file.write_all(&data)).is_err() {
+            break Err(failed());
+        }
+    };
+    let outcome = outcome.and_then(|()| tokio::task::block_in_place(|| file.sync_all()).map_err(|_| failed()));
+    drop(file);
+    if let Err(error) = outcome {
+        let _ = std::fs::remove_file(&part);
+        return Err(error);
+    }
+    let digest: String = context.finish().as_ref().iter().map(|byte| format!("{byte:02x}")).collect();
+    let mut held = controller.lock().await;
+    let result = reauthorize(&mut held)
+        .and_then(|()| tokio::task::block_in_place(|| held.finish_upload(&owner, &name, &part, size, &digest)));
+    if result.is_err() {
+        let _ = std::fs::remove_file(&part);
+    }
+    result
 }
 
 fn dispatch(
@@ -366,6 +474,10 @@ fn dispatch(
         }
         (Method::POST, ["v1", "leases", id, "renew"]) => controller.renew(id, owner, data),
         (Method::POST, ["v1", "leases", id, "console"]) => controller.console(id, owner),
+        (Method::GET, ["v1", "images"]) => controller.images(owner),
+        (Method::GET, ["v1", "images", name]) => controller.image(owner, name),
+        (Method::POST, ["v1", "images"]) => controller.register_image(owner, data),
+        (Method::POST, ["v1", "images", name, "retire"]) => controller.retire_image(owner, name),
         (Method::POST, ["v1", "leases", id, "reviewer"]) => controller.reviewer(id, owner, data),
         (Method::POST, ["v1", "leases", id, "reviewer-hold"]) => {
             controller.hold(id, owner, data, true)
@@ -400,6 +512,58 @@ pub(crate) fn tls(settings: &Value) -> Result<Option<RustlsConfig>, Box<dyn Erro
         .with_no_client_auth()
         .with_single_cert(certs, key)?;
     Ok(Some(RustlsConfig::from_config(Arc::new(config))))
+}
+
+/// Fetches, installs and collects custom images one job at a time. Each job
+/// is chosen and recorded under the controller lock and runs without it.
+async fn image_worker(controller: Arc<Mutex<Controller>>, mut stopped: tokio::sync::watch::Receiver<bool>) {
+    let mut timer = tokio::time::interval(Duration::from_secs(5));
+    timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let mut last_warning = None;
+    loop {
+        tokio::select! {
+            biased;
+            _ = stopped.changed() => break,
+            _ = timer.tick() => {}
+        }
+        loop {
+            let held = controller.clone();
+            let next = tokio::task::spawn_blocking(move || {
+                let mut held = held.blocking_lock();
+                held.next_image_job().map(|job| job.map(|job| (job, held.provider_handle(), held.fetch_ca())))
+            })
+            .await;
+            let (job, provider, ca) = match next {
+                Ok(Ok(Some(work))) => work,
+                Ok(Ok(None)) => break,
+                Ok(Err(error)) => {
+                    if last_warning.as_deref() != Some(error.code()) {
+                        tracing::warn!(code = error.code(), "Image work held");
+                        last_warning = Some(error.code().to_owned());
+                    }
+                    break;
+                }
+                Err(_) => return,
+            };
+            let held = controller.clone();
+            let finished = tokio::task::spawn_blocking(move || {
+                let outcome = crate::controller::run_image_job(&job, &provider, ca.as_deref());
+                held.blocking_lock().finish_image_job(job, outcome)
+            })
+            .await;
+            match finished {
+                Ok(Ok(())) => last_warning = None,
+                Ok(Err(error)) => {
+                    if last_warning.as_deref() != Some(error.code()) {
+                        tracing::warn!(code = error.code(), "Image work failed");
+                        last_warning = Some(error.code().to_owned());
+                    }
+                    break;
+                }
+                Err(_) => return,
+            }
+        }
+    }
 }
 
 pub async fn serve(config: PathBuf) -> Result<(), Box<dyn Error>> {
@@ -440,6 +604,8 @@ pub async fn serve(config: PathBuf) -> Result<(), Box<dyn Error>> {
         let _ = stop.send(true);
         shutdown.graceful_shutdown(Some(Duration::from_secs(15)));
     });
+    let image_controller = controller.clone();
+    let image_stopped = stopped.clone();
     let checks = tokio::spawn(async move {
         let mut last_warning = None;
         let mut timer = tokio::time::interval(Duration::from_secs(2));
@@ -466,6 +632,7 @@ pub async fn serve(config: PathBuf) -> Result<(), Box<dyn Error>> {
             }
         }
     });
+    let images = tokio::spawn(image_worker(image_controller, image_stopped));
     tracing::info!(tls = tls.is_some(), "Lease allocator listening");
     let result = match tls {
         Some(tls) => {
@@ -483,6 +650,7 @@ pub async fn serve(config: PathBuf) -> Result<(), Box<dyn Error>> {
     };
     signals.abort();
     checks.abort();
+    images.abort();
     result?;
     Ok(())
 }

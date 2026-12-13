@@ -2,7 +2,12 @@ use std::collections::BTreeSet;
 
 use serde_json::{Value, json};
 
-use crate::{Rejected, lifecycle::duration, protocol::{APPLE, LINUX, public_key, recipe_name}};
+use crate::{
+    Rejected,
+    custom_images::{IMAGE_RECIPE, ImageRef},
+    lifecycle::duration,
+    protocol::{APPLE, LINUX, public_key},
+};
 
 #[derive(Clone, Debug)]
 pub struct AcquireRequest {
@@ -13,6 +18,8 @@ pub struct AcquireRequest {
     pub requirements: Value,
     pub requirements_explicit: bool,
     pub recipe: Option<String>,
+    /// An owner-registered custom image, by name or digest.
+    pub image: Option<ImageRef>,
     pub reclaim: bool,
     pub reclaim_explicit: bool,
 }
@@ -56,7 +63,7 @@ impl AcquireRequest {
             .expect("requirements were serialized immediately before parsing");
         let recipe = match &data["recipe"] {
             Value::Null => None,
-            Value::String(value) if recipe_name(value) => Some(value.clone()),
+            Value::String(value) if matches!(value.as_str(), LINUX | APPLE) => Some(value.clone()),
             _ => {
                 return Err(Rejected::new(
                     "unsupported_recipe",
@@ -67,6 +74,14 @@ impl AcquireRequest {
         };
         // Older clients could ask to restore a predecessor's checkpoint. Leases
         // are disposable, so refuse rather than hand back an empty guest.
+        let image = ImageRef::parse(&data["image"])?;
+        if image.is_some() && recipe.is_some() {
+            return Err(Rejected::new(
+                "unsupported_recipe",
+                "Name either a recipe or a custom image.",
+                422,
+            ));
+        }
         if !data["resume_from"].is_null() || !data["checkpoint_id"].is_null() {
             return Err(Rejected::new(
                 "resume_unavailable",
@@ -81,6 +96,7 @@ impl AcquireRequest {
             ssh_key,
             requirements,
             recipe,
+            image,
             reclaim,
             requirements_explicit: data.get("requirements").is_some(),
             reclaim_explicit: data.get("reclaim_on_expiry").is_some(),
@@ -92,6 +108,9 @@ impl AcquireRequest {
     }
 
     pub fn preferred_recipe(&self) -> &str {
+        if self.image.is_some() {
+            return IMAGE_RECIPE;
+        }
         self.recipe.as_deref().unwrap_or_else(|| {
             if self.requirements["os"] == "macos" {
                 APPLE

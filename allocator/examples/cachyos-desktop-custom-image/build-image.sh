@@ -9,9 +9,9 @@
 # writes the zstd-compressed raw disk to stdout. ISO_VOLUME is the ISO's
 # Proxmox volume ID, such as local:iso/cachyos-desktop-linux-261123.iso. The build guest and its disk
 # are deleted afterwards. Run as root on a Proxmox host with network access;
-# BUILD_VMID must be free. Record the image's SHA-256 and VERSION in the
-# allocator's registry record; `lab-allocator CONFIG --install-images` installs
-# it on the pool's template.
+# BUILD_VMID must be free. This is an example custom image, not a platform
+# recipe: its owner registers the output with `lab-lease image register` and
+# uploads it; see README.md.
 set -eu
 volume=$1 sig=$2 version=$3 vmid=$4 store=$5 bridge=$6
 iso=$(pvesm path "$volume")

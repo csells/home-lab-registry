@@ -16,6 +16,18 @@
 #       UUID, bridge and display, so every pool clones the same versioned image.
 #       The display defaults to the serial console; a desktop recipe pins a
 #       graphical one.
+#   custom-install SHA256 DISPLAY      (mode "custom", pinned TEMPLATES=A-B,
+#   custom-remove SHA256                MAX_DISK GiB, BRIDGE and CLONE grants)
+#   custom-list
+#       Manage a custom-image pool's per-digest templates, which live in the
+#       pinned template range outside the lease slots. An install reads an
+#       owner's zstd-compressed raw image on stdin, checks its SHA-256, refuses
+#       one that decompresses beyond MAX_DISK GiB, and builds the template
+#       lease-image-<first 12 hex> in the lowest free ID with a new hardware
+#       UUID. An existing template with that digest is reused. Each pinned
+#       USER!TOKEN:ROLE grant, whose role holds exactly VM.Audit and VM.Clone,
+#       lets the allocator clone it. Removal refuses while a pool clone is in
+#       flight. Templates are never rebuilt in place: one digest, one template.
 #   console-grant LEASE VMID          (mode "console", pinned ROLE_PREFIX and
 #   console-token LEASE VMID EXPIRE    ISO storage or "-")
 #   console-revoke LEASE VMID
@@ -43,6 +55,21 @@ my ($mode, $first, $last, $store, @request) = @ARGV;
 my ($template, $template_name, $template_uuid, $bridge);
 my $display = 'serial0';
 my ($role_prefix, $iso_store);
+my ($templates_first, $templates_last, $max_disk_gib, @clone_grants);
+if (($mode // '') eq 'custom') {
+    my ($range, $max, $custom_bridge, $grants) = splice(@request, 0, 4);
+    die "Invalid custom image scope\n" unless defined $grants && $range =~ /^([1-9][0-9]{2,8})-([1-9][0-9]{2,8})$/;
+    ($templates_first, $templates_last) = ($1, $2);
+    die "Invalid custom image scope\n" unless $templates_first <= $templates_last &&
+        $templates_last - $templates_first < 16 && $max =~ /^[1-9][0-9]{0,3}$/ &&
+        $custom_bridge =~ /^vmbr[0-9]{1,4}$/;
+    ($max_disk_gib, $bridge) = ($max, $custom_bridge);
+    for my $grant (split /,/, $grants) {
+        die "Invalid clone grant\n" unless $grant =~ /^([a-z][a-z0-9._-]{0,63}\@pve![A-Za-z][A-Za-z0-9_-]{0,63}):([A-Z][A-Za-z0-9]{0,62})$/;
+        push @clone_grants, [$1, $2];
+    }
+    die "Invalid clone grant\n" unless @clone_grants && @clone_grants <= 4;
+}
 if (($mode // '') eq 'console') {
     ($role_prefix, $iso_store) = splice(@request, 0, 2);
 }
@@ -53,7 +80,7 @@ if (($mode // '') eq 'image') {
         shift @request;
     }
 }
-die "Invalid pool scope\n" unless defined $store && $mode =~ /^(inventory|read|image|console)$/ &&
+die "Invalid pool scope\n" unless defined $store && $mode =~ /^(inventory|read|image|console|custom)$/ &&
     $first =~ /^[1-9][0-9]{2,8}$/ && $last =~ /^[1-9][0-9]{2,8}$/ && $first <= $last &&
     $last - $first < 64 && $store =~ /^[A-Za-z0-9-]+$/;
 
@@ -69,6 +96,10 @@ sub pooled {
 my $verb = shift(@request) // '';
 if ($mode eq 'console') {
     console_request();
+    exit 0;
+}
+if ($mode eq 'custom') {
+    custom_request();
     exit 0;
 }
 if ($mode eq 'image') {
@@ -290,4 +321,129 @@ sub console_request {
         '--expire', $expire, '--comment', "lease $lease");
     die "Unexpected console token\n" unless ($token->{'full-tokenid'} // '') eq "$user!console" && ($token->{value} // '') =~ /^[a-f0-9-]{36}$/;
     print encode_json({ token_id => $token->{'full-tokenid'}, secret => $token->{value} }), "\n";
+}
+
+sub custom_request {
+    my $node = PVE::INotify::nodename();
+    die "The template range overlaps the lease slots\n" if $templates_first <= $last && $templates_last >= $first;
+    my $conf_path = sub {
+        my ($id) = @_;
+        for my $path (glob("/etc/pve/nodes/*/qemu-server/$id.conf"), glob("/etc/pve/nodes/*/lxc/$id.conf")) {
+            return $path if -e $path;
+        }
+        return undef;
+    };
+    my $local = sub { -e "/etc/pve/nodes/$node/qemu-server/$_[0].conf" };
+    # A template is ours only with the exact name, template flag and marker.
+    my $describe = sub {
+        my ($id) = @_;
+        return undef unless $local->($id);
+        my $conf = PVE::QemuConfig->load_config($id);
+        my ($sha) = ($conf->{description} // '') =~ /^lease-image custom sha256=([a-f0-9]{64})\s*$/;
+        return undef unless $sha && $conf->{template} && ($conf->{name} // '') eq 'lease-image-' . substr($sha, 0, 12);
+        my ($uuid) = ($conf->{smbios1} // '') =~ /(?:^|,)uuid=([a-f0-9-]{36})(?:,|$)/;
+        my ($size) = ($conf->{scsi0} // '') =~ /(?:^|,)size=([0-9]+)G(?:,|$)/;
+        return undef unless $uuid && $size;
+        return { template_id => "$id", template_name => $conf->{name}, template_uuid => $uuid,
+                 sha256 => $sha, disk_mib => $size * 1024 };
+    };
+    my @held = grep { defined } map { $describe->($_) } $templates_first .. $templates_last;
+    my $clone_in_flight = sub {
+        for my $id ($first .. $last) {
+            my $path = "/etc/pve/nodes/$node/qemu-server/$id.conf";
+            next unless -e $path;
+            open(my $conf, '<', $path) or die "Cannot read guest $id\n";
+            return 1 if grep { /^lock:\s*clone/ } <$conf>;
+        }
+        return 0;
+    };
+    if ($verb eq 'custom-list') {
+        die "Invalid custom image request\n" if @request;
+        print encode_json(\@held), "\n";
+        return;
+    }
+    my ($sha, $display) = @request;
+    die "Invalid custom image request\n" unless defined $sha && $sha =~ /^[a-f0-9]{64}$/;
+    my ($existing) = grep { $_->{sha256} eq $sha } @held;
+    if ($verb eq 'custom-remove') {
+        die "Invalid custom image request\n" unless @request == 1;
+        if ($existing) {
+            die "A pool clone is in progress; retry later\n" if $clone_in_flight->();
+            system('qm', 'destroy', $existing->{template_id}, '--purge', '1') == 0
+                or die "Cannot remove the image template\n";
+            my $left = PVE::Storage::vdisk_list($scfg, $store, $existing->{template_id});
+            die "Volumes of the removed template remain\n" if @{ $left->{$store} // [] };
+        }
+        print encode_json({ removed => JSON::PP::true }), "\n";
+        return;
+    }
+    die "Invalid custom image request\n" unless $verb eq 'custom-install' && @request == 2 &&
+        $display =~ /^(serial0|std|virtio)$/;
+    my $roles = { map { $_->{roleid} => join(',', sort split /,/, $_->{privs} // '') } @{ pve_json('pveum', 'role', 'list') } };
+    for my $grant (@clone_grants) {
+        die "Role $grant->[1] must hold exactly VM.Audit and VM.Clone\n"
+            unless ($roles->{$grant->[1]} // '') eq 'VM.Audit,VM.Clone';
+    }
+    my $template_name = 'lease-image-' . substr($sha, 0, 12);
+    if ($existing) {
+        print encode_json({ %$existing, changed => JSON::PP::false }), "\n";
+        return;
+    }
+    # The lowest ID that no guest anywhere in the cluster holds and no volume
+    # on the pool storage still names.
+    my ($id) = grep {
+        !$conf_path->($_) && !@{ PVE::Storage::vdisk_list($scfg, $store, $_)->{$store} // [] }
+    } $templates_first .. $templates_last;
+    die "Every image template ID is in use; retire an image first\n" unless defined $id;
+    my $limit = $max_disk_gib * 1073741824;
+    my $work = tempdir('lease-image-XXXXXX', DIR => '/var/tmp', CLEANUP => 1);
+    open(my $out, '>', "$work/image.raw.zst") or die "Cannot stage the image\n";
+    binmode(STDIN); binmode($out);
+    my $digest = Digest::SHA->new(256);
+    my $read = 0;
+    while (my $count = read(STDIN, my $chunk, 1 << 20)) {
+        $read += $count;
+        die "The compressed image is larger than the pool's image limit\n" if $read > $limit;
+        $digest->add($chunk);
+        print {$out} $chunk or die "Cannot stage the image\n";
+    }
+    close($out) or die "Cannot stage the image\n";
+    die "Image SHA-256 mismatch\n" unless $digest->hexdigest eq $sha;
+    # The file-size limit stops a decompression bomb at the pool's largest disk.
+    system('/usr/bin/prlimit', "--fsize=$limit", '--', '/usr/bin/zstd', '-q', '-d', '--sparse',
+        "$work/image.raw.zst", '-o', "$work/image.raw") == 0
+        or die "The image does not decompress within ${max_disk_gib} GiB\n";
+    unlink("$work/image.raw.zst");
+    my $bytes = -s "$work/image.raw";
+    die "The image is empty\n" unless $bytes;
+    my $gib = int(($bytes + 1073741823) / 1073741824);
+    open(my $random, '<', '/proc/sys/kernel/random/uuid') or die "Cannot create a hardware UUID\n";
+    chomp(my $uuid = <$random>);
+    my $run = sub { system(@_) == 0 or die "Template build failed: $_[0] $_[1]\n" };
+    my $built = eval {
+        $run->('qm', 'create', $id, '--name', $template_name, '--memory', '512', '--cores', '1',
+            '--cpu', 'host', '--agent', 'enabled=1', '--ostype', 'l26', '--scsihw', 'virtio-scsi-pci',
+            '--net0', "virtio,bridge=$bridge", '--ipconfig0', 'ip=dhcp', '--serial0', 'socket',
+            '--vga', $display, '--smbios1', "uuid=$uuid",
+            '--description', "lease-image custom sha256=$sha");
+        $run->('qm', 'disk', 'import', $id, "$work/image.raw", $store, '--format', 'raw');
+        my $imported = PVE::QemuConfig->load_config($id)->{unused0} // '';
+        die "The image was imported as $imported instead of the expected volume\n"
+            unless $imported eq "$store:vm-$id-disk-0";
+        $run->('qm', 'set', $id, '--scsi0', "$imported,discard=on,ssd=1",
+            '--boot', 'order=scsi0', '--ide2', "$store:cloudinit");
+        $run->('qm', 'disk', 'resize', $id, 'scsi0', "${gib}G") if $bytes != $gib * 1073741824;
+        $run->('qm', 'template', $id);
+        for my $grant (@clone_grants) {
+            $run->('pveum', 'acl', 'modify', "/vms/$id", '--tokens', $grant->[0], '--roles', $grant->[1], '--propagate', '0');
+        }
+        1;
+    };
+    if (!$built) {
+        my $error = $@;
+        system('qm', 'destroy', $id, '--purge', '1') if $local->($id);
+        die $error;
+    }
+    my $template = $describe->($id) or die "The built template does not describe itself\n";
+    print encode_json({ %$template, changed => JSON::PP::true }), "\n";
 }

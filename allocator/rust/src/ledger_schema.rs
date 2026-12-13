@@ -39,6 +39,8 @@ const LEASE_COLUMNS: &[(&str, &str)] = &[
     ("checkpoint", "TEXT"),
     ("released_at", "REAL"),
     ("console_state", "TEXT"),
+    ("image", "TEXT"),
+    ("image_template", "TEXT"),
 ];
 
 const TABLES: &str = "
@@ -84,6 +86,19 @@ const TABLES: &str = "
   );
   CREATE TABLE IF NOT EXISTS slot_binding (
     id TEXT PRIMARY KEY, identity TEXT NOT NULL
+  );
+  CREATE TABLE IF NOT EXISTS custom_image (
+    owner TEXT NOT NULL, name TEXT NOT NULL, sha256 TEXT NOT NULL, readiness TEXT NOT NULL,
+    display TEXT NOT NULL, url TEXT, provenance TEXT, state TEXT NOT NULL, error TEXT,
+    created_at REAL NOT NULL, retired_at REAL, PRIMARY KEY (owner, name)
+  );
+  CREATE TABLE IF NOT EXISTS image_blob (
+    sha256 TEXT PRIMARY KEY, size INTEGER NOT NULL, stored_at REAL NOT NULL
+  );
+  CREATE TABLE IF NOT EXISTS image_template (
+    sha256 TEXT NOT NULL, pool TEXT NOT NULL, template_id TEXT NOT NULL,
+    template_name TEXT NOT NULL, template_uuid TEXT NOT NULL, disk_mib INTEGER NOT NULL,
+    state TEXT NOT NULL, PRIMARY KEY (sha256, pool)
   );
 ";
 
@@ -149,6 +164,9 @@ pub(crate) fn needs_migration(db: &Connection) -> Result<bool, Rejected> {
         "task_credential",
         "capacity_reservation",
         "slot_binding",
+        "custom_image",
+        "image_blob",
+        "image_template",
         "one_lease_per_slot",
     ] {
         if !exists(db, name)? {

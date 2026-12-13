@@ -56,6 +56,51 @@ fn parse_requirements(value: &str) -> Result<Value, serde_json::Error> {
 }
 
 #[derive(Subcommand)]
+enum ImageOperation {
+    /// Register an image by its SHA-256. Upload it next, or give --url for
+    /// the allocator to fetch over HTTPS.
+    Register {
+        name: String,
+        #[arg(long)]
+        sha256: String,
+        /// "ssh" if the image meets the SSH contract, else "console".
+        #[arg(long)]
+        readiness: String,
+        #[arg(long)]
+        display: Option<String>,
+        #[arg(long)]
+        url: Option<String>,
+        /// A JSON object of signature or provenance details you attest.
+        #[arg(long,value_parser=parse_requirements)]
+        provenance: Option<Value>,
+    },
+    /// Upload a registered image's .raw.zst file.
+    Upload {
+        name: String,
+        file: PathBuf,
+    },
+    List,
+    Show {
+        name: String,
+    },
+    /// Stop new leases of the image; it is deleted once nothing uses it.
+    Retire {
+        name: String,
+    },
+}
+
+fn image_route(name: &str, suffix: &str) -> Result<String, TaskError> {
+    if name.is_empty()
+        || !name
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'.')
+    {
+        return Err(error("Invalid image name"));
+    }
+    Ok(format!("/v1/images/{name}{suffix}"))
+}
+
+#[derive(Subcommand)]
 enum Operation {
     Capabilities,
     Contract,
@@ -69,8 +114,11 @@ enum Operation {
         seconds: u64,
         #[arg(long)]
         ssh_public_key: Option<PathBuf>,
-        #[arg(long)]
+        #[arg(long, conflicts_with = "image")]
         recipe: Option<String>,
+        /// A custom image this task registered, by name or sha256:<digest>.
+        #[arg(long)]
+        image: Option<String>,
         #[arg(long,value_parser=parse_requirements)]
         requirements: Option<Value>,
         /// Ask for a console on the lease's own guest (VNC, power, CD-ROM).
@@ -92,6 +140,9 @@ enum Operation {
     Console {
         lease: String,
     },
+    /// Register, upload, list, inspect or retire this task's custom images.
+    #[command(subcommand)]
+    Image(ImageOperation),
     /// Stop and delete the lease's guest and disks. Nothing is kept.
     Release {
         lease: String,
@@ -257,6 +308,7 @@ fn execute(args: Args) -> Result<Value, TaskError> {
             seconds,
             ssh_public_key,
             recipe,
+            image,
             requirements,
             console,
             reclaim_on_expiry,
@@ -269,6 +321,9 @@ fn execute(args: Args) -> Result<Value, TaskError> {
                 "ssh_public_key":identity.split_whitespace().take(2).collect::<Vec<_>>().join(" ")});
             if let Some(recipe) = recipe {
                 body["recipe"] = json!(recipe);
+            }
+            if let Some(image) = image {
+                body["image"] = json!(image);
             }
             if let Some(requirements) = requirements {
                 body["requirements"] = requirements;
@@ -286,6 +341,35 @@ fn execute(args: Args) -> Result<Value, TaskError> {
             scoped(client, &lease, "/renew", json!({"seconds":seconds}))
         }
         Operation::Console { lease } => scoped(client, &lease, "/console", json!({})),
+        Operation::Image(operation) => match operation {
+            ImageOperation::Register {
+                name,
+                sha256,
+                readiness,
+                display,
+                url,
+                provenance,
+            } => {
+                let mut body = json!({"name":name,"sha256":sha256,"readiness":readiness});
+                for (key, value) in [("display", display), ("url", url)] {
+                    if let Some(value) = value {
+                        body[key] = json!(value);
+                    }
+                }
+                if let Some(provenance) = provenance {
+                    body["provenance"] = provenance;
+                }
+                send(client, "/v1/images", body)
+            }
+            ImageOperation::Upload { name, file } => {
+                client.upload(&image_route(&name, "/content")?, &file)
+            }
+            ImageOperation::List => client.request("/v1/images", None),
+            ImageOperation::Show { name } => client.request(&image_route(&name, "")?, None),
+            ImageOperation::Retire { name } => {
+                send(client, &image_route(&name, "/retire")?, json!({}))
+            }
+        },
         Operation::Release { lease } => scoped(client, &lease, "/release", json!({})),
         Operation::AssignReviewer { lease, reviewer } => {
             scoped(client, &lease, "/reviewer", json!({"reviewer":reviewer}))

@@ -60,6 +60,30 @@ fn task_api_schema_matches_the_python_client_contract_without_checkpoints() {
         .unwrap()
         .remove("console");
     assert_eq!(requirement, Some(json!({"const":true})));
+    // An owner registers, uploads, lists, inspects and retires its images,
+    // and a lease names one by name or digest.
+    let operations = current["operations"].as_object_mut().unwrap();
+    for (name, method, path) in [
+        ("register_image", "POST", "/v1/images"),
+        ("upload_image", "PUT", "/v1/images/{name}/content"),
+        ("list_images", "GET", "/v1/images"),
+        ("inspect_image", "GET", "/v1/images/{name}"),
+        ("retire_image", "POST", "/v1/images/{name}/retire"),
+    ] {
+        let operation = operations.remove(name).unwrap();
+        assert_eq!(
+            (operation["method"].as_str(), operation["path"].as_str()),
+            (Some(method), Some(path))
+        );
+    }
+    let schemas = current["schemas"].as_object_mut().unwrap();
+    let register = schemas.remove("register_image").unwrap();
+    assert_eq!(register["required"], json!(["name", "sha256", "readiness"]));
+    let image = current["schemas"]["acquire"]["properties"]
+        .as_object_mut()
+        .unwrap()
+        .remove("image");
+    assert_eq!(image.unwrap()["type"], "string");
     assert_eq!(current, expected);
 }
 
