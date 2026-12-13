@@ -363,6 +363,20 @@ fn disk_size(text: &str) -> Option<i64> {
     number.parse::<i64>().ok()?.checked_mul(scale)
 }
 
+/// When a VM came to exist on its host, from its `meta` option: the creation
+/// time, or the later moment Proxmox gave a clone or restore its own identity
+/// (`rtime`, in milliseconds), since a clone keeps its template's ctime.
+fn created(meta: &str) -> Option<i64> {
+    let field = |name: &str| {
+        meta.split(',')
+            .find_map(|part| part.strip_prefix(name)?.parse::<i64>().ok())
+    };
+    match (field("ctime="), field("rtime=").map(|ms| ms / 1000)) {
+        (Some(ctime), Some(rtime)) => Some(ctime.max(rtime)),
+        (ctime, rtime) => ctime.or(rtime),
+    }
+}
+
 /// Every disk volume configured on `storage` by the node's guests, as
 /// `{volid, vmid, size}`. Proxmox omits guest volumes from a storage content
 /// listing unless the caller may reconfigure the guest's disks, so a
@@ -389,9 +403,7 @@ pub(crate) fn configured_volumes(
         let unreadable = || unverified_because(format!("the configuration of guest {id} on {node} could not be read"));
         let config = get(&format!("/nodes/{node}/{kind}/{id}/config")).map_err(|_| unreadable())?;
         // A VM records its creation time in `meta`; a container does not.
-        let created = config["meta"].as_str().and_then(|meta| {
-            meta.split(',').find_map(|part| part.strip_prefix("ctime=")?.parse::<i64>().ok())
-        });
+        let created = config["meta"].as_str().and_then(created);
         for (key, value) in config.as_object().ok_or_else(unreadable)? {
             let disk = ["scsi", "virtio", "sata", "ide", "efidisk", "tpmstate", "rootfs", "mp", "unused"]
                 .iter()
@@ -998,6 +1010,15 @@ mod tests {
             set["minimum_storage_percent"] = bad.clone();
             assert!(Capacity::open(&set, "3100").is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn a_clone_is_as_old_as_its_clone_not_its_template() {
+        // A clone keeps its template's ctime; Proxmox stamps rtime (ms) when it
+        // gives the clone its own identity.
+        assert_eq!(created("creation-qemu=11.0.3,ctime=1796593782,rtime=1797185675835,uid=x"), Some(1797185675));
+        assert_eq!(created("creation-qemu=11.0.3,ctime=1796593782"), Some(1796593782));
+        assert_eq!(created("creation-qemu=11.0.3"), None);
     }
 
     #[test]

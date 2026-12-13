@@ -263,8 +263,11 @@ async fn handle(State(dashboard): State<Dashboard>, request: Request) -> Respons
                     let nodes = upstream::lease_nodes(&dashboard.private.join("lease-review.json"))
                         .await
                         .unwrap_or_default();
-                    let machines = dashboard.shared.latest.borrow().machines.clone();
-                    held::annotate(&mut value, &machines, &nodes);
+                    let records = {
+                        let snapshot = dashboard.shared.latest.borrow();
+                        [snapshot.machines.as_slice(), snapshot.services.as_slice()].concat()
+                    };
+                    held::annotate(&mut value, &records, &nodes);
                     Ok(value)
                 }
                 other => other,

@@ -103,6 +103,13 @@ pub fn project(
             "recorded_state":resources["state"],
             "deployment":spec["deployment"].as_str().unwrap_or_default(),
         });
+        // Who recorded the deployment and which guest it runs in, so held
+        // capacity can name the owner of a guest outside the pools.
+        item["owner"] = spec["owner"].clone();
+        if let (parent, Some(guest_id)) = crate::guests::binding(spec) {
+            item["guest_of"] = json!(parent);
+            item["guest_id"] = json!(guest_id);
+        }
         if classification == Kind::Machine {
             let is_guest = guest(record);
             item["kind"] = json!("machine");
@@ -121,12 +128,6 @@ pub fn project(
             } else {
                 spec["host"].clone()
             };
-            item["owner"] = spec["owner"].clone();
-            if is_guest {
-                let (parent, guest_id) = crate::guests::binding(spec);
-                item["guest_of"] = json!(parent);
-                item["guest_id"] = json!(guest_id);
-            }
             item["access"] = array(access(record, scope));
             item["console_login"] = if scope.is_none() {
                 resources["console_login"].clone()
