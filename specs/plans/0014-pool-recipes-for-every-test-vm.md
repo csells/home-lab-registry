@@ -1,7 +1,8 @@
 # Pool images for every test VM
 
-Status: active, planned 2026-12-12, reworked 2026-12-13. Development and
-disposable staging only; production is unchanged.
+Status: active, planned 2026-12-12, reworked 2026-12-13. The candidate,
+platform release `b1babbda`, passed disposable staging and the upgrade check
+on a copy of the production ledger. Production is unchanged.
 
 ## Decision
 
@@ -167,119 +168,240 @@ pools configured with `dynamic.console` offer it.
   forced command, so pool API tokens gain no privilege. The console role
   carries no `VM.Monitor` (the QEMU monitor is root-only in PVE 9.3), no
   `VM.Audit`, and no rights on other guests, the pool, the node or any lease
-  storage.
+  storage. Without `VM.Config.Cloudinit`, Proxmox refuses any change to the
+  cloud-init drive `ide2`, so a console cannot disturb the volume the
+  deletion check expects.
 
-## Qualification and acceptance
+## Open work
 
-- [x] Unit tests cover recipe and image parsing, registration, quotas, the
-  console-only rule, template pins and range, the garbage-collection plan,
-  bounded hashing, node-shared capacity grouping and per-pool commitments.
-- [x] Unit tests cover the console requirement, the console state machine,
-  helper command construction and the ISO CD-ROM rule.
-- [x] A CachyOS lease acquired with a console returned a working token on
-  the earlier recipe candidate; see the console evidence below. The console
-  feature is unchanged since.
-- [x] In disposable staging against the real lab, with a candidate in its own
-  lease using dedicated least-privilege credentials and with a Debian pool
-  and a custom-image pool on one host:
-  - [x] The CachyOS example image registers and uploads as a custom image,
-    and its template is built in the template range.
-  - [x] A lease of it with SSH readiness accepts the task key. A lease with
-    `--console` passes the console acceptance again: screenshot, keys, ISO
-    swap, reset, refusals and revocation at release.
-  - [x] A digest mismatch is refused and nothing is stored. Another principal
-    cannot see or lease the image. A quota refusal reports its numbers.
-  - [x] Retiring an image refuses new leases, and garbage collection removes
-    its template and file once no lease uses it.
-  - [x] A Debian lease works unchanged.
-- [ ] The owner reviews the staged candidate before promotion.
+- [ ] The owner reviews the staged candidate, release `b1babbda`, before
+  promotion.
+- [ ] Run the Apple worker's same-commit preflight. The Tart worker source is
+  unchanged since the production release, and the worker built from this
+  commit passes its contract test, but its `--preflight` against the live
+  worker configuration still needs the owner's go-ahead.
+- [ ] Check ownership matching for custom-image and console leases on the
+  Discrepancies view. Staging cannot show it yet: matching needs guest
+  reports from the collectors, and only the production dashboard holds a
+  stream client identity. See [Staging limits](#staging-limits).
+- [ ] Roll out to production with the [runbook](#production-rollout) and
+  run its verification.
+- [ ] Move the hand-made test guests into pools; see
+  [Migration of existing test guests](#migration-of-existing-test-guests).
 
-Custom-image staging evidence, 2026-12-13. The candidate ran with a Debian
-pool and a custom-image pool sharing the replacement pool host. The custom
-pool had two lease slots and two template IDs, a 40 GiB image disk limit, and
-store quotas of 6 GiB per file, 7 GiB and two images per owner and 8 GiB in
-all. A second task principal was configured to test owner-only use.
+## Readiness evidence
 
-- **Register and build.** The CachyOS example image was registered with its
-  pinned SHA-256 and attested ISO provenance. Its 5.46 GB file uploaded and
-  verified in 16 s, and its template was ready about 70 s later.
-- **SSH readiness.** A lease was ready in 172 s. Over SSH with the task key
-  it reported `ID=cachyos`, an active guest agent and sshd, and
-  `graphical.target`. It released in 7 s.
-- **Console.** A lease with `--console` was ready in 178 s and passed the
-  console acceptance again: screenshot, `sendkey` and typing, the allowed
-  ISO attached while another storage's was refused, and reset. VNC on the
-  image template, on a protected guest and every out-of-scope endpoint got
-  403. The token's effective rights were exactly the three console
-  privileges and ISO read access. Release took 9 s and left no user, ACL
-  or token secret; the old token got 401.
-- **Console-only images.** The same digest registered under a second name
-  with readiness `console` reused the template without a rebuild. It was
-  refused without `--console`. With one it was ready in 43 s, with no SSH
-  section.
-- **URL registration.** An image registered by `https` URL was fetched with
-  the configured CA, verified and built in 21 s, then leased by digest with
-  SSH in 44 s.
-- **Refusals.** An upload announcing 9 GB was refused with the bytes left.
-  A mismatched upload and a mismatched download were refused, and nothing
-  was stored. A third image was refused by the owner's count. A third digest
-  was refused because both template IDs were in use. The other principal
-  got `unknown_image` for inspecting, leasing by name or digest and
-  retiring, and `unknown_lease` for the owner's lease.
-- **Retirement and collection.** Retiring an image refused new leases at
-  once while a running lease kept its guest and the template. After that
-  lease was released, collection removed the template, its volumes and
-  grants and the stored file. Retiring the second name of a shared digest
-  kept the template the first name still needed.
-- **Debian.** A Debian lease was ready in 45 s, accepted SSH, renewed and
-  released in 7 s.
+Unit tests cover:
 
-The first build exposed a fault. `qm disk import` writes progress to
-standard output, which corrupted the helper's reply, so the ledger never
-recorded a template that had been built. The helper now keeps child output
-off its reply. The unrecorded template was removed with the helper, and the
-reconcile pass now removes any such template that nothing needs.
+- recipe and image parsing, registration and quotas;
+- the console-only rule, template pins and range, and the garbage-collection
+  plan;
+- bounded hashing, node-shared capacity grouping and per-pool commitments;
+- the console requirement, its state machine, helper commands and the ISO
+  CD-ROM rule.
 
-Console staging evidence, 2026-12-12. A CachyOS lease acquired with
-`--console` was ready in 174 s with the grant recorded. Proxmox showed one
-user with two ACLs, neither propagating: the console role on the lease's
-guest and ISO read access on the ISO storage. `lab-lease console` returned a
-token without privilege separation that expires at the deadline plus grace.
+On 2026-12-13 the branch was rebased onto `main`. On Linux, every suite
+passed: registry, dashboard, allocator and backup, plus the frontend's
+typecheck, tests and build.
 
-From the lease shell, the token:
-- opened a VNC console through `vncproxy` and `vncwebsocket` and captured
-  the Plasma lock screen;
-- switched to a text console with `sendkey` and typed the login name over
-  VNC;
-- attached an ISO from the allowed storage, which the guest saw after a
-  token-driven stop and start, while an ISO from another storage was refused;
-- reset the guest.
+**Upgrade on a copy of the production ledger.** A consistent read-only copy
+of the production ledger and its witness was restored on a disposable lease
+VM. The production release's binary and the candidate each ran against
+their own copy. The production write tokens kept their token IDs but got
+random secrets there, so the slot identities matched while every provider
+write was refused. Pool SSH used a key the hosts do not accept, and every
+client, issuer, review and Apple worker credential was new. Only the
+controller-generation check used a real credential: a new read-only token
+on the controller VM alone, removed at teardown. The pool hosts logged only
+unauthenticated requests from the copy.
 
-Every other request got 403: VNC on another guest and on a protected guest,
-a protected guest's configuration, its own guest's configuration, the QEMU
-monitor, node status and the lease storage. Proxmox reported the token's
-effective rights as exactly the three console privileges on its own guest
-and `Datastore.Audit` on the ISO storage, with none at the root, the node,
-the lease storage, access control or pools.
+Against copies of the same ledger, the baseline and the candidate answered
+the same. This covered:
 
-Asking for a token again replaced the previous one, which then got 401.
-Release with the ISO still attached finished in 13 s. It deleted the guest,
-the user, its ACLs and its token. The first run showed that Proxmox keeps a
-deleted user's token secrets, so the helper now removes the user's tokens
-before deleting the user and checks that no secret remains. A second cycle
-left nothing behind. The helper and the pool tokens refused everything out
-of scope.
+- capabilities, lease review and the recovery listing;
+- task-credential issue for four owners;
+- list, inspect, renew and release of each owner's leases, including the
+  four live ones, and cross-owner refusal.
+
+After the two new lease fields were removed and timestamps normalized, the
+recorded responses matched exactly. The lease rows changed in the same way
+under both. The candidate added the image tables and lease columns on its
+first start. Two restarts left the schema byte-identical, and the previous
+release then opened the migrated ledger and answered the same. A stale
+witness, a missing witness and a foreign controller generation were refused
+with `ledger_reconciliation_required` by both releases. A changed template
+identity was refused at startup.
+
+**Combined release.** Release `b1babbda` was built from the rebased commit
+and passed `verify` and the packaging test. It was activated on a disposable
+lease VM with the bundled units and an authenticated health check. The
+registry held 84 copies of production records under staging credentials.
+The dashboard read that registry and the staged allocator's lease review,
+which ran a Debian pool and a custom-image pool on the replacement pool host.
+
+- A Debian lease and a custom-image lease answered SSH with pinned host
+  keys, reporting Debian 13 and CachyOS.
+- A custom-image lease with a console got its grant, a working token and
+  revocation at release; the old token then got 401.
+- Activating the previous release with the previous configuration served a
+  Debian lease through acquire, renew and release. Activating the candidate
+  again found its images intact, and the ledger passed its integrity check.
+
+In headless Chromium, the Leases tab of the staged dashboard showed two
+current leases, then the console lease alone, then none, with each release
+in history. The tab shows task, owner, phase and deadline. It does not label
+a lease's image or console.
+
+**Console cannot touch the cloud-init drive.** With a console token,
+changing, replacing or deleting `ide2` got 403: Proxmox requires
+`VM.Config.Cloudinit` for the cloud-init drive, which the console role lacks
+and the helper refuses to grant. The same token attached and detached an
+allowed ISO on `ide0`. The pre-deletion identity check therefore still finds
+the cloud-init volume where it expects it. No code change was needed.
+
+Earlier staging, before the rebase, showed the rest. The CachyOS example
+registered, uploaded and built its template. Its leases passed SSH and the
+console acceptance: screenshot, keys, ISO swap, reset, refusals and
+revocation. Digest mismatches, quotas and owner-only use refused as designed,
+and retirement and collection removed templates and files. That staging also
+found a helper fault: `qm disk import` progress corrupted the helper's
+reply. The helper now keeps child output off its reply, and the reconcile
+pass removes a template nothing recorded. CachyOS ships `ufw` denying inbound
+traffic, which is why the image contract requires inbound SSH.
 
 Two caveats for owners. A hard reset loses guest writes that were not yet
-flushed to disk. An IDE CD-ROM attached while the guest runs takes effect
-at the next stop and start, not at a reset.
+flushed to disk. An IDE CD-ROM attached while the guest runs takes effect at
+the next stop and start, not at a reset.
 
-Earlier recipe staging, 2026-12-12, before the custom-image rework: the
-same CachyOS image as a platform recipe reached ready in 173 s, reported
-`ID=cachyos`, `graphical.target` and an active guest agent, and released
-cleanly. Its first build passed readiness but refused SSH because CachyOS
-ships `ufw` denying inbound traffic. That is why the image contract requires
-inbound SSH and why readiness alone does not count as acceptance.
+### Staging limits
+
+- Ownership matching on the Discrepancies view needs collector guest
+  reports. They arrive only over mutually authenticated streams, and the
+  stream client identity exists only on the production dashboard. Showing
+  matching in staging needs the owner to choose: copy that identity to the
+  staging dashboard, or restore the metrics CA key from its backup and issue
+  a short-lived staging client certificate. The recommendation is the
+  second, with the certificate expiring when staging ends.
+- The Leases tab could label custom-image and console leases. That is a
+  small follow-up, not a rollout blocker.
+
+## Production rollout
+
+Concrete IDs, names and paths for this rollout are in the allocator's
+registry record. Every step below is reversible until the custom-image pool
+takes its first lease.
+
+### 1. Preconditions and backups
+
+1. Confirm the owner approved release `b1babbda` and that the controller
+   runs the previous release `4c6b4959`.
+2. Run the registry backup plan and confirm the new snapshot holds the
+   ledger, its matched witness and the allocator configuration. Keep the
+   previous release directory on the controller.
+3. On each pool host, copy the helper files, the pool account's
+   `authorized_keys` and its sudoers file to dated root-only backups. Put
+   copies in the host's configuration backup on Drive.
+4. Check capacity: a custom image's template takes up to `max_disk_mib` on
+   the pool host's thin pool, which admission counts as used.
+
+### 2. Pool hosts
+
+On both pool hosts, install the new `lease-pool-ssh` and
+`export_pool_disk.pl` from the release commit. The existing pins keep their
+meaning. Before going on, check each existing pool's inventory through its
+forced command as the pool account.
+
+On the host that gets the custom-image pool:
+
+1. Create the custom pool's Proxmox pool, a write user with a token, and its
+   roles and ACLs as for a Debian pool, but with no template ACL. The pool's
+   capacity reader is the host's existing meter token.
+2. Create the clone role with exactly `VM.Audit` and `VM.Clone`, the console
+   role `PREFIXConsole` with exactly `VM.Config.CDROM`, `VM.Console` and
+   `VM.PowerMgmt`, and `PREFIXIsoReader` with `Datastore.Audit`.
+3. Create an ISO-only directory storage for console ISOs.
+4. Add one `authorized_keys` line for a new controller key, limited to the
+   controller's address:
+
+   ```text
+   from="CONTROLLER",restrict,command="/opt/POOL/lease-pool-ssh FIRST LAST STORAGE templates=A-B max_disk=GIB bridge=BRIDGE clone=USER@pve:CLONEROLE,USER@pve!TOKEN:CLONEROLE console=PREFIX isos=ISOSTORAGE" KEY
+   ```
+
+5. Add the matching sudoers entries. Escape `,` and `:` in the clone grants
+   (`\,` and `\:`), then run `visudo -c`:
+
+   ```text
+   ACCOUNT ALL=(root) NOPASSWD: /opt/POOL/export_pool_disk.pl inventory FIRST LAST STORAGE *, /opt/POOL/export_pool_disk.pl custom FIRST LAST STORAGE A-B GIB BRIDGE GRANTS *, /opt/POOL/export_pool_disk.pl console FIRST LAST STORAGE PREFIX ISOSTORAGE *
+   ```
+
+6. As the pool account, check that `custom-list` returns an empty list and
+   that `inventory` refuses an ID outside the range.
+
+Debian pools get no console line unless the owner asks for one.
+
+### 3. Controller
+
+1. Create the image store on the controller's large data disk, outside the
+   backup set, owned by the allocator account. Add it to the allocator
+   unit's `ReadWritePaths` drop-in and run `systemctl daemon-reload`.
+2. Install the custom pool's write token and SSH key beside the existing
+   credentials, mode 0600, owned by the allocator account.
+3. Install the release directory under `/opt/lab-platform-releases`, link
+   `dashboard/private`, and run `platform-release.sh verify`.
+4. Activate `b1babbda` with the site health check, **keeping the current
+   configuration**. The schema migrates on first start.
+5. Check the live leases: each owner's leases list, inspect and renew as
+   before. Check that the dashboard's Leases tab and its Discrepancies show
+   no new findings.
+6. Then add the configuration and restart `lab-allocator`:
+   - a host pool with `dynamic.custom_images`
+     (`{"templates": N, "max_disk_mib": M}`), no template fields, the host's
+     shared `capacity` settings copied exactly, its own `pool`, write token
+     and `inventory_command`, and `dynamic.console`
+     (`{"iso_storage": "ISOSTORAGE"}`);
+   - a top-level `images` object with `directory`, `max_image_bytes`,
+     `max_owner_bytes`, `max_owner_images`, `max_store_bytes` and, only if a
+     private CA serves image URLs, `fetch_ca_file`.
+
+### 4. Verification
+
+Use a task principal created for the check and revoke it afterwards.
+
+1. **Debian.** On each Debian pool: acquire, SSH with the pinned host key,
+   renew, release. The guest, its volumes and its pool membership are gone.
+2. **Custom image.** Register the Debian lease image as a custom image and
+   upload it. It must become `ready`, with a template in the template range.
+   Lease it, SSH in, release it, retire it, and check that collection
+   removed its template and stored file. Another principal must get
+   `unknown_image`.
+3. **Console.** Lease a custom image with `--console`. Take a VNC
+   screenshot, attach and detach an allowed ISO, and reset. Confirm that
+   `ide2` changes get 403, and that another guest's console gets 403.
+   Release, then confirm the old token gets 401 and no console user
+   remains.
+4. **Dashboard.** During steps 2 and 3, the Leases tab lists each lease, and
+   Discrepancies matches its guest to the lease. Both clear after release.
+5. **Apple worker.** Run the same-commit `--preflight` on the Mac.
+6. Record the release ID, the backup snapshot, the checks and the new
+   pool's pins in the allocator's registry record.
+
+### Rollback
+
+- **Before the custom pool is added (step 3.4–3.5).** A failed health check
+  restores the previous release automatically. Otherwise run
+  `platform-release.sh activate 4c6b4959… HEALTH_CHECK` from the previous
+  release. The previous release opens the migrated ledger unchanged and
+  ignores the new tables and columns.
+- **After the custom pool is added.** Stop new custom leases by retiring
+  every image, then release or let expire every custom-image lease. Restore
+  the backed-up configuration and activate `4c6b4959`. Remove the custom
+  pool's `authorized_keys` and sudoers lines. Remove its templates with
+  `custom-remove`, or keep them for a later upgrade. The image store can stay
+  on the data disk. Owners keep their image sources.
+- **Ledger.** Never restore an older ledger copy over a newer witness. If
+  the ledger or witness is damaged, recover the matched pair from the backup
+  snapshot of step 1.2 under the
+  [allocator's witness rules](../../allocator/README.md#fixed-proxmox-slot).
 
 ## Migration of existing test guests
 

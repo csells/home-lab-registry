@@ -13,7 +13,7 @@ the public repository and this index.
 | --- | --- |
 | [0005 Inventory coverage and change delivery](0005-inventory-coverage-and-change-delivery.md) | One closing item: enroll the user-service publisher, whose candidate passed staging. |
 | [0013 Local agent archive](0013-local-agent-archive.md) | Staging verified index reuse, interrupted writes, a coverage inventory, pinned turns and backup preflight. Fleet collection, comparative evaluation, browser checks, independent encrypted recovery and plan 0011's carried collection, delivery and checkpoint checks remain open. |
-| [0014 Pool images for every test VM](0014-pool-recipes-for-every-test-vm.md) | Staging verified the Debian image beside owner-registered custom images (quotas, owner-only use, retirement and collection), own-VM consoles and shared host capacity. Production readiness checks, rollout and moving hand-made test guests into pools remain. |
+| [0014 Pool images for every test VM](0014-pool-recipes-for-every-test-vm.md) | Release `b1babbda` passed staging (Debian and owner-registered custom images, own-VM consoles, shared host capacity) and an upgrade check on a copy of the production ledger. The plan holds the rollout and rollback runbook. Owner review, the Apple worker preflight, staged ownership matching, rollout and moving hand-made test guests into pools remain. |
 
 ## Archived
 
