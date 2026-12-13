@@ -13,7 +13,7 @@ the public repository and this index.
 | --- | --- |
 | [0005 Inventory coverage and change delivery](0005-inventory-coverage-and-change-delivery.md) | One closing item: enroll the user-service publisher, whose candidate passed staging. |
 | [0013 Local agent archive](0013-local-agent-archive.md) | Staging verified index reuse, interrupted writes, a coverage inventory, pinned turns and backup preflight. Fleet collection, comparative evaluation, browser checks, independent encrypted recovery and plan 0011's carried collection, delivery and checkpoint checks remain open. |
-| [0014 Pool images for every test VM](0014-pool-recipes-for-every-test-vm.md) | Release `b1babbda` is in production (2026-12-13) with Debian and owner-registered custom images, a custom-image pool and own-VM consoles; the architecture describes them. Moving hand-made test guests into pools, Leases-tab image and console labels, and the NVMe move remain. |
+| [0014 Pool images for every test VM](0014-pool-recipes-for-every-test-vm.md) | Open: a Debian lease on the retained pool host under release `b1babbda`, moving hand-made test guests into pools, Leases-tab labels and the NVMe move. The shipped design is in the architecture. |
 
 ## Archived
 

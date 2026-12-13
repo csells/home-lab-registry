@@ -16,17 +16,13 @@ On 2026-12-13 the owner decided that the platform offers exactly two kinds of
 image: the Debian lease image it maintains, and custom images their owners
 supply.
 
-## Delivered
-
-Production verified a Debian lease, a CachyOS custom-image lease with a
-console and its refusals, image retirement and collection, the dashboard
-views and the rebuilt Apple worker. The allocator's registry record holds the
-release, backups, rollback steps and evidence. The retained pool host was
-not leased in that check: three other owners' leases had used its whole
-provisioned disk budget.
-
 ## Remaining work
 
+- [ ] Verify a real Debian lease on the retained pool host under release
+  `b1babbda` (acquire, SSH, renew, release, guest removed) once its
+  provisioned disk budget has room. The production check on 2026-12-13 could
+  not, because other owners' leases had used all of it; its updated host
+  helper was checked only through its inventory command.
 - [ ] Move the hand-made test guests into pools; see
   [Migration of existing test guests](#migration-of-existing-test-guests).
 - [ ] Label custom-image and console leases in the dashboard's Leases tab. It
@@ -43,7 +39,7 @@ Retired test guests keep no disk image; evidence files are saved first.
 
 | Guests | Owner | Path |
 | --- | --- | --- |
-| Three Mac Mode desktop-integration guests on the replacement pool host | Mac Mode | Its own CachyOS custom image, leased with a console |
+| Four Mac Mode desktop-integration guests on the replacement pool host | Mac Mode | Its own CachyOS custom image, leased with a console |
 | One Mac Mode Plasma guest on the production host | Mac Mode | Same; the production host runs no test VMs |
 | Three expired hand-made guests on the retained pool host (Instax staging, a UX prototype, a site-finishing candidate) | Their task threads | Debian lease, or delete if the work is finished |
 
