@@ -205,6 +205,18 @@ separate authorization checks. The live staging browser verified the managed
 lease link and row removal after release. Production verified lease issues
 through the authenticated dashboard. [Dashboard join](../../dashboard/rust/src/reconcile.rs) · [Lease projection](../../allocator/rust/src/review.rs)
 
+The Leases tab lists current leases and paged history from the same review
+credential. Each review row carries the lease's task, owner, phase, deadline,
+holds and reviewer, and since release `f45e2683` (2026-12-13) its recipe, a
+custom image's requested name with a 12-hex-digit digest prefix, and its
+console state. It never carries template identity, the full digest or the
+lease's requirements. Each card shows an **Image** row (`Debian lease image`,
+`macOS Xcode`, or `NAME · sha256:SHORT`) and, for a lease that asked for a
+console, a badge beside the phase: `Console` while granted, otherwise
+`Console` and its state, such as `Console revoked`. Production showed these
+for a Debian lease, a released CachyOS console lease and macOS Xcode leases.
+[Lease cards](../../dashboard/frontend/lease-view.tsx)
+
 Persistent services and disposable development have different lifecycles. Service
 source changes require an isolated staging VM and explicit promotion approval;
 promotion includes verified cleanup of dedicated staging resources. Existing
