@@ -219,6 +219,8 @@ impl Tart {
                 reservations[1],
                 "host_storage_headroom",
             )?,
+            // The Tart worker applies its own reserve before reporting.
+            storage_floor: 0,
         })
     }
 

@@ -15,6 +15,10 @@ pub(crate) struct Capacity {
     pub storage: String,
     memory_floor: i64,
     storage_floor: i64,
+    /// Share of a host pool's thin storage kept physically free, in percent.
+    /// The larger of this and `storage_floor` applies, so the reserve grows
+    /// with the pool and admission stops before thin storage runs out.
+    storage_percent: i64,
     other_memory: i64,
     protected: BTreeSet<String>,
     pub node: String,
@@ -43,6 +47,8 @@ pub(crate) struct Observation {
     pub shape: Shape,
     pub memory: i64,
     pub storage: i64,
+    /// Physical free space the host keeps on its thin storage.
+    pub storage_floor: i64,
 }
 
 fn unverified() -> Rejected {
@@ -97,6 +103,11 @@ impl Capacity {
             storage: storage.to_owned(),
             memory_floor: bytes(&config["minimum_memory_mib"]).ok_or_else(invalid)?,
             storage_floor: bytes(&config["minimum_storage_mib"]).ok_or_else(invalid)?,
+            storage_percent: config
+                .get("minimum_storage_percent")
+                .map_or(Some(10), Value::as_i64)
+                .filter(|percent| (0..=50).contains(percent))
+                .ok_or_else(invalid)?,
             other_memory: bytes(&config["other_reserved_memory_mib"]).ok_or_else(invalid)?,
             protected,
             node: String::new(),
@@ -196,7 +207,7 @@ impl Capacity {
         let reserved = |mib: i64| mib.checked_mul(MIB).ok_or_else(unverified);
         for (after, reserve, floor, needed, label, code) in [
             (seen.memory, reserved(reservations[0])?, self.memory_floor, request.memory_mib, "memory", "host_memory_headroom"),
-            (seen.storage, reserved(reservations[1])?, self.storage_floor, request.disk_mib, "disk", "host_storage_headroom"),
+            (seen.storage, reserved(reservations[1])?, seen.storage_floor, request.disk_mib, "disk", "host_storage_headroom"),
         ] {
             // A dimension neither requested nor reserved is not checked, so a
             // disk grow cannot be refused for memory.
@@ -334,6 +345,7 @@ impl Capacity {
             shape: offered,
             memory,
             storage,
+            storage_floor: self.storage_floor,
         })
     }
 }
@@ -542,29 +554,25 @@ impl Capacity {
         }
 
         let request = requested.unwrap_or_default();
-        let mut provisioned = BTreeMap::<Option<String>, i64>::new();
+        // Thin storage is counted at what it physically holds: the pool's free
+        // space already reflects every guest's use. A lease whose guest has no
+        // volume on the pool yet (still cloning) is counted at its whole disk.
+        let mut placed = BTreeSet::new();
         for volume in volumes {
-            let size = volume["size"]
+            volume["size"]
                 .as_i64()
                 .filter(|size| *size >= 0)
                 .ok_or_else(|| unverified_because(format!("volume {} has no size", volume["volid"])))?;
-            let owner = api_id(&volume["vmid"]);
-            *provisioned.entry(owner).or_default() += size;
-        }
-        let mut committed = 0_i64;
-        for (owner, size) in &provisioned {
-            committed += match owner {
-                Some(id) if pool.guests.contains(id) => {
-                    (*size).max(leases.get(id).map_or(0, |lease| lease.disk_mib * MIB))
-                }
-                _ => *size,
-            };
-        }
-        for (id, leased) in leases {
-            if !provisioned.contains_key(&Some(id.clone())) {
-                committed += leased.disk_mib * MIB;
+            if let Some(owner) = api_id(&volume["vmid"]) {
+                placed.insert(owner);
             }
         }
+        let pending: i64 = leases
+            .iter()
+            .filter(|(id, _)| !placed.contains(*id))
+            .map(|(_, leased)| leased.disk_mib * MIB)
+            .sum();
+        let storage_floor = self.storage_floor.max(pool_size / 100 * self.storage_percent);
 
         let cpu_limit = threads * pool.vcpu_percent / 100;
         // A disk grow asks for no vCPUs, so CPU commitment cannot refuse it.
@@ -590,19 +598,20 @@ impl Capacity {
             ));
         }
         let memory_headroom = free.min(total - memory) - self.other_memory - request.memory_mib * MIB;
-        let storage_headroom = pool_free.min(pool_size - committed) - request.disk_mib * MIB;
+        let storage_headroom = pool_free - pending - request.disk_mib * MIB;
         let shape = match requested {
             Some(shape) => shape,
             None => Shape {
                 vcpus: threads.min(cpu_limit - vcpus).max(0),
                 memory_mib: ((memory_headroom - self.memory_floor) / MIB).max(0),
-                disk_mib: ((storage_headroom - self.storage_floor) / MIB / 1024 * 1024).max(0),
+                disk_mib: ((storage_headroom - storage_floor) / MIB / 1024 * 1024).max(0),
             },
         };
         Ok(Observation {
             shape,
             memory: memory_headroom,
             storage: storage_headroom,
+            storage_floor,
         })
     }
 }
@@ -622,6 +631,7 @@ mod tests {
             storage: "scoped".into(),
             memory_floor: 100 * MIB,
             storage_floor: 50 * MIB,
+            storage_percent: 10,
             other_memory: 50 * MIB,
             protected: BTreeSet::new(),
             node: String::new(),
@@ -656,6 +666,7 @@ mod tests {
             storage: "local-lvm".into(),
             memory_floor: 4 * GIB,
             storage_floor: 20 * GIB,
+            storage_percent: 10,
             other_memory: 0,
             protected: BTreeSet::from(["1942".to_owned()]),
             node: "node-a".into(),
@@ -701,9 +712,9 @@ mod tests {
         let seen = pool
             .measure_pool("node-a", &facts, rows, &store, &volumes, Some(shape(8, 16, 60)), &BTreeMap::new())
             .unwrap();
-        // Memory: min(48, 62 - 8 committed) - 16 = 32 GiB; storage: min(379, 389 - 48) - 60.
+        // Memory: min(48, 62 - 8 committed) - 16 = 32 GiB; storage: 379 physically free - 60.
         assert_eq!(seen.memory, 32 * GIB);
-        assert_eq!(seen.storage, 281 * GIB);
+        assert_eq!(seen.storage, 319 * GIB);
         assert!(pool.admit_request(&seen, shape(8, 16, 60), [0, 0]).is_ok());
         let error = pool.admit_request(&seen, shape(8, 16, 60), [30 * 1024, 0]).unwrap_err();
         assert_eq!(error.code(), "host_memory_headroom");
@@ -729,7 +740,8 @@ mod tests {
         let error = pool.admit_request(&seen, shape(8, 16, 60), [0, 0]).unwrap_err();
         assert_eq!(error.code(), "host_memory_headroom");
         assert!(error.reason().starts_with("node-a has 10240 MiB of memory free"), "{}", error.reason());
-        assert_eq!(seen.storage, (389 - 48 - 200 - 60) * GIB);
+        // The lease has no volume yet, so its whole disk is still to be written.
+        assert_eq!(seen.storage, (379 - 200 - 60) * GIB);
     }
 
     #[test]
@@ -747,7 +759,8 @@ mod tests {
             .unwrap();
         // 62 GiB less 4 + 4 + 8 committed leaves 46; the request takes 1.
         assert_eq!(seen.memory, 45 * GIB);
-        assert_eq!(seen.storage, (389 - 48 - 40 - 8) * GIB);
+        // The guest's disk already occupies what it uses of the free space.
+        assert_eq!(seen.storage, (379 - 8) * GIB);
     }
 
     #[test]
@@ -848,7 +861,7 @@ mod tests {
         let seen = pool
             .measure_pool("node-a", &facts, rows.clone(), &store, &volumes, Some(shape(8, 16, 60)), &BTreeMap::new())
             .unwrap();
-        assert_eq!(seen.storage, 281 * GIB);
+        assert_eq!(seen.storage, 319 * GIB);
         store["type"] = json!("dir");
         assert_eq!(
             pool.measure_pool("node-a", &facts, rows, &store, &volumes, None, &BTreeMap::new())
@@ -867,8 +880,66 @@ mod tests {
             .unwrap();
         assert_eq!(seen.shape.vcpus, 16);
         assert_eq!(seen.shape.memory_mib, (48 - 4) * 1024);
-        assert_eq!(seen.shape.disk_mib, (389 - 48 - 20) * 1024);
+        // 379 GiB free less the 10% floor of a 389 GiB pool, in whole GiB.
+        assert_eq!(seen.shape.disk_mib, 340 * 1024);
     }
+    #[test]
+    fn thin_storage_admits_against_physical_use_not_provisioned_size() {
+        let pool = pool_host();
+        let (facts, mut rows, mut store, mut volumes) = host();
+        // Guests provisioned at 600 GiB on a 389 GiB pool that has 200 GiB free.
+        rows.push(json!({"node":"node-a","vmid":3101,"status":"running","maxcpu":2,"maxmem":4 * GIB}));
+        volumes.push(json!({"volid":"local-lvm:vm-3101-disk-0","vmid":"3101","size":576 * GIB}));
+        store["avail"] = json!(200 * GIB);
+        let leases = BTreeMap::from([(
+            "3101".to_owned(),
+            Commitment { vcpus: 2, memory_mib: 4 * 1024, disk_mib: 576 * 1024 },
+        )]);
+        let seen = pool
+            .measure_pool("node-a", &facts, rows, &store, &volumes, Some(shape(2, 4, 60)), &leases)
+            .unwrap();
+        assert_eq!(seen.storage, 140 * GIB);
+        assert!(pool.admit_request(&seen, shape(2, 4, 60), [0, 0]).is_ok());
+    }
+
+    #[test]
+    fn the_storage_floor_grows_with_the_pool_so_thin_storage_cannot_run_out() {
+        let mut pool = pool_host();
+        let (facts, rows, mut store, volumes) = host();
+        store["avail"] = json!(90 * GIB);
+        let seen = pool
+            .measure_pool("node-a", &facts, rows.clone(), &store, &volumes, Some(shape(1, 1, 60)), &BTreeMap::new())
+            .unwrap();
+        // 30 GiB would remain, under the floor of 10% of 389 GiB.
+        assert_eq!(seen.storage, 30 * GIB);
+        let error = pool.admit_request(&seen, shape(1, 1, 60), [0, 0]).unwrap_err();
+        assert_eq!(error.code(), "host_storage_headroom");
+        assert_eq!(
+            error.reason(),
+            "node-a has 52326 MiB of disk free for leases, keeping 39833 MiB in reserve; the request needs 61440 MiB."
+        );
+        // A pool with no proportional floor keeps only the fixed reserve.
+        pool.storage_percent = 0;
+        let seen = pool
+            .measure_pool("node-a", &facts, rows, &store, &volumes, Some(shape(1, 1, 60)), &BTreeMap::new())
+            .unwrap();
+        assert!(pool.admit_request(&seen, shape(1, 1, 60), [0, 0]).is_ok());
+    }
+
+    #[test]
+    fn the_proportional_storage_floor_defaults_to_ten_percent() {
+        let config = json!({"storage":"local-lvm","minimum_memory_mib":4096,"minimum_storage_mib":20480,
+            "other_reserved_memory_mib":0,"protected_guest_ids":[1942]});
+        assert_eq!(Capacity::open(&config, "3100").unwrap().storage_percent, 10);
+        let mut set = config.clone();
+        set["minimum_storage_percent"] = json!(25);
+        assert_eq!(Capacity::open(&set, "3100").unwrap().storage_percent, 25);
+        for bad in [json!(51), json!(-1), json!("10")] {
+            set["minimum_storage_percent"] = bad.clone();
+            assert!(Capacity::open(&set, "3100").is_err(), "{bad}");
+        }
+    }
+
     #[test]
     fn a_disk_grow_is_checked_only_against_disk() {
         let pool = pool_host();

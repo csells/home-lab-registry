@@ -22,6 +22,10 @@ struct Args {
     record: Option<String>,
     #[arg(long, conflicts_with_all=["ca","token_file","registry_client","registry_config"])]
     session: Option<PathBuf>,
+    /// Launcher configuration that renews an expired task session. Defaults
+    /// to the installed launcher, ~/.config/home-lab/lab-lease/launcher.json.
+    #[arg(long, requires = "session")]
+    launcher: Option<PathBuf>,
     #[arg(long)]
     registry_client: Option<PathBuf>,
     #[arg(long)]
@@ -261,7 +265,19 @@ fn resolve(args: &Args) -> Result<(TaskClient, Option<PathBuf>), TaskError> {
             .duration_since(UNIX_EPOCH)
             .map_err(|_| error("System time is invalid"))?
             .as_secs_f64();
-        let session = TaskSession::load(path, now)?;
+        let launcher = match &args.launcher {
+            Some(launcher) => launcher.clone(),
+            None => std::env::var_os("HOME")
+                .map(PathBuf::from)
+                .unwrap_or_default()
+                .join(".config/home-lab/lab-lease/launcher.json"),
+        };
+        // The launcher is installed beside this client.
+        let prepare = std::env::current_exe()?.with_file_name(format!(
+            "lab-prepare-task{}",
+            std::env::consts::EXE_SUFFIX,
+        ));
+        let session = TaskSession::refreshed(path, now, &launcher, &prepare)?;
         let client = TaskClient::new(&session.endpoint, session.ca, session.token)?;
         return Ok((client, Some(session.identity)));
     }

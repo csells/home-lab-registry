@@ -86,3 +86,53 @@ fn task_cli_exposes_existing_routes_and_rejects_enrollment_bypass_before_connect
     assert_eq!(error["code"], "client_error");
     assert!(error["reason"].as_str().unwrap().contains("HTTPS"));
 }
+
+#[test]
+fn an_expired_session_is_refreshed_through_the_installed_launcher() {
+    use std::os::unix::fs::PermissionsExt;
+    let fixture = tempfile::tempdir().unwrap();
+    let root = fixture.path().canonicalize().unwrap().join("sessions");
+    let directory = root.join("task-7");
+    std::fs::create_dir_all(&directory).unwrap();
+    let path = directory.join("session.json");
+    std::fs::write(
+        &path,
+        r#"{"version":1,"endpoint":"https://allocator.example.invalid","expires_at":200}"#,
+    )
+    .unwrap();
+    let launcher = fixture.path().join("launcher.json");
+    std::fs::write(&launcher, json!({"task_sessions":root}).to_string()).unwrap();
+    // A stand-in for the installed launcher records its arguments and renews
+    // the manifest the way `lab-prepare-task --reuse` does.
+    let calls = fixture.path().join("calls");
+    let prepare = fixture.path().join("lab-prepare-task");
+    std::fs::write(
+        &prepare,
+        format!(
+            "#!/bin/sh\necho \"$@\" >> {calls}\nprintf '%s' '{{\"version\":1,\"endpoint\":\"https://allocator.example.invalid\",\"expires_at\":900}}' > {session}\n",
+            calls = calls.display(),
+            session = path.display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&prepare, std::fs::Permissions::from_mode(0o700)).unwrap();
+
+    // A live session is used as it is.
+    TaskSession::refreshed(&path, 100.0, &launcher, &prepare).unwrap();
+    assert!(!calls.exists());
+    // An expired one is renewed for the same task, then loaded.
+    let session = TaskSession::refreshed(&path, 205.0, &launcher, &prepare).unwrap();
+    assert_eq!(session.token, directory.join("task.token"));
+    assert_eq!(
+        std::fs::read_to_string(&calls).unwrap().trim(),
+        format!("{} task-7 --reuse", launcher.display())
+    );
+    // A launcher that manages a different session root is never asked.
+    std::fs::write(&launcher, json!({"task_sessions":fixture.path().join("other")}).to_string()).unwrap();
+    let error = TaskSession::refreshed(&path, 1000.0, &launcher, &prepare).err().unwrap();
+    assert!(error.to_string().contains("Reconnect through the launcher"), "{error}");
+    // Without an installed launcher the expiry is reported as before.
+    let missing = fixture.path().join("absent.json");
+    assert!(TaskSession::refreshed(&path, 1000.0, &missing, &prepare).is_err());
+    assert_eq!(std::fs::read_to_string(&calls).unwrap().lines().count(), 1);
+}
