@@ -388,6 +388,10 @@ pub(crate) fn configured_volumes(
         }
         let unreadable = || unverified_because(format!("the configuration of guest {id} on {node} could not be read"));
         let config = get(&format!("/nodes/{node}/{kind}/{id}/config")).map_err(|_| unreadable())?;
+        // A VM records its creation time in `meta`; a container does not.
+        let created = config["meta"].as_str().and_then(|meta| {
+            meta.split(',').find_map(|part| part.strip_prefix("ctime=")?.parse::<i64>().ok())
+        });
         for (key, value) in config.as_object().ok_or_else(unreadable)? {
             let disk = ["scsi", "virtio", "sata", "ide", "efidisk", "tpmstate", "rootfs", "mp", "unused"]
                 .iter()
@@ -409,7 +413,7 @@ pub(crate) fn configured_volumes(
                 })
                 .transpose()?
                 .unwrap_or(0);
-            volumes.push(json!({"volid":volume,"vmid":id,"size":size}));
+            volumes.push(json!({"volid":volume,"vmid":id,"size":size,"created":created}));
         }
     }
     Ok(volumes)
@@ -441,6 +445,62 @@ impl Capacity {
             })?;
         let volumes = configured_volumes(|route| api.audit(route), &api.node, &rows, &self.storage)?;
         self.measure_pool(&api.node, &facts, rows, &store, &volumes, requested, leases)
+    }
+
+    /// Reads what each unprotected guest on a pool host holds, for the
+    /// held-capacity review. Observation only.
+    pub fn observe_held(&self, api: &Proxmox) -> Result<Value, Rejected> {
+        let rows = as_list(
+            api.audit("/cluster/resources?type=vm")
+                .map_err(|_| unverified_because("the guest inventory could not be read"))?,
+        )
+        .map_err(|_| unverified_because("the guest inventory was not a list"))?;
+        let store = api
+            .audit(&format!("/nodes/{}/storage/{}/status", api.node, escape(&self.storage)))
+            .map_err(|_| {
+                unverified_because(format!("{} did not report storage {}", api.node, self.storage))
+            })?;
+        let volumes = configured_volumes(|route| api.audit(route), &api.node, &rows, &self.storage)?;
+        self.held_guests(&api.node, &rows, &store, &volumes)
+    }
+
+    fn held_guests(
+        &self,
+        node: &str,
+        rows: &[Value],
+        store: &Value,
+        volumes: &[Value],
+    ) -> Result<Value, Rejected> {
+        let pool = self.pool.as_ref().ok_or_else(unverified)?;
+        let fact = |value: &Value, name: &str| {
+            value
+                .as_i64()
+                .filter(|value| *value > 0)
+                .ok_or_else(|| unverified_because(format!("{node} reported no positive {name}")))
+        };
+        let total = fact(&store["total"], "storage size")?;
+        let free = fact(&store["avail"], "free storage")?;
+        let floor = self.storage_floor.max(total / 100 * self.storage_percent);
+        let mut guests = Vec::new();
+        for row in rows.iter().filter(|row| row["node"] == node) {
+            let Some(id) = api_id(&row["vmid"]) else {
+                return Err(unverified_because(format!("{node} lists a guest without a valid ID")));
+            };
+            if self.protected.contains(&id) || truthy(&row["template"]) {
+                continue;
+            }
+            let mine = volumes.iter().filter(|volume| api_id(&volume["vmid"]).as_ref() == Some(&id));
+            let disk: i64 = mine.clone().filter_map(|volume| volume["size"].as_i64()).sum();
+            let created = mine.filter_map(|volume| volume["created"].as_i64()).min();
+            let running = row["status"] == "running";
+            guests.push(json!({"id":id,"name":row["name"],"type":row["type"],"status":row["status"],
+                "pool":pool.guests.contains(&id),"vcpus":row["maxcpu"],
+                "memory_mib":row["maxmem"].as_i64().map(|bytes| bytes / MIB),
+                "used_memory_mib":row["mem"].as_i64().filter(|_| running).map(|bytes| bytes / MIB),
+                "disk_mib":disk / MIB,"created":created}));
+        }
+        Ok(json!({"node":node,"storage":{"total_mib":total / MIB,"free_mib":free / MIB,"floor_mib":floor / MIB},
+            "guests":guests}))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -938,6 +998,34 @@ mod tests {
             set["minimum_storage_percent"] = bad.clone();
             assert!(Capacity::open(&set, "3100").is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn held_capacity_lists_every_unprotected_guest_with_its_size_use_and_age() {
+        let pool = pool_host();
+        let (_, mut rows, store, mut volumes) = host();
+        rows[2]["template"] = json!(1);
+        rows.push(json!({"node":"node-a","vmid":3101,"type":"qemu","status":"running","maxcpu":4,
+            "maxmem":16 * GIB,"mem":2 * GIB}));
+        rows.push(json!({"node":"node-a","vmid":4130,"type":"qemu","status":"stopped","maxcpu":2,
+            "maxmem":6 * GIB,"mem":0}));
+        volumes.push(json!({"volid":"local-lvm:vm-3101-disk-0","vmid":"3101","size":64 * GIB,"created":1000}));
+        volumes.push(json!({"volid":"local-lvm:vm-4130-disk-0","vmid":"4130","size":4 * MIB,"created":900}));
+        volumes.push(json!({"volid":"local-lvm:vm-4130-disk-1","vmid":"4130","size":38 * GIB,"created":900}));
+        let held = pool.held_guests("node-a", &rows, &store, &volumes).unwrap();
+        assert_eq!(held["storage"], json!({"total_mib":389 * 1024,"free_mib":379 * 1024,"floor_mib":39833}));
+        // The protected guest and the template are not listed.
+        assert_eq!(
+            held["guests"],
+            json!([
+                {"id":"102","name":null,"type":null,"status":"running","pool":false,"vcpus":4,
+                 "memory_mib":4096,"used_memory_mib":null,"disk_mib":0,"created":null},
+                {"id":"3101","name":null,"type":"qemu","status":"running","pool":true,"vcpus":4,
+                 "memory_mib":16384,"used_memory_mib":2048,"disk_mib":65536,"created":1000},
+                {"id":"4130","name":null,"type":"qemu","status":"stopped","pool":false,"vcpus":2,
+                 "memory_mib":6144,"used_memory_mib":null,"disk_mib":38916,"created":900}
+            ])
+        );
     }
 
     #[test]

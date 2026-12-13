@@ -112,3 +112,19 @@ fn a_failed_stop_continues_when_the_guest_stopped_and_retries_only_a_release() {
         assert_eq!(phase.after_failed_stop(true), FailedStop::Preserve);
     }
 }
+
+#[test]
+fn a_lease_held_for_the_owners_review_outlives_its_deadline_until_the_hold_ends() {
+    let mut lease = Lifecycle {
+        phase: LeasePhase::Ready,
+        reclaim_on_expiry: true,
+        deadline: 100.0,
+        owner_hold: Some("running"),
+        reviewer_hold: None,
+    };
+    // Days past its deadline, a lease awaiting review keeps running.
+    assert_eq!(lease.advance(100.0 + 7.0 * 86400.0, 20.0), ReclaimAction::Wait);
+    // Clearing the hold when the review ends lets expiry reclaim it.
+    lease.owner_hold = None;
+    assert_eq!(lease.advance(100.0 + 7.0 * 86400.0, 20.0), ReclaimAction::Discard);
+}

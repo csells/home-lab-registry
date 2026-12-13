@@ -228,6 +228,16 @@ impl Controller {
     }
 
     pub fn review(&self, before: Option<&str>, scope: &str) -> Result<Value, Rejected> {
+        if scope == "held" {
+            if before.is_some() {
+                return Err(Rejected::new(
+                    "invalid_cursor",
+                    "Held capacity cannot be paginated.",
+                    400,
+                ));
+            }
+            return self.held_capacity();
+        }
         if scope == "inventory" {
             if before.is_some() {
                 return Err(Rejected::new(
@@ -257,6 +267,62 @@ impl Controller {
         let result = crate::review::review_snapshot(&read, before, scope, now())?;
         read.commit()?;
         Ok(result)
+    }
+
+    /// Capacity held on the pool hosts by overdue leases, guests outside
+    /// the pools and leases far larger than their use. Observation only.
+    fn held_capacity(&self) -> Result<Value, Rejected> {
+        let mut leases = Vec::new();
+        {
+            let mut query = self.database().prepare(
+                "SELECT id,task,owner,phase,deadline,hold_mode,hold_reason,reviewer_hold,
+                        reviewer_reason,slot_id,requirements,allocated_disk_mib
+                 FROM lease WHERE phase!='released' ORDER BY rowid",
+            )?;
+            let mut rows = query.query([])?;
+            while let Some(row) = rows.next()? {
+                let slot_id: String = row.get(9)?;
+                let Some(slot) = self.slots.get(&slot_id) else {
+                    continue;
+                };
+                let requirements: Value =
+                    serde_json::from_str(&row.get::<_, String>(10)?).unwrap_or_default();
+                let disk = requirements["disk_mib"]
+                    .as_i64()
+                    .max(row.get::<_, Option<i64>>(11)?);
+                leases.push(json!({"id":row.get::<_, String>(0)?,"task":row.get::<_, String>(1)?,
+                    "owner":row.get::<_, String>(2)?,"phase":row.get::<_, String>(3)?,
+                    "deadline":row.get::<_, f64>(4)?,"hold_mode":row.get::<_, Option<String>>(5)?,
+                    "hold_reason":row.get::<_, Option<String>>(6)?,
+                    "reviewer_hold":row.get::<_, Option<String>>(7)?,
+                    "reviewer_reason":row.get::<_, Option<String>>(8)?,
+                    "pool":slot.pool.as_deref().unwrap_or(&slot_id),"node":slot.node,"guest":slot.guest_id,
+                    "vcpus":requirements["vcpus"],"memory_mib":requirements["memory_mib"],"disk_mib":disk}));
+            }
+        }
+        let mut hosts = Vec::new();
+        let mut nodes = BTreeSet::new();
+        for (id, slot) in &self.slots {
+            if slot.pool.is_none() || slot.kind != ProviderKind::Dynamic || !nodes.insert(slot.node.clone()) {
+                continue;
+            }
+            let pools = self
+                .slots
+                .values()
+                .filter(|other| other.node == slot.node)
+                .filter_map(|other| other.pool.clone())
+                .collect::<BTreeSet<_>>();
+            hosts.push(
+                match self.provider.call(json!({"action":"held-capacity","slot_id":id})) {
+                    Ok(mut host) => {
+                        host["pools"] = json!(pools);
+                        host
+                    }
+                    Err(error) => json!({"node":slot.node,"pools":pools,"error":error.reason()}),
+                },
+            );
+        }
+        Ok(crate::held::report(&leases, &hosts, now()))
     }
 
     pub(crate) fn slot(&self, row: &Value) -> Result<&Slot, Rejected> {

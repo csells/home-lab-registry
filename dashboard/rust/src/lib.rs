@@ -1,6 +1,7 @@
 mod backup_browser;
 mod catalog;
 mod guests;
+mod held;
 mod reconcile;
 mod runtime;
 mod terminal;
@@ -257,6 +258,17 @@ async fn handle(State(dashboard): State<Dashboard>, request: Request) -> Respons
                 before.as_deref(),
             )
             .await;
+            let data = match data {
+                Ok(mut value) if scope == "held" => {
+                    let nodes = upstream::lease_nodes(&dashboard.private.join("lease-review.json"))
+                        .await
+                        .unwrap_or_default();
+                    let machines = dashboard.shared.latest.borrow().machines.clone();
+                    held::annotate(&mut value, &machines, &nodes);
+                    Ok(value)
+                }
+                other => other,
+            };
             match data {
                 Ok(value) => json_response(Json(value).into_response()),
                 Err(reason) => {

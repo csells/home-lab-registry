@@ -624,6 +624,12 @@ impl ProviderSlot {
                 }
                 Ok(self.offers(self.observe(true, true, None, None, request)?.shape))
             }
+            "held-capacity" => match &self.worker {
+                Worker::Linux(host) if host.capacity.pool.is_some() => {
+                    host.capacity.observe_held(&host.api)
+                }
+                _ => Err(unknown_action()),
+            },
             "enrollment-check" => {
                 match &self.worker {
                     Worker::Linux(host) => host.idle(None, request)?,

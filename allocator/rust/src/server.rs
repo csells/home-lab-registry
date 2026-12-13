@@ -28,6 +28,7 @@ pub use lifecycle::{FailedStop, LeasePhase, Lifecycle, ReclaimAction};
 mod journal;
 pub use journal::{Intent, LeaseJournal};
 mod review;
+mod held;
 pub use review::{GuestScope, lease_inventory, lease_review};
 mod ledger;
 mod ledger_schema;
