@@ -365,7 +365,85 @@ def capture(root: Path, output: Path, rules: dict, previous: dict | None = None,
     return manifest
 
 
-def verify(root: Path, *, scratch: Path | None = None) -> None:
+REPORT_TYPES = {"agent_profiles": list, "gas_city_observe_paths": list, "native_retention": dict,
+                "server_provider_threads": dict, "worker_runs": dict}
+COVERAGE_METRICS = REPORT_TYPES.keys()
+ROLE_REPORTS = {
+    "cli": {"agent_profiles", "native_retention"},
+    "bb": {"server_provider_threads"},
+    "worker": {"worker_runs"},
+}
+
+
+def required_reports(source):
+    role = source.get("coverage_role")
+    required = set(source.get("required_coverage", []))
+    if role is not None:
+        if role not in ROLE_REPORTS:
+            raise ValueError("Unknown producer coverage role")
+        required.update(ROLE_REPORTS[role])
+    if required - COVERAGE_METRICS:
+        raise ValueError("Unknown required producer coverage metric")
+    return required
+
+
+def coverage_problems(source, manifest):
+    """Producer warnings are independent of archive byte integrity."""
+    name = source["id"]
+    problems = []
+    coverage = {key: value for key, value in manifest.get("coverage", {}).items()
+                if key in COVERAGE_METRICS and value is not None}
+    for key, value in coverage.items():
+        if not isinstance(value, REPORT_TYPES[key]):
+            raise ValueError(f"Invalid {key} coverage report")
+    required = required_reports(source)
+    for metric in sorted(required):
+        if coverage.get(metric) is None:
+            problems.append(f"{name} has no {metric} coverage report")
+    if any(profile["status"] in ("inaccessible", "symlink") for profile in coverage.get("agent_profiles", [])):
+        problems.append(f"{name} has inaccessible agent profiles")
+    if any(not location["enrolled"] for location in coverage.get("gas_city_observe_paths", [])):
+        problems.append(f"{name} has unenrolled Gas City transcript directories")
+    if "enrolled_provider_ids" in source:
+        if "server_provider_threads" not in coverage and "server_provider_threads" not in required:
+            problems.append(f"{name} has no provider inventory")
+        elif set(coverage.get("server_provider_threads", {})) - set(source["enrolled_provider_ids"]):
+            problems.append(f"{name} has unenrolled providers")
+    retention = coverage.get("native_retention")
+    if retention is not None:
+        if not retention["present"]:
+            problems.append(f"{name} native retention spool is missing")
+        if retention["free_bytes"] < retention["minimum_free_bytes"]:
+            problems.append(f"{name} native retention spool is below its free-space threshold")
+        gaps = sum(row["status"] != "continuous" for row in retention["journals"].values())
+        if gaps:
+            problems.append(f"{name} has {gaps} native journals with unverified continuity")
+        interrupted = sum((row["watermark"] or {}).get("unfinished_hooks", 0)
+                          for row in retention["journals"].values())
+        incomplete = sum((row["watermark"] or {}).get("incomplete_observations", 0)
+                         for row in retention["journals"].values())
+        if interrupted or incomplete:
+            problems.append(f"{name} has {interrupted} unfinished hooks and {incomplete} incomplete native observations")
+    runs = coverage.get("worker_runs", {})
+    partial = sum(run["status"] != "sealed" for run in runs.values())
+    if partial:
+        problems.append(f"{name} has {partial} incomplete worker journals")
+    if manifest.get("deferred"):
+        problems.append(f"{name} has deferred inputs")
+    if manifest.get("missing_attachments"):
+        problems.append(f"{name} has {manifest['missing_attachments']} missing attachments")
+    return problems
+
+
+def require_space(directory, reserve, additional=0):
+    """Check the operator's reserve before a known allocation."""
+    if type(reserve) is not int or reserve < 0:
+        raise ValueError("Invalid free-space reserve")
+    if reserve and shutil.disk_usage(directory).free < reserve + additional:
+        raise ValueError("Archive write would breach the free-space reserve")
+
+
+def verify(root: Path, *, scratch: Path | None = None, reserve=0) -> None:
     if (root / "manifest.json").is_symlink():
         raise ValueError("The manifest must be a regular file")
     manifest = json.loads((root / "manifest.json").read_bytes())
@@ -421,6 +499,9 @@ def verify(root: Path, *, scratch: Path | None = None) -> None:
         # Opening a WAL store may create shared-memory files. Use a scratch copy.
         with tempfile.TemporaryDirectory(dir=scratch, prefix="sqlite-check-") as directory:
             target = Path(directory) / rel.name
+            size = sum(entries[p]["bytes"] for p in (rel, Path(f"{rel}-wal"), Path(f"{rel}-journal"))
+                       if p in entries)
+            require_space(directory, reserve, size)
             shutil.copyfile(root / rel, target)
             for suffix in ("-wal", "-journal"):
                 journal = Path(f"{rel}{suffix}")

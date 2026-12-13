@@ -27,7 +27,15 @@ Each line includes `path`, `hash`, `bytes`, `stamp`, `origin`, `snapshot` and `m
 
 Group by machine, provider and session identity when counting sessions. A singleton filename and a later directory can represent the same ID. Check identity across mirrors and projections before combining conversations. Deduplicate repeated captures and overlapping messages on evidence. Large files can exceed a gigabyte. Stream records, bound output and check parsing failures. For a broad question, inspect less common producers too, trace aliases and account for unresolved records. Keep a short record of which producers you actually examined, including those where you found no usable evidence. A file inventory by itself cannot show what the sessions contain. Prefer direct evidence from the conversation where work happened, even if another provider recaps it. If sampling, describe the selection and what it might miss.
 
-For an index census, page `search 'mime:*'` using `--offset` plus the number of results already returned. Check unique paths against the total. The first page can be dominated by a single provider. For a negative finding, describe the actual search and scan scope, known capture gaps and relevant time boundaries.
+For an index census, page `search 'mime:*'` using `--offset` plus the number of results already returned. Check unique paths against the total. Compare the search response's `providers` with `inventory --summary`. A provider can have native files outside the index, or an indexed file with no requests. Inspect relevant hits beyond the first page without changing the search terms.
+
+```sh
+python3 "$client" search "$query" | jq '{total, providers}'
+# Use a key from providers and page this subset independently.
+python3 "$client" search "$query" --provider "$provider"
+```
+
+For a negative finding, describe the actual search and scan scope, known capture gaps and relevant time boundaries. When a request appears elsewhere as a quote, check whether the second file records it as a request, a tool result or a recap. Compare event times and surrounding context before counting it again.
 
 ## Finding evidence in large files
 

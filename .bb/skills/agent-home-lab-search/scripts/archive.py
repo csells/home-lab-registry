@@ -108,12 +108,35 @@ def linked(result, offset, url=None, collection=None):
             query = urlencode(dict(collection=collection, path=path, pin=pin, file="1"))
             link = url._replace(fragment="backups?" + query).geturl()
         hits.append(dict(path=path, pin=pin, bytes=entry.get("bytes"), url=link))
-    return dict(total=result["total"], offset=offset, entries=hits)
+    reply = dict(total=result["total"], offset=offset)
+    if "providers" in result:
+        reply["providers"] = result["providers"]
+    if "provider" in result:
+        reply["provider"] = result["provider"]
+    return dict(reply, entries=hits)
+
+
+def search_page(result, args):
+    # Trim one server page without changing query totals or provider counts.
+    result["entries"] = result["entries"][:args.limit]
+    end = args.offset + len(result["entries"])
+    result["next_offset"] = end if result["entries"] and end < result["total"] else None
+    if args.provider and not result["total"]:
+        result["hint"] = "No matches for that exact provider. Check providers and inventory --summary."
+    elif not result["total"] and '"' in args.query:
+        result["hint"] = ("JSON escapes can change word boundaries. Try a shorter fragment, "
+                          "then check the literal in native files with exec rg -ilF.")
+    return result
 
 
 def local(args):
     command, expiry = operator()
     call = [str(command), *sys.argv[1:]]
+    if args.op == "search":
+        call = [str(command), "search", "--path", args.path, "--offset", str(args.offset)]
+        if args.provider is not None:
+            call.extend(["--provider", args.provider])
+        call.extend(["--", args.query])
     if args.op == "inventory":
         script = Path(__file__).with_name("inventory.py").read_text()
         os.execv(command, [str(command), "exec", "python3", "-I", "-c", script, json.dumps(vars(args))])
@@ -130,6 +153,10 @@ def local(args):
     if reply.returncode:
         sys.exit(f"Local archive {args.op} failed (exit {reply.returncode}). No fallback was attempted.")
     result = json.loads(reply.stdout)
+    if args.op == "search" and args.provider is not None:
+        if (result.get("provider") != args.provider or "providers" not in result
+                or result["providers"].get(args.provider, 0) != result["total"]):
+            raise ValueError("The local reader did not confirm the provider filter.")
     if args.op == "status" and expiry is None:
         observed = result["last_observed"]
         if "review_only" in observed:
@@ -145,6 +172,8 @@ def local(args):
             print("Dashboard citation metadata unavailable. Use the path and pin.", file=sys.stderr)
             url = collection = None
         result = linked(result, getattr(args, "offset", 0), url, collection)
+        if args.op == "search":
+            result = search_page(result, args)
     print(json.dumps(dict(result, archive="local-review" if expiry else "local-production",
                           lease_expiry=expiry)))
 
@@ -157,7 +186,9 @@ def main():
     search = ops.add_parser("search", help="Search all retained machines and agents by default")
     search.add_argument("query")
     search.add_argument("--path", default="/")
+    search.add_argument("--provider", help="Restrict local matches to one provider across machines")
     search.add_argument("--offset", type=int, default=0)
+    search.add_argument("--limit", type=int, help="Show at most this many hits from one page")
     read = ops.add_parser("read", help="Write the complete verified session to stdout")
     read.add_argument("path")
     read.add_argument("pin")
@@ -179,6 +210,8 @@ def main():
     shell = ops.add_parser("exec", help="Run a command as the archive reader in the current generation")
     shell.add_argument("command", nargs=argparse.REMAINDER)
     args = parser.parse_args()
+    if args.op == "search" and args.limit is not None and args.limit < 1:
+        parser.error("Use a positive search limit.")
     if args.op == "cite":
         if args.stdin and (args.path or args.pin):
             parser.error("Use --stdin alone for a citation batch.")
@@ -186,6 +219,8 @@ def main():
             parser.error("Expected both path and pin, or --stdin.")
     if not args.production:
         return local(args)
+    if args.op == "search" and args.provider is not None:
+        parser.error("The encrypted dashboard route supports --path, not --provider.")
     if args.op not in ("search", "read"):
         parser.error("Production supports search and read only.")
     if not args.path.startswith("/"):
@@ -217,7 +252,7 @@ def main():
             shutil.copyfileobj(reply, sys.stdout.buffer)
             return
         result = json.load(reply)
-    print(json.dumps(linked(result, args.offset, url, collection)))
+    print(json.dumps(search_page(linked(result, args.offset, url, collection), args)))
 
 
 if __name__ == "__main__":

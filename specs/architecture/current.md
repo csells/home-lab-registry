@@ -1,8 +1,10 @@
 # Current home-lab architecture
 
-Reconciled 2026-12-12 UTC against main, production release `4c6b4959`
-and the separate local archive review. The registry holds current
-inventory, access references and operational evidence.
+The platform sections describe this branch's December 12 baseline
+through release `4c6b4959`. The live registry identifies the newer
+platform release `b1babbda` from main. Its allocator changes are separate
+from the local archive candidate reviewed here on December 13 UTC.
+Use the registry for current inventory, access and operational evidence.
 
 The [vision](../vision/home-lab.md) describes intended outcomes. The
 archived [environment leasing plan](../plans/archive/0001-renewable-test-environments.md)
@@ -201,7 +203,7 @@ change delivery, native event sources and coverage beyond hypervisor guests.
 
 ## Environment allocator
 
-One durable SQLite ledger governs provider slots. Production offers two
+One durable SQLite ledger governs provider slots. The December 12 baseline offered two
 Proxmox host pools and a prepared Tart Xcode slot. On December 12 the
 operator retired a pool and the fixed primary slot, then verified a
 replacement pool on existing thin storage. The allocator still
@@ -222,7 +224,7 @@ no reservation credential: the owner decided on 2026-12-06 to issue one only
 when a workflow needs it, and staging verified reservations by pool name. This replaced, on 2026-12-06, single-guest dynamic slots
 capped by a configured maximum, which refused requests while hosts sat idle.
 
-Every pool clones one versioned lease image: the upstream Debian cloud image
+The Debian pools clone one versioned lease image: the upstream Debian cloud image
 plus the guest agent, the task account and its private workspace, SSH that
 reads only the allocator-written task key, the disk-growth helper, Docker with
 buildx and passwordless sudo for the task user. Host keys and machine identity
@@ -382,24 +384,60 @@ the index, retained 16,795 entries and added one. Since December 12 the staging 
 receipts to the parent, profiles and reference. New local identities retain
 member names even for a single changed file. Repeated publication can reuse
 verified inode signatures. Scrubs and pinned reads still hash content.
-The [operator](../../backup/archive_operator.py) and [status reader](../../backup/archive_status.py)
-expose separate capture, index and verified restore state. Single and batch
+The [operator](../../backup/archive_operator.py) invokes a fixed
+[metadata query](../../backup/archive_query.py) for status, lists and searches.
+The separate reader handles pinned files and in-place analysis without
+access to the private writer directory. The [status reader](../../backup/archive_status.py)
+exposes separate capture, index and verified restore state. Single and batch
 citations read one generation's manifest. The [inventory](../../.bb/skills/agent-home-lab-search/scripts/inventory.py)
 reports paths, pins and ties from the manifest. Agents inspect native files
 and neighboring records directly. This replaced the normalized turn reader
 on December 12 because role alone lost evidence of automated authorship.
 The staging writer can seed incremental collection from the latest
 imported fleet receipt, checking the source scopes and manifest digests.
-The [health job](../../backup/archive_health.py) checks receipt age,
-coverage, space and protection separately. The staged dashboard reads
+The scheduled writer resumes interrupted publication before requesting
+fresh source changes in the same run. Native streams retain their
+source-specific member names in search. The [health job](../../backup/archive_health.py)
+compares [stream pins](../../backup/archive_coverage.py) with the locator
+and reports source metrics, receipt age, space and protection separately.
+The scheduled check requires explicit producer reporting policies and
+flags a daily attempt left unfinished before receipt creation. The
+[alert wrapper](../../backup/exporters/archive_alert.py) can classify local
+failures and suppress repeated submissions. Controller checkpoint commands
+check the local writer's registry service before exposing a generation.
+
+The local staging [index writer](../../backup/latest_search.py) now builds
+separate Recoll indexes for changed inputs. One SQLite transaction switches
+the active indexes and the visible pins. A single Recoll query ranks
+hits across all indexes. The locator filters superseded paths before
+paging. A changed segment's surviving members are verified and repacked.
+The original database remains available throughout. Its hidden postings
+can still affect term statistics. The [staging comparison](../research/2026-12-12-local-archive.md#segmented-index-updates)
+measured write cost and tested consolidation and rollback in scratch.
+The [replay test](../../backup/test_segmented_index.py) checks that
+`publish_latest` preserves survivors of partial replacements and all
+public pins through consolidation. A larger flush setting applies only
+to new segments in staging. Repeated update costs, score drift and
+consolidation on permanent storage remain unverified.
+
+The [complete recovery stream](../../backup/archive_payload.py) adds
+original receipt inputs and library objects by digest. A [local restore](../../backup/restore_local_archive.py)
+recreated a sampled archive and accepted a subsequent incremental update.
+The [full local drill](../research/2026-12-12-local-archive.md#segmented-index-updates)
+verified 22,042 payloads and reconstructed 66,122 observations using
+same-volume links. The checkpoint includes the active change indexes. Earlier Drive-only inputs remain outside that recovery stream.
+The staged dashboard reads
 native files through the same authenticated browser protocol. The client
 keeps the leased route until the permanent index record identifies the
 fixed, digest-checked operator installation and local dashboard reader.
 A separate [storage drill](../research/2026-12-12-local-archive.md#december-12-storage-measurements)
 used Xapian compaction with stable document IDs and transparent Btrfs
 compression. The [probe](../../backup/qualify_archive_space.py) checks
-object hashes and models block reuse. Query order and historical links
-survived on the scratch copy. The working review still uses ext4.
+object hashes and models block reuse. The [client and storage drill](../research/2026-12-12-local-archive.md#compressed-client-and-block-sharing)
+verified ranked results, pinned reads, native analysis, historical links
+and reconstruction on a compressed copy. The [compressed update trials](../research/2026-12-12-local-archive.md#compressed-index-updates)
+verified ordered search after pruning and reopening a compacted checkpoint.
+Block sharing was measured offline. The working review still uses ext4.
 Unattended collection and independent encrypted recovery of the local
 format remain open.
 
@@ -409,8 +447,12 @@ transcript-only sessions. Other members remain accessible by pin. The
 [query adapter](../../backup/archive_index.py) records each Recoll location's
 first position, filters the folder and orders hits by that position before
 paging. Paths break ties for files sharing one location. Ordinary folder
-listings remain alphabetical. The [order check](../../backup/qualify_search_order.py)
-compares the returned path and pin sequences with Recoll directly.
+listings remain alphabetical. Local search reports file counts by provider
+across all matching paths before paging. A provider filter selects a
+subsequence of that same ranking across machines. The
+[order check](../../backup/qualify_search_order.py) compares the returned
+paths, pins and counts with Recoll. The [client check](../../backup/qualify_archive_client.py)
+reads verified files from providers beyond the first page.
 
 The existing production release still keeps the newest
 Codex projection and rendered transcript alongside the native rollout. Claude

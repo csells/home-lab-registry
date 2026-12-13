@@ -31,10 +31,28 @@ NATIVE_RULES = [
     ("pi", rf"(?:.*/)?(?:\.pi/agent/sessions|pi-bridge-sessions)/(?:.*/)?(?:[^/]+_)?(?P<id>{UUID})\.jsonl", "session.jsonl"),
     ("spork", rf"(?:.*/)?spork/bridge-data/(?P<id>spork_{UUID})\.json", "session.json"),
     ("claude-code", rf"(?:.*/)?projects/[^/]+/(?P<id>{UUID})/(?P<member>(?:subagents|workflows|tool-results)/.+)", None),
-    ("vscode-chat", rf"(?:.*/)?emptyWindowChatSessions/(?P<id>{UUID})\.(?P<member>json|jsonl)", None),
+    ("vscode-chat", rf"(?:.*/)?(?:emptyWindow|transferred)ChatSessions/(?P<id>{UUID})\.(?P<member>json|jsonl)", None),
     ("copilot", r"(?:.*/)?\.copilot/session-state/(?P<id>[^/]+)/(?P<member>events\.jsonl)", None),
 ]
 BB_RULES = [("bb", r"(?P<id>thr_[A-Za-z0-9_-]+)/(?P<member>.+)", None)]
+
+
+def primary_stream(provider, identity, leaf):
+    """Native discovery members, relative to one captured session folder."""
+    if provider == "goose":
+        return leaf == identity + ".jsonl"
+    if provider in {"claude-code", "codex", "pi"}:
+        return (leaf.endswith(".jsonl") and Path(leaf).name != "hooks.jsonl"
+                and ("/" not in leaf or leaf.startswith(("streams/", "subagents/"))))
+    return leaf in {
+        "bb": {"events.json"},
+        "gas-city": {"raw.json"},
+        "worker-recorder": {"records.jsonl"},
+        "spork": {"session.json"},
+        "vscode-chat": {"session.json", "session.jsonl"},
+        "copilot": {"events.jsonl"},
+        "pi-worker": {"events.jsonl"},
+    }.get(provider, {"messages.jsonl"})
 
 
 def digest(path):

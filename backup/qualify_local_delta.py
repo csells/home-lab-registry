@@ -7,7 +7,29 @@ import sys
 import tempfile
 
 from index_archive_receipts import file_digest, raw_members
-from latest_search import select_latest
+from latest_search import search_members, select_latest
+
+
+def qualify_folder(row, profiles, library):
+    machine, provider = row["path"].split("/")[1:3]
+    profile = next(p for p in profiles.values() if p["kind"] == "native" and p["machine"] == machine)
+    name = row["member"].lstrip("/")
+    if ".." in Path(name).parts:
+        raise ValueError("Invalid source member")
+    with tempfile.TemporaryDirectory() as directory:
+        base = Path(directory)
+        target = base / name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(library / "objects" / row["hash"], target)
+        if file_digest(target) != row["hash"]:
+            raise ValueError("Member digest mismatch")
+        batch = dict(files=[dict(path=name, sha256=row["hash"])])
+        (mapped,) = raw_members(profile, batch, Path("/"), {}, base, local_days={})
+        path, member, pin = mapped
+        candidate = dict(row, path=path, member=member, hash=pin, local_capture=True)
+        if (path.split("/")[2] != provider or "/current/" not in path
+                or list(search_members([candidate])) != [candidate]):
+            raise ValueError(f"New {provider} session lost from search")
 
 
 def qualify(config):
@@ -15,12 +37,20 @@ def qualify(config):
     profiles = json.loads((work / "profiles.json").read_bytes())
     library = Path(config["library"])
     groups = defaultdict(lambda: defaultdict(list))
+    folders = {}
     with (library / "current/manifest.jsonl").open() as manifest:
         for line in manifest:
             row = json.loads(line)
+            provider = row["path"].split("/")[2]
+            if provider in {"spork", "vscode-chat", "copilot", "pi-worker"} and row["bytes"]:
+                if provider != "pi-worker" or row["member"].endswith("/events.jsonl"):
+                    folders.setdefault(provider, row)
             if "goose/sessions/" in row["member"]:
                 identity, leaf = row["member"].split("goose/sessions/")[1].split("/", 1)
                 groups[identity][leaf].append(row)
+    for row in folders.values():
+        qualify_folder(row, profiles, library)
+    print("Verified first-seen folder layouts:", sorted(folders))
     tested = 0
     for identity, leaves in groups.items():
         versions = sorted(leaves["transcript.md"], key=lambda r: r["stamp"])

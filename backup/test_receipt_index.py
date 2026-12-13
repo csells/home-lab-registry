@@ -1,15 +1,27 @@
 import hashlib
+from contextlib import closing
 import sqlite3
 import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+from exporters.session_tree import primary_stream
 from index_archive_receipts import index_rows, raw_members
 from latest_search import publish_latest, search_members, select_latest
 
 
 class ReceiptIndexTests(unittest.TestCase):
+    def test_native_folder_discovery_members(self):
+        for provider, leaf in (("pi-worker", "events.jsonl"), ("copilot", "events.jsonl"),
+                               ("spork", "session.json"), ("vscode-chat", "session.json"),
+                               ("vscode-chat", "session.jsonl")):
+            with self.subTest(provider=provider, leaf=leaf):
+                self.assertTrue(primary_stream(provider, None, leaf))
+                self.assertFalse(primary_stream(provider, None, "launch.json"))
+                self.assertFalse(primary_stream(provider, None, "exit.json"))
+        self.assertFalse(primary_stream("claude-code", None, "subagents/child/hooks.jsonl"))
+
     def test_claude_tool_result_preserves_the_native_session(self):
         identity = "12345678-1234-1234-1234-123456789abc"
         name = f".claude/projects/project/{identity}/tool-results/result.txt"
@@ -114,7 +126,7 @@ class ReceiptIndexTests(unittest.TestCase):
                 publish_latest(db, conf, root)
                 publish_latest(db, conf, root)
             self.assertEqual(postings, {new})
-            with sqlite3.connect(db) as conn:
+            with closing(sqlite3.connect(db)) as conn:
                 self.assertEqual(conn.execute("SELECT hash FROM search_files").fetchall(), [(pins[1],)])
                 self.assertEqual({r[0] for r in conn.execute("SELECT hash FROM files")}, set(pins))
 

@@ -99,6 +99,17 @@ def qualify(config, database, objects, *, exhaust=False):
         shutil.copytree(objects, library / "objects")
         publish(library, work / "locations.db", work / "mount")
         cfg = dict(config, work=str(work), library=str(library))
+        # Simulate lost enrollment in the private copy. Failure occurs before
+        # any pending receipt exists, while the last published view is usable.
+        before = (library / "current").resolve(strict=True)
+        refuse(lambda: run(dict(cfg, sources=[]), "daily"), "distinct capture sources")
+        attempt = work / "daily-in-progress.json"
+        if not attempt.exists() or (work / "pending").exists() or (library / "current").resolve() != before:
+            raise AssertionError("Early collection failure was hidden or changed the previous view")
+        run(cfg, "daily")
+        if attempt.exists():
+            raise AssertionError("Successful daily capture did not resolve the failed attempt")
+        print("Verified early failure detection and daily recovery")
         for statement in ("receipt = checked", "share_members(", "clone(candidate,", "save(work /", "pending.rename("):
             interrupt(cfg, statement)
             key = (work / "pending/id").read_text()

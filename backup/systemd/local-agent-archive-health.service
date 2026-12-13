@@ -10,4 +10,4 @@ WorkingDirectory=/opt/agent-conversation-archive
 UMask=0077
 NoNewPrivileges=yes
 PrivateTmp=yes
-ExecStart=/usr/bin/python3 -B archive_health.py /etc/agent-conversation-archive/local.json
+ExecStart=/usr/bin/python3 -B archive_health.py /etc/agent-conversation-archive/local.json --scheduled

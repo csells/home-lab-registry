@@ -22,7 +22,7 @@ deployment configuration. Use the deployed contract identified by the live regis
   the platform release section of `specs/architecture/current.md`. The plans
   index links prior delivery and rollback evidence.
 
-For retained agent sessions, use the project-scoped [agent-home-lab-search skill](.bb/skills/agent-home-lab-search/SKILL.md). BB, Claude Code and Codex share its instructions.
+For past agent work, start with the project-scoped [agent-home-lab-search skill](.bb/skills/agent-home-lab-search/SKILL.md), including when working inside BB. Search the whole archive unless the question narrows its scope. Check native evidence across relevant providers and count mirrored conversations once. Use the BB CLI for current thread state and BB operations. Explain any outside source needed to fill an archive gap.
 
 ## Execution and verification
 

@@ -1,6 +1,9 @@
 # Local archive qualification on December 12, 2026
 
-See [plan 0013](../plans/0013-local-agent-archive.md) for open work. Results below cover different staged generations. The final native search used 5,729 files. Earlier experiments used a wider selection and a turn decoder that has since been removed.
+See [plan 0013](../plans/0013-local-agent-archive.md) for open work.
+Results below cover different staged generations. The first native
+selection of 5,729 files missed independent streams. Earlier experiments
+used a wider selection and a turn decoder that has since been removed.
 
 ## Decision
 
@@ -75,6 +78,489 @@ modeled cost of all retained SQLite inputs from 6.39 to 1.83 GiB.
 
 - [x] Compare the block model with actual compressed filesystem usage on
   the staged corpus and verify ranked search.
+
+### Compressed client and block sharing
+
+A fresh scratch guest compacted a copy of the existing index without
+renumbering documents. Xapian reported no errors and all four comparisons
+matched in order. The copy took about 22 minutes to compact on this
+loop device. The experiment used Btrfs with forced Zstandard level 1
+compression and single data and metadata profiles. Btrfs reported the
+following usage after synchronizing writes, including metadata.
+
+| Step | GiB used | Additional GiB saved |
+| --- | ---: | ---: |
+| Compact index with the full working tree | 27.35 | |
+| Share equal extents across nine SQLite files | 27.08 | 0.27 |
+| Also share equal extents in the object store | 23.31 | 3.77 |
+
+The earlier 27.54 GiB measurement included an index write experiment.
+These figures exclude the OS, old rollback material, temporary working
+space and encrypted backups. The sparse image occupied 23.35 GiB after
+trim. A hosting pool may reclaim space later than the guest.
+
+With the original review endpoint restored, the isolated copy ran
+`duperemove` 0.11.2 with read-only file opens and 128 KiB blocks.
+The two passes took about 16 and 75 seconds. Scrub reported no errors.
+The before and after checks verified 21,543 objects including a prompt
+source, 23,755 path-and-digest pairs, 65,292 observations and 5,186
+original inputs. Reconstruction reproduced the manifest and checked
+19 checkpoint members. The 30 unmapped inputs remained available.
+This exercise ended at the backup boundary.
+
+The project skill discovered the compressed review through the registry
+both before and after sharing blocks. The reader confirmed the mounted
+filesystem and compression settings. Nine searches matched the original
+review on totals, providers and the first 50 ranked entries including
+pins and links. Six client checks and four reader checks passed in both
+configurations. Native request comparisons agreed. The original review
+route was restored and verified. The scratch guest and disk were removed.
+
+Use compaction and transparent compression as the sizing baseline.
+The extra 4.04 GiB saving does not yet justify recurring scans. Retain
+complete native databases and journals. Measure growth and the cost of
+rewriting shared extents before selecting a schedule.
+
+### Search with BB available
+
+The project instructions and the search skill route past work to the
+archive, including work on BB itself. Live thread state and BB actions
+belong in the BB CLI. Cross-provider searches retain Recoll relevance.
+Each page reports provider totals for the whole query. Agents can page
+one provider across machines without changing the query or giving any
+provider a ranking bonus.
+
+The first 50 hits for `projects` included three of six matching providers.
+BB accounted for 11 of these hits and 453 of 3,933 matching files.
+For `mime:*` only two providers appeared on the first 200 hits, neither
+of them BB. The operator tests retrieved a pinned file from each of ten
+providers, including all eight missing from that page. A short page
+retained the original query totals and exact ranked prefix.
+
+Four sampled Codex requests also occurred as BB requests. The T3 streams
+contained six distinct human requests and six agent-authored user-role
+rows. A literal search of 1,795 current and historical BB event files
+found candidate text in three files. None matched a complete T3 request
+in a BB request event under that comparison. This misses paraphrases,
+split text and other encodings. An indexed VS Code file contained zero
+requests. File counts alone cannot measure conversation coverage.
+
+A local Qwen model proposed a first command for eight historical and four
+live questions with both skill orders. With the checkpoint checkout
+instructions, 13 of 16 historical trials proposed the archive client,
+two chose BB and one provided no command. With the revised checkout
+instructions and skill, all 16 proposed the archive client. Both versions
+chose BB for all eight live trials. The same questions guided iteration.
+Intermediate trials included unsupported answers and invalid options.
+Six final historical proposals still assumed an incorrect working directory.
+These are source choices on a development set. The model did not execute
+commands or produce verified answers. The operator tests exercised the
+real client separately.
+
+### Full answers with both skills
+
+Three fresh agents had both the archive and BB skills available. All
+three reported starting with the archive and staying there. They inspected
+native records and supplied pinned citations. These trials test use with
+both skills in context. They do not establish routing accuracy on unseen
+questions or rule out selection bias.
+
+- A history question compared 51 versions across 14 paths. The agent
+  distinguished 36 appends from one other change. A separate read verified
+  both hashes of a cited pair, the exact 2,977-line prefix of a 4,663-line
+  revision and the record in the later version.
+- A comparison found native Spork and Goose exchanges and used archived
+  BB events for context. The agent distinguished a proposed task from a
+  completed implementation and flagged mirrored sessions. Both sampled
+  native pins and their relevant text checked out.
+- A chronology used BB requests and checked native Codex and Claude Code
+  mirrors. A separate read verified both sampled hashes and line locations.
+  The agent reported twelve unmatched layouts and narrowed a truncated
+  scan. This supports a chronology with limits, not an exhaustive census.
+
+### Repair and interruption drill
+
+An [independent audit](../../backup/archive_coverage.py) found current
+streams missing from the search locator even though the index and capture
+receipts agreed. The selector had treated different source paths as one
+primary file. The audit checks native stream paths and specific folder
+layouts against their published pins. It also reports observed paths,
+distinct versions, historical paths and indexed counts per provider.
+
+| Provider | Required stream paths | Missing before | Missing after repair |
+| --- | ---: | ---: | ---: |
+| Claude Code | 585 | 458 | 0 |
+| Codex | 118 | 95 | 0 |
+| Pi | 2 | 1 | 0 |
+
+Incremental repair kept all 5,729 prior search pins and added 692 paths
+at 628 new locations. The extra 138 paths beyond the missing streams
+were other main files previously displaced by those streams. Recoll
+reused the existing index. In a separate holdout, first-seen Spork and
+VS Code native files survived folder mapping and search selection.
+Copilot and Pi worker have eligibility checks but no equivalent live
+sample in this corpus.
+
+Nine quoted phrases came from user text in omitted Claude Code streams.
+Three initially returned zero files. After repair, eight produced hits.
+An escaped newline joined the ninth phrase's first word to the escape.
+Searching interior words found the right file. The pin, literal bytes
+and user record matched. The skill now describes this fallback and the
+client offers a hint when a quoted query returns no results.
+
+The disposable writer stopped after moving 331 verified files into
+place, before publication. The previous receipt stayed current. Health
+reported an unfinished publication. A single activation of the daily
+service recovered those inputs and collected another 170 files against
+the recovered manifests. Both receipts included all three sources with
+zero deferrals. The parent chain and local observations matched. The
+operator supplied fresh registry inventory and exports from the installed
+producers. This tested a real service activation with an operator handoff.
+Permanent unattended credentials remain unverified.
+
+The restricted SSH operator could query status but could not open the
+writer's private directory. The reader verified all 21,804 objects in the
+second publication. An intermediate pair of current and historical pins
+remained readable and citable after the second publication. Readers saw
+index lag explicitly during refresh.
+
+The second publication contained 65,775 observations, 20,972 paths and
+24,024 distinct path and digest pairs. All prior pins survived. The index
+added 66 locations and pruned 21, leaving 6,466 searchable paths at 6,187
+locations. The restricted reader verified all 21 superseded pins.
+The [order check](../../backup/qualify_search_order.py) compared each
+page of the full selection and three queries returning 2,074, 951 and
+542 files. Relevance, provider counts and all 705 required pins matched.
+The [client tests](../../backup/qualify_archive_client.py) read one hit
+from each of ten providers, including eight absent from the first page.
+The latest capture had eight unmapped inputs. Those inputs remain in
+the raw archive. No attachment was reported missing.
+
+The index refresh alone took about 61 minutes for 1.89 GB of changed
+text. Samples of the two indexer processes' Linux I/O counters showed
+at least 270 GB of writes. The four Xapian data files grew by only
+442 MB in total. These are guest measurements on the original ext4
+review volume. They do not measure physical SSD wear or predict the
+cost on compressed storage. Repeat this workload on the intended storage
+and compare elapsed time, I/O and peak space before sizing production.
+
+The installed source manifests supplied no typed profile, provider,
+retention or worker reports. Zero deferrals alone give no assurance of
+complete producer coverage. Blocking access to a private copy of a real
+Codex profile produced a warning with zero deferrals. Restoring access
+cleared the warning and produced the original pin. Requiring missing metrics produced warnings
+for each source. The monitor classified incomplete coverage, low space,
+stale capture and missing protection locally. Only the expected missing
+backup and restore receipts kept the baseline health unit red after
+catch-up. That run inspected classifications locally. The later
+[delivery test](#scheduled-producer-and-alert-checks) exercised email.
+Keep the disposable VM excluded from encrypted backup.
+
+The [recovery drill](../../backup/qualify_local_recovery.py) hashed
+5,687 original local inputs including 48 without session mappings.
+It verified the 19-member checkpoint stream and checked SQLite integrity
+on the exported locator. The locator contained all 6,466 search paths.
+Using that locator and same-volume objects, the reconstructed tree
+matched the published manifest byte for byte. This verified the handoff
+up to the backup boundary. It did not establish independent recovery or
+test opening a restored search engine on another VM.
+
+### Compressed index updates
+
+The latest populated index held 6,466 search paths at 6,187 distinct
+locations. Compaction preserved document IDs. On Btrfs with forced
+Zstandard level 1, the compacted tables occupied about 11 GiB, with a
+logical length of 17.11 GiB. The ext4 working index remained online.
+
+Three superseded BB, Claude Code and Codex files totaled 161,774,975
+bytes. Adding them to a compacted copy exhausted a 15 GiB volume. With
+22 GiB and a 200 MB flush setting, the add succeeded. All three extra
+locations were present. Pruning those same locations filled the volume,
+which had started with over 10 GiB free. These runs modified disposable
+copies directly. Neither required rebuilding the working index.
+
+The [repeatable comparison](../../backup/qualify_index_refresh.py) used
+two retained files totaling 24,982,125 bytes. Each trial started from a
+fresh copy-on-write clone of the same compacted index on a 25 GiB Btrfs
+volume. The Linux process counters include child block writes. These
+measurements used a mix of disk and RAM backing. They do not measure
+physical SSD wear or predict permanent storage latency.
+
+| Flush MB | Add / prune seconds | Add / prune writes, GB | Peak RSS, MiB | Free space consumed, GiB | Table growth, GiB |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 50 | 21.08 / 10.27 | 1.95 / 1.41 | 117 | 1.50 | 2.02 |
+| 10 | 32.04 / 19.29 | 2.71 / 1.86 | 79 | 2.03 | 1.59 |
+| 50 | 19.59 / 13.06 | 1.95 / 1.41 | 116 | 1.50 | 2.02 |
+
+Free space is the difference from each trial's starting point to its
+lowest sample. The filesystem reclaimed the clones after deletion.
+Table growth compares logical file lengths before addition and after
+pruning. Each cycle restored all locations and the order of four queries.
+Keep Recoll's 50 MB default. The smaller setting saved memory but issued
+36% more writes. At the default, adding then removing these files still
+issued about 134 bytes of writes per input byte. Measure the full daily
+change set on permanent storage before choosing a growth reserve.
+
+The [local restore](../../backup/qualify_local_recovery.py) wrote all 18
+members of the compacted checkpoint to a fresh directory. The earlier
+19-member checkpoint also included an optional daily marker reference
+absent from this copy. All restored hashes, SQLite integrity and
+`xapian-check` passed. Recoll reopened the restored index with the same
+6,187 ordered locations. The recovered locator reconstructed 65,775
+observations from the 21,804 objects still on the guest. The manifest
+matched byte for byte. Separate paging checks on the compacted copy
+verified all 6,466 paths and 705 required stream pins. The working index
+remained in place throughout. This exercise relied on the original object
+store and did not test encrypted off-host recovery.
+
+### Earlier scheduled Drive capture
+
+An earlier staging timer exercised the encrypted capture path on
+December 12 from 3:00:03 to 3:03:55 p.m. Pacific. Independent restic
+readback matched the receipt, capture and three manifests. File sizes
+and SHA-256 digests matched all 5,015 files from the active producers,
+including 4,702 Mac native, 309 BB and four worker-host files. No files
+were deferred and no BB attachments were missing. T3 was already
+retired. This check predates the local recovery format. The disposable
+local archive remains excluded from scheduled backups.
+
+### Scheduled producer and alert checks
+
+The scheduled probe now requires a reporting policy on every source.
+The review bound its three producers to CLI, BB and worker roles.
+A read-only count found eight BB provider IDs across 460 non-deleted
+threads. This was a point-in-time input for the private enrollment list.
+The monitor compares subsequent provider reports with that list.
+
+An isolated systemd timer ran the [health service](../../backup/systemd/local-agent-archive-health.service)
+against the latest three real source manifests. The unit exited with an
+incomplete result. Four reports were absent despite zero outstanding
+deferrals. The current Mac native retention profile returned two absent
+directories and a missing spool. The worker host lacked the configured
+journal directory. The installed BB exporter omitted provider counts.
+No live producer installation changed. The staging registry inventory
+was supplied by the operator and expires after 30 minutes.
+
+The [writer drill](../../backup/qualify_local_capture.py) withheld source
+enrollment in scratch before any receipt existed. The prior publication
+stayed readable and the attempt marker survived the failed run. A daily
+retry with the real exporter cleared the marker. The five publication
+interruptions also passed.
+
+One labeled staging protection alert reached the registered inbox within
+two seconds of submission. Staging generated the message and the registered
+controller submitted it using its existing credential. A repeated probe
+suppressed a second submission. The delivered message ID differed from
+the submitted ID. Verification used sender, recipient, subject, time and
+the inbox label. Incident clearing was exercised separately with the
+accepted delivery state. The excluded guest still lacks backup protection.
+The optional systemd notification override passed unit verification.
+An unattended production delivery cycle remains open.
+
+The [checkpoint helper](../../backup/search_checkpoint.py) refused both
+controller operations against the live staging record. Neither returned
+any bytes. The local drill uses the same exporter and verifier through
+a private pipe, with no encrypted job or new protection receipts.
+
+### Scheduled capture and complete recovery
+
+A temporary launchd job collected real changes from the two candidate
+Mac exporters and the installed worker exporter through the central
+controller. Each transfer was bound to the preceding manifest digest.
+The scheduled systemd writer verified 54 native files, 113 files for
+six BB threads and three worker-host files. No inputs were deferred and
+no attachments were missing. Eight inputs had no session mapping. The
+previous index remained searchable while the reader reported publication
+lag. The operator stopped a second launchd iteration and removed its
+incomplete scratch files. It never reached publication.
+
+The writer added 23 locations for 1,582,129,862 input bytes in 1,870
+seconds, then pruned 14 locations in 1,798 seconds. Child process
+output counters measured 157.8 and 88.2 GB respectively, about 155
+bytes written per input byte. Those counters measure guest I/O and
+cannot establish physical SSD wear. The 61-minute refresh finished
+with 6,475 searchable paths at 6,196 locations. Four paged comparisons
+matched 2,079, 959, 545 and 6,475 results in order. All 705 audited
+native stream pins matched again.
+
+Profile discovery checked 16 locations. Two had matches, one had none
+and 13 were absent. The file set matched the existing selectors. The
+BB exporter reported eight providers and 460 thread ledgers. The native
+retention report flagged a missing spool. The worker had no configured
+journal directory. None of the ten local captures supplied a hook or
+worker launch journal. The 77 retained recorder streams contained 144
+rows. The 61 recorded model turns contained numeric token counts and
+cost metadata. They cannot supply the missing conversation text.
+
+An independent launchd interval ran the staged health check. The first
+test relay mistook diagnostic output for a message and stopped before
+SMTP. The corrected relay sent one labeled alert through the controller.
+It reached the registered inbox in two seconds. The probe suppressed a
+repeat. Both Mac jobs were removed. This covered a scheduled staging
+cycle with the signed-in operator's access. No stable exporter, credential
+or schedule changed.
+
+The scheduled probe still flagged both missing journals, missing backup
+and missing independent restore evidence. The controller rejected both
+state and export operations for each backup format, emitting zero bytes.
+The temporary service and its three verified transfer files were removed
+after publication, freeing 1.32 GB.
+
+After this run the receiver gained a reserve check during compressed
+transfer. A test using a real 461,311,545-byte source and only 4 MiB
+above the test reserve stopped at 4,194,304 bytes. The retry under the
+normal staging reserve matched the source digest. A fresh incremental
+export, restore and replay of the sample below also passed with this
+check enabled. The full three-source timing above predates this change.
+Recompressing the three retained source directories and passing them
+through the updated receiver reproduced all three manifest digests and
+all 170 file digests across 4,169,752,286 bytes in private scratch.
+
+The [complete recovery stream](../../backup/archive_payload.py) adds
+the original local capture inputs and retained objects to the derived
+checkpoint. The [offline restore](../../backup/restore_local_archive.py)
+rejected an index-only checkpoint. Interrupting a full transfer left no
+destination. A clean retry restored 374 members from a real retained
+sample, reproduced the manifest for 354 observations, passed SQLite and
+Xapian integrity checks and preserved the order of 269 indexed locations.
+After deleting the earlier input from private scratch and adding a real
+387,298-byte session, the next capture preserved the old pin and indexed
+one new location. Repeating it added none. This test used local pipes
+and no repository or production writer.
+
+The full-size local drill streamed 21,977 members. It verified 21,957
+distinct payload digests covering 63,075,274,092 bytes before the index
+and other checkpoint files. The map covered 21,873 ordinary objects,
+one original prompt aggregate and 5,889 raw members including 5,857
+source files. These sets overlap. The restored locator passed SQLite
+integrity checks and matched all 6,196 live index locations. Rebuilding
+the raw tree and library with hard links to verified files on the same
+volume reproduced the published manifest for 65,937 observations,
+21,004 paths and 24,094 path-and-digest pairs. Only the smaller drill
+wrote independent physical copies of the payloads. Neither drill
+establishes independent recovery after loss of the volume.
+
+### Segmented index updates
+
+The original refresh spent nearly as long deleting postings as adding
+them. A disposable trial kept the populated index in place and wrote
+only the changed files to a separate Recoll database. Recoll queries
+the databases together. The locator selects the current pins before
+counting, filtering or paging.
+
+| Trial | New input, GB | Seconds | Guest writes, GB |
+| --- | ---: | ---: | ---: |
+| Original update including physical pruning | 1.582 | 3,668 | 246.02 |
+| Same 23 files, empty change index, 50 MB flush | 1.582 | 135 | 20.75 |
+| Same 23 files, empty change index, 512 MB flush | 1.582 | 124 | 3.47 |
+| Same files over the 14 superseded inputs | 1.582 | 130 | 3.46 |
+| Prior selection over full current base in private scratch | 1.426 | 119 | 3.27 |
+| Next live three-source refresh on full staging archive | 1.395 | 122 | 3.31 |
+
+GB is decimal. The first five rows count Recoll child output blocks.
+The last includes the whole index job, including SQLite and the index
+receipt. Times exclude capture. The middle two empty-index trials
+measure creation alone. Peak process memory rose from 385 MiB to
+2.54 GiB at the larger flush size. The same 23, 22, 18 and eight
+locations matched four queries. Order matched for both keywords and
+the phrase. The all-files query ordered some ties differently.
+
+The 23-file replay used only the changed subset of the original
+catalog. All 37 old and new file hashes matched, only the 23 current
+locations appeared and a retry made no posting changes. A separate
+full-size test reconstructed the preceding selection with 6,466 paths
+and 6,187 locations over the current base. The 23 later files were
+hidden. A repeat added nothing. These are different controls. Neither
+is an exact rerun of the former full archive on identical storage.
+
+The next live update verified 57 native, 135 BB and four worker-host
+files with zero deferrals and missing attachments. Eleven inputs had
+no session mapping. The previous 6,475 paths remained searchable
+throughout the observed writer activity. The writer added 26 locations,
+retained the original database and hid 14 obsolete locations. At the
+lowest sample the filesystem had 12,830,412,800 free bytes. The new
+database occupied 2,849,480,843 bytes. A repeat took 6.5 seconds and
+wrote 94,208 bytes with no posting edits. The update reduced guest
+writes per input byte from about 155 to 2.37. This does not measure
+physical SSD wear or include a future consolidation.
+
+All 40 changed and superseded object digests passed. The new database
+passed `xapian-check`. The four queries hid 14, 14, 13 and seven stale
+locations respectively. The full view had 6,487 paths at 6,208
+locations. All 705 independently audited streams matched. The base
+still contains postings for 1,310,530,728 bytes of superseded input.
+These can affect corpus statistics and scores. Exact ranking parity
+with a physically pruned single index remains unproven.
+
+The first long paging test ran out of descriptors. With the installed
+Recoll binding, fully consuming ten queries grew the descriptor count
+from four to 84 despite explicit closes. The [page comparison](../../backup/qualify_search_order.py)
+now runs each request in its own process like the deployed reader.
+The repeat verified all pages, scopes and provider counts against
+Recoll for 2,080, 964, 546 and 6,487 results. All six operator client
+checks passed across ten providers. The read-only account verified
+21,945 objects. The project client opened both versions of one changed
+session, verifying 847,148 current bytes and 570,821 prior bytes against
+their respective digests. Measure descriptor use as active indexes accumulate.
+
+Four alternating measurements per query during local recovery compared
+opening the base alone with opening the base plus the new segment. These
+are median milliseconds to enumerate raw locations in a fresh process,
+excluding startup, locator joins, paging and SSH. The base alone lacks
+the new inputs and includes superseded inputs. It is a cost comparison
+only. The all-files query showed the largest increase.
+
+| Query | Base | Base plus one segment |
+| --- | ---: | ---: |
+| `"Gemini CLI"` | 150 | 157 |
+| `YouTube` | 251 | 265 |
+| `allocator` | 155 | 204 |
+| `mime:*` | 928 | 2,123 |
+
+A forced termination after building a change index and before the
+SQLite commit left the previous search usable. Retry discarded the
+abandoned build. Restoring a 385-member stream reopened both indexes.
+With the previous work directory offline, the next capture replaced
+one member and retained the other in a separate index. Consolidating
+under the new root changed two internal URLs and preserved every public
+path, digest and size. The small restore exercised physical copying.
+
+The full segmented checkpoint drill verified 22,067 members and
+22,042 distinct payloads totaling 67,067,195,280 bytes before the
+index and metadata. The restored locator matched all 6,208 published
+locations. Reconstructing the library using verified same-volume links
+reproduced the original manifest for 66,122 observations, 21,045 paths
+and 24,172 path-and-digest pairs. All 6,053 local source inputs were
+included, including the 67 without a direct mapping. No backup ran.
+
+### Raw inputs outside session search
+
+Across ten local captures the count rose from 48 to 56 observations
+without a direct session mapping. They represent 17 paths, 54 distinct
+path-and-digest pairs and 53 distinct digests. They comprise 26 Codex
+database and WAL entries, five session indexes, four Claude memory files,
+two Claude pre-compaction summaries, 12 worker metadata and event files
+and seven worker database and WAL entries. The summaries contain message
+and summary fields. These inputs remain in the raw receipt chain. They
+are excluded from primary session search.
+
+The eleventh capture added four Codex database and WAL observations,
+one session index, two Claude Markdown files, two worker metadata and
+event files and two worker database and WAL observations. Across all
+eleven captures, 67 unmapped observations represent 19 paths, 64
+path-and-digest pairs and 63 distinct digests.
+
+The December 10 Drive receipt reported 33 unmapped inputs. Comparing
+its pinned source manifests with the current locator accounted for 16
+later direct mappings (seven Codex projection and transcript pairs and
+two Claude tool results). The other 17 share nine names and zero digests
+with the 56 local observations. One Claude history file backs the prompt
+projections. The remaining 16 inputs total 2,228,858,671 bytes and
+include memory files, histories, indexes, databases and event logs.
+Their original versions still depend on the earlier Drive archive.
+The controller streamed each of those 16 files from the encrypted
+snapshot and verified its size and SHA-256 digest against its pinned
+source manifest. No second plaintext collection was kept.
 
 ### December 12 simplification
 
@@ -243,7 +729,7 @@ No path names appear in the health report.
 The next timer run used a third export of 156 files. All three sources
 reported zero deferrals and zero missing attachments. The previously
 deferred 259 MB file matched its source digest through the reader before
-indexing and appeared in search afterwards. The latest publication has
+indexing and appeared in search afterwards. That third publication had
 65,292 observations, 20,804 paths, 23,755 path-and-digest pairs and
 21,543 verified objects including the original prompt aggregate.
 Recoll added 23 locations and removed 15 in about 42 minutes. All

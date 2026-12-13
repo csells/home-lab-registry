@@ -1,8 +1,10 @@
 """Resolve Recoll search hits to immutable members of the encrypted archive."""
 
+import fcntl
+import os
 import re
 import sqlite3
-from contextlib import closing
+from contextlib import closing, contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
@@ -74,17 +76,51 @@ def register(database, snapshot, manifest, stamp, members, mounted_snapshot, ind
         )
 
 
-def search_paths(confdir, text):
+def segments(db):
+    """The same SQLite snapshot selects both published pins and their indexes."""
+    result = {}
+    if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='search_segments'").fetchone():
+        for key, local in db.execute("SELECT segment,local FROM search_segments ORDER BY segment,local"):
+            if not HEX.fullmatch(key):
+                raise ValueError("Invalid search segment")
+            result.setdefault(key, set()).add(local)
+    return result
+
+
+def extra_indexes(confdir, keys):
+    paths = []
+    for key in sorted(keys):
+        if not HEX.fullmatch(key):
+            raise ValueError("Invalid search segment")
+        path = Path(confdir).absolute() / "segments" / key / "xapiandb"
+        if path.resolve(strict=True) != path or not (path / "iamglass").is_file():
+            raise ValueError("Missing published search segment")
+        paths.append(str(path))
+    return paths
+
+
+@contextmanager
+def index_lock(confdir, *, exclusive=False):
+    """Only retirement waits for in-flight queries. Indexing takes no reader lock."""
+    fd = os.open(confdir, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX if exclusive else fcntl.LOCK_SH)
+        yield
+    finally:
+        os.close(fd)
+
+
+def search_paths(confdir, text, keys=()):
     from recoll import recoll
 
-    engine = recoll.connect(confdir=str(confdir))
-    query = engine.query()
-    if query.execute(text) < 0:
-        raise BrowseError("Recoll could not execute the query.")
-    for doc in query:
-        url = urlsplit(doc.url)
-        if url.scheme == "file" and not url.netloc:
-            yield (unquote(url.path),)
+    with closing(recoll.connect(confdir=str(confdir), extra_dbs=extra_indexes(confdir, keys))) as engine:
+        with closing(engine.query()) as query:
+            if query.execute(text) < 0:
+                raise BrowseError("Recoll could not execute the query.")
+            for doc in query:
+                url = urlsplit(doc.url)
+                if url.scheme == "file" and not url.netloc:
+                    yield (unquote(url.path),)
 
 
 def indexed(req, database, reader, confdir=None):
@@ -135,10 +171,12 @@ def indexed(req, database, reader, confdir=None):
                 raise BrowseError("The archive search index is not configured.")
             # Recoll yields hits in relevance order. Preserve the first occurrence
             # of each indexed location even if the query also hits a subdocument.
-            db.execute("CREATE TEMP TABLE matches(ordinal INTEGER PRIMARY KEY, local TEXT UNIQUE)")
-            db.executemany(
-                "INSERT OR IGNORE INTO matches(local) VALUES(?)", search_paths(confdir, query)
-            )
+            with index_lock(confdir):
+                db.execute("BEGIN")
+                db.execute("CREATE TEMP TABLE matches(ordinal INTEGER PRIMARY KEY, local TEXT UNIQUE)")
+                db.executemany(
+                    "INSERT OR IGNORE INTO matches(local) VALUES(?)", search_paths(confdir, query, segments(db))
+                )
             # search_files has one row per path. Shared content may have several
             # paths at the same rank, so break only those ties by path.
             sql = f"""SELECT f.path, f.hash AS pin, f.bytes, 'file' AS kind,
@@ -158,9 +196,32 @@ def indexed(req, database, reader, confdir=None):
         with db:
             if not db.in_transaction:
                 db.execute("BEGIN")
-            total = db.execute("SELECT count(*) FROM (" + sql + ")", args).fetchone()[0]
+            metadata = {}
+            if req["op"] == "collection-search" and (req.get("include_providers") or req.get("provider") is not None):
+                # Count paths across machines before narrowing or paging.
+                def provider_of(member):
+                    parts = member.split("/", 3)
+                    return parts[2] if len(parts) == 4 else "unknown"
+
+                db.create_function("provider_of", 1, provider_of, deterministic=True)
+                counts = dict(db.execute(
+                    f"SELECT provider_of(path), count(*) FROM ({sql}) GROUP BY 1 ORDER BY 2 DESC, 1", args
+                ))
+                metadata["providers"] = counts
+                provider = req.get("provider")
+                if provider is not None:
+                    if not isinstance(provider, str) or not provider or "/" in provider:
+                        raise BrowseError("Use one provider folder name.")
+                    sql += " AND provider_of(f.path)=?"
+                    args.append(provider)
+                    metadata["provider"] = provider
+                    total = counts.get(provider, 0)
+                else:
+                    total = sum(counts.values())
+            else:
+                total = db.execute("SELECT count(*) FROM (" + sql + ")", args).fetchone()[0]
             rows = db.execute(
                 sql + " ORDER BY " + order + " LIMIT ? OFFSET ?",
                 [*args, PAGE, offset],
             )
-            return {"entries": [dict(row) for row in rows], "total": total}
+            return {**metadata, "entries": [dict(row) for row in rows], "total": total}

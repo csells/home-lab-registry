@@ -10,11 +10,13 @@ import json
 import os
 from pathlib import Path
 import re
+import selectors
 import shutil
 import subprocess
 import sys
 import tarfile
 import tempfile
+import time
 import uuid
 
 import bb_history
@@ -251,60 +253,60 @@ def check(config: dict, staging: Path, max_age_hours: int) -> None:
             problems.append(f"{name} manifest differs from the capture receipt")
         else:
             manifest = json.loads(payload)
-            coverage = manifest.get("coverage", {})
-            if any(profile["status"] in ("inaccessible", "symlink") for profile in coverage.get("agent_profiles", [])):
-                problems.append(f"{name} has inaccessible agent profiles")
-            if any(not location["enrolled"] for location in coverage.get("gas_city_observe_paths", [])):
-                problems.append(f"{name} has unenrolled Gas City transcript directories")
-            if "enrolled_provider_ids" in source:
-                if "server_provider_threads" not in coverage:
-                    problems.append(f"{name} has no provider inventory")
-                elif set(coverage["server_provider_threads"]) - set(source["enrolled_provider_ids"]):
-                    problems.append(f"{name} has unenrolled providers")
-            retention = coverage.get("native_retention")
-            if retention is not None:
-                if not retention["present"]:
-                    problems.append(f"{name} native retention spool is missing")
-                if retention["free_bytes"] < retention["minimum_free_bytes"]:
-                    problems.append(f"{name} native retention spool is below its free-space threshold")
-                gaps = sum(row["status"] != "continuous" for row in retention["journals"].values())
-                if gaps:
-                    problems.append(f"{name} has {gaps} native journals with unverified continuity")
-                interrupted = sum((row["watermark"] or {}).get("unfinished_hooks", 0)
-                                  for row in retention["journals"].values())
-                incomplete = sum((row["watermark"] or {}).get("incomplete_observations", 0)
-                                 for row in retention["journals"].values())
-                if interrupted or incomplete:
-                    problems.append(f"{name} has {interrupted} unfinished hooks and {incomplete} incomplete native observations")
-            runs = coverage.get("worker_runs", {})
-            partial = sum(run["status"] != "sealed" for run in runs.values())
-            if partial:
-                problems.append(f"{name} has {partial} incomplete worker journals")
-            if manifest.get("deferred"):
-                problems.append(f"{name} has deferred inputs")
-            if manifest.get("missing_attachments"):
-                problems.append(f"{name} has {manifest['missing_attachments']} missing attachments")
+            problems.extend(session_files.coverage_problems(source, manifest))
     if problems:
         raise RuntimeError(", ".join(problems))
     print(f"Verified freshness for {len(config['sources'])} sources ({age:.1f} hours old)")
 
 
-def collect_one(source: dict, incoming: Path, checkpoint: bytes | None) -> None:
+def capture_with_reserve(argv, incoming, checkpoint, stream, reserve):
+    """Meter incoming bytes before writing, including the compressed transfer."""
+    timeout = 3600
+    # A file for stdin lets us drain stdout even if the producer writes first.
+    with tempfile.TemporaryFile(dir=incoming) as previous, selectors.DefaultSelector() as ready:
+        if checkpoint is not None:
+            session_files.require_space(incoming, reserve, len(checkpoint))
+            previous.write(checkpoint)
+            previous.seek(0)
+        deadline = time.monotonic() + timeout
+        with subprocess.Popen(argv, stdin=previous, stdout=subprocess.PIPE) as process:
+            try:
+                ready.register(process.stdout, selectors.EVENT_READ)
+                while True:
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0 or not ready.select(remaining):
+                        raise subprocess.TimeoutExpired(argv, timeout)
+                    chunk = process.stdout.read1(1024 * 1024)
+                    if not chunk:
+                        break
+                    session_files.require_space(incoming, reserve, len(chunk))
+                    if stream.write(chunk) != len(chunk):
+                        raise OSError("Incomplete archive transfer write")
+                return process.wait(timeout=max(0, deadline - time.monotonic()))
+            finally:
+                if process.poll() is None:
+                    process.kill()
+
+
+def collect_one(source: dict, incoming: Path, checkpoint: bytes | None, *, reserve=0) -> None:
     name, kind, argv = (source[key] for key in ("id", "kind", "command"))
     if not re.fullmatch(r"[A-Za-z0-9_-]+", name):
         raise ValueError("Invalid configured backup source ID")
     if kind not in {"bb", "native"} or not argv or not all(isinstance(arg, str) for arg in argv):
         raise ValueError("Invalid configured backup source")
     destination = incoming / name
+    session_files.require_space(incoming, reserve)
     destination.mkdir()
-    with tempfile.TemporaryFile(dir=incoming) as stream:
-        if source.get("incremental"):
-            result = subprocess.run(argv, input=checkpoint or b'{"schema":1,"revisions":{}}',
-                                    stdout=stream, timeout=3600)
+    with tempfile.TemporaryFile(dir=incoming, buffering=0) as stream:
+        previous = (checkpoint or b'{"schema":1,"revisions":{}}') if source.get("incremental") else None
+        if reserve:
+            status = capture_with_reserve(argv, incoming, previous, stream, reserve)
+        elif previous is not None:
+            status = subprocess.run(argv, input=previous, stdout=stream, timeout=3600).returncode
         else:
-            result = subprocess.run(argv, stdin=subprocess.DEVNULL, stdout=stream, timeout=3600)
-        if result.returncode:
-            raise RuntimeError(f"Capture failed for {name} with exit {result.returncode}")
+            status = subprocess.run(argv, stdin=subprocess.DEVNULL, stdout=stream, timeout=3600).returncode
+        if status:
+            raise RuntimeError(f"Capture failed for {name} with exit {status}")
         stream.seek(0)
         with tarfile.open(fileobj=stream, mode="r:*") as archive:
             seen = set()
@@ -318,12 +320,13 @@ def collect_one(source: dict, incoming: Path, checkpoint: bytes | None) -> None:
                 ):
                     raise ValueError(f"Invalid archive entry in capture from {name}")
                 seen.add(relative)
+                session_files.require_space(incoming, reserve, entry.size)
                 archive.extract(entry, destination, filter="data")
     with redirect_stdout(sys.stderr):
         if kind == "bb":
             bb_history.verify(destination)
         else:
-            session_files.verify(destination, scratch=incoming)
+            session_files.verify(destination, scratch=incoming, reserve=reserve)
 
 
 def prepare(config: dict, staging: Path) -> None:

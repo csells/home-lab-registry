@@ -10,5 +10,5 @@ WorkingDirectory=/opt/agent-conversation-archive
 UMask=0027
 PrivateTmp=yes
 NoNewPrivileges=yes
-ExecStart=/usr/bin/python3 -B local_capture.py /etc/agent-conversation-archive/local.json capture
+ExecStart=/usr/bin/python3 -B local_capture.py /etc/agent-conversation-archive/local.json daily
 ExecStart=/usr/bin/python3 -B local_capture.py /etc/agent-conversation-archive/local.json index

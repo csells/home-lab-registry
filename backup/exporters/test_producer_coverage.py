@@ -1,12 +1,15 @@
 import hashlib
+from contextlib import closing
 import json
 from pathlib import Path
+import shutil
 import sqlite3
 import tempfile
 import unittest
 
 import bb_native_links
 import bb_event_ledger
+from collect_plan import capture_with_reserve
 import fleet_inventory
 import t3_sessions
 import session_files
@@ -17,8 +20,18 @@ from unittest.mock import patch
 
 
 class ProducerCoverageTests(unittest.TestCase):
+    def test_transfer_reserve_and_retry(self):
+        with tempfile.TemporaryDirectory() as tmp, tempfile.TemporaryFile(dir=tmp, buffering=0) as out:
+            command = ["cat", __file__]
+            with self.assertRaisesRegex(ValueError, "reserve"):
+                capture_with_reserve(command, tmp, None, out, shutil.disk_usage(tmp).total)
+            self.assertEqual(out.tell(), 0)
+            self.assertEqual(capture_with_reserve(command, tmp, None, out, 1), 0)
+            out.seek(0)
+            self.assertEqual(out.read(), Path(__file__).read_bytes())
+
     def test_native_links_distinguish_missing_and_prompt_only_histories(self):
-        with sqlite3.connect(":memory:") as db:
+        with closing(sqlite3.connect(":memory:")) as db:
             db.executescript("""
                 CREATE TABLE threads(id, provider_id);
                 CREATE TABLE events(thread_id, provider_thread_id);
@@ -99,6 +112,13 @@ class ProducerCoverageTests(unittest.TestCase):
                 self.assertEqual(metric["spool_bytes"], len(payload or b""))
                 row = metric["journals"][key]
                 self.assertEqual((row["status"], row["watermark"]["records"]), (status, records))
+                warnings = session_files.coverage_problems(
+                    {"id": "native", "required_coverage": ["native_retention", "worker_runs"]}, checkpoint)
+                self.assertIn("native has no worker_runs coverage report", warnings)
+                self.assertNotIn("native has no native_retention coverage report", warnings)
+                self.assertFalse(checkpoint["deferred"])
+                self.assertEqual(any("unverified continuity" in problem for problem in warnings),
+                                 status != "continuous")
 
     def test_staging_cannot_be_collected_even_if_another_binding_claims_it(self):
         inventory = {"host": {"status": "enrolled", "sources": ["one", "two"]},
@@ -146,7 +166,7 @@ class ProducerCoverageTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory).resolve()
             source = root / "source.sqlite"
-            with sqlite3.connect(source) as db:
+            with closing(sqlite3.connect(source)) as db, db:
                 db.executescript("""
                     CREATE TABLE orchestration_v2_projection_threads(thread_id TEXT PRIMARY KEY, created_at TEXT);
                     CREATE TABLE orchestration_v2_projection_messages(message_id TEXT PRIMARY KEY, thread_id TEXT);
@@ -160,7 +180,7 @@ class ProducerCoverageTests(unittest.TestCase):
             rules = {"t3_database": source.name}
             one = session_files.capture(root, first, rules)
             self.assertEqual(len(one["files"]), 3)
-            with sqlite3.connect(source) as db:
+            with closing(sqlite3.connect(source)) as db, db:
                 db.execute("DELETE FROM orchestration_v2_projection_messages")
             two = session_files.capture(root, second, rules, one["revisions"])
             self.assertEqual(len(two["files"]), 1)
@@ -170,14 +190,21 @@ class ProducerCoverageTests(unittest.TestCase):
     def test_worker_receipt_cannot_certify_a_gap_or_an_unsealed_stream(self):
         with tempfile.TemporaryDirectory() as directory:
             folder = Path(directory)
+            def check_worker(status):
+                run = worker_journal.inspect(folder)
+                self.assertEqual(run["status"], status)
+                warnings = session_files.coverage_problems(
+                    {"id": "worker"}, {"coverage": {"worker_runs": {folder.name: run}}})
+                self.assertEqual(warnings, [] if status == "sealed" else ["worker has 1 incomplete worker journals"])
+
             (folder / "launch.json").write_text(json.dumps({"run_id": folder.name}))
             events = folder / "events.jsonl"
             events.write_bytes(b'{"seq":1,"event":{"type":"input"}}\n')
-            self.assertEqual(worker_journal.inspect(folder)["status"], "unsealed")
+            check_worker("unsealed")
             seal = {"events": 1, "sha256": hashlib.sha256(events.read_bytes()).hexdigest(), "exit_code": 0}
             (folder / "exit.json").write_text(json.dumps(seal))
-            self.assertEqual(worker_journal.inspect(folder)["status"], "sealed")
+            check_worker("sealed")
             events.write_bytes(events.read_bytes().replace(b'input', b'other'))
-            self.assertEqual(worker_journal.inspect(folder)["status"], "seal-mismatch")
+            check_worker("seal-mismatch")
             events.write_bytes(events.read_bytes().replace(b'"seq":1', b'"seq":3'))
-            self.assertEqual(worker_journal.inspect(folder)["status"], "invalid-event")
+            check_worker("invalid-event")

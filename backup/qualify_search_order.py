@@ -4,27 +4,34 @@ from contextlib import closing
 import json
 from pathlib import Path
 import sqlite3
+import subprocess
 import sys
 from urllib.parse import unquote, urlsplit
 
-from archive_index import indexed
+from archive_coverage import audit
+from archive_index import extra_indexes, indexed, segments
 from browse import PAGE
 
 
-def qualify(work, queries):
+def qualify(work, queries, library=None):
     from recoll import recoll
 
     database = work / "locations.db"
     config = work / "config"
-    engine = recoll.connect(confdir=str(config))
     paths = defaultdict(list)
     with closing(sqlite3.connect(database.as_uri() + "?mode=ro", uri=True)) as db:
+        engine = recoll.connect(confdir=str(config), extra_dbs=extra_indexes(config, segments(db)))
         for local, path, pin in db.execute("SELECT local,path,hash FROM search_files ORDER BY path"):
             paths[local].append((path, pin))
 
-    def page(op, folder, query="", offset=0):
+    def page(op, folder, query="", offset=0, provider=None):
         req = dict(op=op, path=folder, query=query, offset=offset)
-        return indexed(req, database, None, config)
+        if op == "collection-search":
+            req.update(include_providers=True, provider=provider)
+        # Match the one-request reader. On Recoll 1.43, consuming the last
+        # hit can retain Xapian descriptors even after closing the query.
+        return json.loads(subprocess.check_output(
+            [sys.executable, "-B", __file__, "--page", work], input=json.dumps(req).encode()))
 
     roots = page("collection-list", "/")["entries"]
     if not roots or roots != sorted(roots, key=lambda r: (r["kind"], r["name"].lower(), r["name"])):
@@ -37,6 +44,11 @@ def qualify(work, queries):
             raise ValueError("Recoll query failed")
         locations = dict.fromkeys(unquote(urlsplit(doc.url).path) for doc in query)
         expected = [pair for local in locations for pair in paths[local]]
+        if library and term == "mime:*":
+            report = audit(library, dict(expected))
+            if any(count["missing_or_stale"] for count in report.values()):
+                raise ValueError("Manifest has missing or stale native streams")
+            print("Verified native streams against Recoll:", sum(c["required"] for c in report.values()))
         if not expected:
             raise ValueError("Supply terms matching the published corpus")
         checked_rank |= expected != sorted(expected)
@@ -44,13 +56,24 @@ def qualify(work, queries):
         folder = "/".join(expected[0][0].split("/")[:3])
         for scope in ("/", folder):
             matches = [pair for pair in expected if pair[0].startswith(scope.rstrip("/") + "/")]
+            counts = Counter(path.split("/")[2] for path, _ in matches)
             for offset in range(0, len(matches) + 1, PAGE):
                 result = page("collection-search", scope, term, offset)
+                if result.get("providers") != counts:
+                    raise ValueError("Provider counts must cover the entire search scope")
                 actual = [(entry["path"], entry["pin"]) for entry in result["entries"]]
                 if result["total"] != len(matches) or actual != matches[offset:offset + PAGE]:
                     raise ValueError(f"Relevance or coverage mismatch at offset {offset}")
             if page("collection-search", scope, term, len(matches))["entries"]:
                 raise ValueError("Unexpected results past the last page")
+            for provider in counts:
+                subset = [pair for pair in matches if pair[0].split("/")[2] == provider]
+                for offset in {0, PAGE, len(subset)}:
+                    result = page("collection-search", scope, term, offset, provider)
+                    actual = [(entry["path"], entry["pin"]) for entry in result["entries"]]
+                    if (result.get("providers") != counts or result["total"] != len(subset)
+                            or actual != subset[offset:offset + PAGE]):
+                        raise ValueError("Provider filter changed ordering, totals or paging")
         print("Verified hits, first-page providers:", len(expected),
               dict(Counter(path.split("/")[2] for path, _ in expected[:PAGE])), flush=True)
     if not checked_multiple or not checked_rank:
@@ -58,5 +81,9 @@ def qualify(work, queries):
 
 
 if __name__ == "__main__":
+    if sys.argv[1] == "--page":
+        work = Path(sys.argv[2])
+        print(json.dumps(indexed(json.load(sys.stdin), work / "locations.db", None, work / "config")))
+        sys.exit(0)
     cfg = json.loads(Path(sys.argv[1]).read_bytes())
-    qualify(Path(cfg["work"]), sys.argv[2:])
+    qualify(Path(cfg["work"]), sys.argv[2:], Path(cfg["library"]) if "library" in cfg else None)

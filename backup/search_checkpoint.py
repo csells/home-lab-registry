@@ -6,6 +6,7 @@ import io
 import json
 import os
 import sqlite3
+import stat
 import subprocess
 import sys
 import tarfile
@@ -13,11 +14,35 @@ import tempfile
 from contextlib import closing
 from pathlib import Path
 
-from archive_index import HEX
+from archive_index import HEX, extra_indexes, segments
 from receive_search_receipt import require_populated_index
 
 TAG = "agent-session-search-checkpoint"
 NAME = "agent-session-search-checkpoint.tar"
+
+
+def require_persistent_source(config):
+    """Check the local writer's own registered service before controller access."""
+    work = Path(config["work"])
+    if not (work / "local-capture.json").exists() and "library" not in config:
+        return  # Existing encrypted receipt index.
+    service = config.get("service_id")
+    if not service:
+        raise ValueError("Missing local archive service identity")
+    command = config["producer_inventory"]["registry_list_command"]
+    if not isinstance(command, list) or not command:
+        raise ValueError("Missing registry inventory command")
+    records = json.loads(subprocess.check_output(command, timeout=60))["services"]
+    matches = [r["spec"] for r in records if r["id"] == service]
+    if len(matches) != 1:
+        raise ValueError("Missing or ambiguous archive service")
+    record = matches[0]
+    capabilities = set(record["capabilities"])
+    resources = record.get("resources")
+    if (record.get("lifecycle") != "active" or "agent-session-index" not in capabilities
+            or any(c.endswith("-staging") for c in capabilities)
+            or not isinstance(resources, dict) or resources.get("lease_id")):
+        raise ValueError("Ineligible archive service for encrypted checkpoint")
 
 
 def members(work):
@@ -28,19 +53,20 @@ def members(work):
         raise ValueError("Cannot checkpoint a pending publication")
     with closing(sqlite3.connect((work / "locations.db").as_uri() + "?mode=ro", uri=True)) as db:
         local = {row[0] for row in db.execute("SELECT snapshot FROM attestations WHERE proof='local'")}
+        indexes = extra_indexes(work / "config", segments(db))
     if local or capture.exists() or index.exists():
         key = json.loads(capture.read_bytes())["capture"]
         if key not in local or key != json.loads(index.read_bytes())["capture"]:
             raise ValueError("Cannot checkpoint an index behind the local capture")
-        # The controller collects original inputs and the immutable object
-        # store separately. Preserve the matching heads alongside SQLite.
+        # Both the derived checkpoint and the full archive need these heads.
         files.extend((capture, index))
     for n in ("daily-marker-reference.json", "config/mimemap", "config/mimeconf", "config/ptrans",
               "config/backends", "config/mimeview"):
         if (work / n).is_file():
             files.append(work / n)
-    files.extend((work / "config/xapiandb").glob("*.glass"))
-    files.append(work / "config/xapiandb/iamglass")
+    for index in [work / "config/xapiandb", *map(Path, indexes)]:
+        files.extend(index.glob("*.glass"))
+        files.append(index / "iamglass")
     files.extend(f for f in (work / "applied").glob("*") if HEX.fullmatch(f.name))
     for file in sorted(files):
         if file.resolve(strict=True) != file or not file.is_file():
@@ -54,6 +80,8 @@ def generation(work):
         for table in ("publications", "attestations", "files", "search_files"):
             for row in db.execute(f"SELECT * FROM {table} ORDER BY rowid"):
                 h.update(json.dumps(row, separators=(",", ":")).encode() + b"\n")
+        for key, locations in segments(db).items():
+            h.update(json.dumps([key, sorted(locations)]).encode() + b"\n")
     for file in members(work):
         h.update(str(file.relative_to(work)).encode() + b"\0")
         if "xapiandb" in file.parts:
@@ -75,7 +103,7 @@ class MeasuredReader:
         return data
 
 
-def export(work, expected, output):
+def export(work, expected, output, *, library=None):
     require_populated_index(work)
     if generation(work) != expected:
         raise ValueError("Published index changed while scheduling its checkpoint")
@@ -86,78 +114,143 @@ def export(work, expected, output):
             if dst.execute("PRAGMA quick_check").fetchone() != ("ok",):
                 raise ValueError("Locator integrity check failed")
         checks = {}
-        with tarfile.open(fileobj=output, mode="w|") as tar:
-            for file in [locator, *members(work)]:
-                name = "locations.db" if file == locator else str(file.relative_to(work))
+        entries = {"locations.db": locator, **{str(p.relative_to(work)): p for p in members(work)}}
+        if library is not None:
+            import archive_payload as payload
+            mapping, sources = payload.plan(work, library)
+            manifest = Path(tmp) / payload.MAP
+            manifest.write_text(json.dumps(mapping, sort_keys=True))
+            entries[payload.MAP] = manifest
+            entries.update({payload.PREFIX + pin: sources[pin] for pin in sorted(sources)})
+        with tarfile.open(fileobj=output, mode="w|", dereference=True) as tar:
+            for name, file in entries.items():
                 info = tar.gettarinfo(str(file), arcname=name)
                 with file.open("rb") as source:
                     stream = MeasuredReader(source)
                     tar.addfile(info, stream)
                     checks[name] = stream.digest.hexdigest()
+                    if (library is not None and name.startswith(payload.PREFIX)
+                            and checks[name] != name.removeprefix(payload.PREFIX)):
+                        raise ValueError("Archive source differs from its expected digest")
             content = json.dumps(dict(generation=expected, members=checks), sort_keys=True).encode()
             info = tarfile.TarInfo("checkpoint.json")
             info.size = len(content)
             tar.addfile(info, io.BytesIO(content))
 
 
-def verify(stream, expected):
+def verify(stream, expected, *, restore=None, archive=None, destination=None):
+    """Restore only caller-selected members to explicit private scratch paths."""
+    restore = restore or {}
     actual = {}
     manifest = None
+    mapping = None
+    if archive is not None:
+        import archive_payload as payload
     with tarfile.open(fileobj=stream, mode="r|*") as tar:
         for item in tar:
             name = Path(item.name)
             if not item.isreg() or name.is_absolute() or ".." in name.parts or item.name in actual or manifest is not None:
                 raise ValueError("Unexpected checkpoint member")
+            if destination and item.name not in ("checkpoint.json", "archive-map.json"):
+                restore[item.name] = destination(item.name)
             with tar.extractfile(item) as data:
                 if item.name == "checkpoint.json":
                     manifest = json.load(data)
+                elif archive is not None and item.name == payload.MAP:
+                    content = data.read()
+                    actual[item.name] = hashlib.sha256(content).hexdigest()
+                    mapping = json.loads(content)
+                elif item.name in restore:
+                    digest = hashlib.sha256()
+                    with restore[item.name].open("xb") as out:
+                        while chunk := data.read(1024 * 1024):
+                            digest.update(chunk)
+                            out.write(chunk)
+                    actual[item.name] = digest.hexdigest()
                 else:
                     actual[item.name] = hashlib.file_digest(data, "sha256").hexdigest()
     while stream.read(1024 * 1024):
         pass
     if manifest != dict(generation=expected, members=actual) or not {"locations.db","config/xapiandb/iamglass","profiles.json","reference.json"} <= actual.keys():
         raise ValueError("Checkpoint readback differs from the writer manifest")
+    if not restore.keys() <= actual.keys():
+        raise ValueError("Missing requested checkpoint members")
+    if archive is not None:
+        if not mapping or not {"local-capture.json", "local-index.json"} <= actual.keys():
+            raise ValueError("Missing archive recovery map or publication heads")
+        payload.validate(mapping, {k.removeprefix(payload.PREFIX): v for k, v in actual.items()
+                                   if k.startswith(payload.PREFIX)})
+        archive.update(mapping)
+    for name, path in restore.items():
+        with path.open("rb") as check:
+            if hashlib.file_digest(check, "sha256").hexdigest() != actual[name]:
+                raise ValueError("Restored file differs from checkpoint")
     return len(actual)
 
 
-def save(config):
+def save(config, *, full=False):
     restic, reader = config["restic_command"], config["reader_command"]
-    gen = subprocess.check_output([*reader, "checkpoint-state"], text=True).strip()
+    if full:
+        op, tag_name, filename = "archive", "agent-session-local-archive", "agent-session-local-archive.tar"
+    else:
+        op, tag_name, filename = "checkpoint", TAG, NAME
+    gen = subprocess.check_output([*reader, op + "-state"], text=True).strip()
     if not HEX.fullmatch(gen):
         raise ValueError("Invalid checkpoint generation")
     tag = "index-generation:" + gen
-    snapshots = json.loads(subprocess.check_output([*restic, "snapshots", "--json", "--tag", TAG + "," + tag])) or []
-    snapshot = next((r["id"] for r in snapshots if {TAG, tag}.issubset(r["tags"])), None)
+    snapshots = json.loads(subprocess.check_output([*restic, "snapshots", "--json", "--tag", tag_name + "," + tag])) or []
+    snapshot = next((r["id"] for r in snapshots if {tag_name, tag}.issubset(r["tags"])), None)
     if not snapshot:
         with tempfile.TemporaryFile() as log:
-            subprocess.run([*restic, "backup", "--json", "--tag", TAG, "--tag", tag, "--stdin-filename", NAME,
-                            "--stdin-from-command", "--", *reader, "checkpoint-export-" + gen], stdout=log, check=True)
+            subprocess.run([*restic, "backup", "--json", "--tag", tag_name, "--tag", tag, "--stdin-filename", filename,
+                            "--stdin-from-command", "--", *reader, op + "-export-" + gen], stdout=log, check=True)
             log.seek(0)
             snapshot = next(r["snapshot_id"] for r in map(json.loads, log) if r.get("message_type") == "summary")
-    with subprocess.Popen([*restic, "dump", snapshot, "/" + NAME], stdout=subprocess.PIPE) as read:
-        count = verify(read.stdout, gen)
+    archive = {} if full else None
+    with subprocess.Popen([*restic, "dump", snapshot, "/" + filename], stdout=subprocess.PIPE) as read:
+        count = verify(read.stdout, gen, archive=archive)
         if read.wait():
             raise RuntimeError("Checkpoint repository read failed")
-    return dict(snapshot=snapshot, generation=gen, checked_members=count)
+    result = dict(snapshot=snapshot, generation=gen, checked_members=count)
+    if full:
+        result.update(capture=archive["capture"], objects=len(archive["objects"]), raw=len(archive["raw"]))
+    return result
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("config", type=Path)
-    parser.add_argument("--save", action="store_true")
+    parser.add_argument("--full-archive", action="store_true", help="include original receipts and all retained objects")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--save", action="store_true")
+    mode.add_argument("--local-drill", metavar="GENERATION", help="local pipe only, no repository access")
     args = parser.parse_args()
     config = json.loads(args.config.read_bytes())
     os.umask(0o077)
     if args.save:
-        print(json.dumps(save(config)))
+        print(json.dumps(save(config, full=args.full_archive)))
     else:
         work = Path(config["work"])
         command = os.environ.get("SSH_ORIGINAL_COMMAND", "")
         with (work / "locations.lock").open("a") as lock:
             fcntl.flock(lock, fcntl.LOCK_SH)
+            if args.local_drill:
+                if command or not HEX.fullmatch(args.local_drill) or not stat.S_ISFIFO(os.fstat(1).st_mode):
+                    raise SystemExit("Local qualification requires a private pipe")
+                export(work, args.local_drill, sys.stdout.buffer,
+                       library=Path(config["library"]) if args.full_archive else None)
+                sys.exit(0)
+            require_persistent_source(config)
+            if command.startswith("archive-"):
+                library = Path(config["library"])
+                if not (work / "local-capture.json").is_file():
+                    raise SystemExit("Missing local capture")
+                command = "checkpoint-" + command.removeprefix("archive-")
+            else:
+                library = None
             if command == "checkpoint-state":
                 print(generation(work))
             elif command.startswith("checkpoint-export-") and HEX.fullmatch(command.removeprefix("checkpoint-export-")):
-                export(work, command.removeprefix("checkpoint-export-"), sys.stdout.buffer)
+                export(work, command.removeprefix("checkpoint-export-"), sys.stdout.buffer, library=library)
             else:
                 raise SystemExit("Invalid checkpoint request")

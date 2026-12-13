@@ -14,7 +14,7 @@ from contextlib import closing
 from datetime import datetime
 from pathlib import Path, PurePosixPath
 
-from archive_index import HEX, REPO
+from archive_index import HEX, REPO, segments
 from browse import absolute
 from index_archive_receipts import checked, component, file_digest, index_receipt, index_rows, raw_members
 from latest_search import publish_latest, recoll_files
@@ -28,9 +28,10 @@ def require_populated_index(work):
     uri = (work / "locations.db").as_uri() + "?mode=ro"
     with closing(sqlite3.connect(uri, uri=True)) as db:
         expected = {path for path, in db.execute("SELECT DISTINCT local FROM search_files")}
+        active = segments(db)
     # Interrupted imports may leave extra unpublished postings. The importer
     # reconciles those on retry, provided the current published set is intact.
-    if not expected or not expected.issubset(recoll_files(confdir)):
+    if not expected or not expected.issubset(recoll_files(confdir, active)):
         raise ValueError("Published search locations are missing from this checkpoint")
 
 

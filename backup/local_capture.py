@@ -22,6 +22,7 @@ from receive_search_receipt import register_sources, require_populated_index
 # The existing standalone exporter scripts import their siblings by name.
 sys.path.insert(0, str(Path(__file__).resolve().parent / "exporters"))
 from collect_plan import collect_one
+from session_files import require_space
 
 ROOT = Path("/capture")
 
@@ -116,7 +117,7 @@ def collect(work, config, profiles):
                     checkpoint = bootstrap_checkpoint(work, config["bootstrap"], source)
                     seeded.append(name)
             print(f"Collecting {name}", flush=True)
-            collect_one(source, incoming, checkpoint)
+            collect_one(source, incoming, checkpoint, reserve=config.get("minimum_free_bytes", 0))
             manifest = incoming / name / "manifest.json"
             data = json.loads(manifest.read_bytes())
             descriptions[name] = dict(kind=source["kind"], scope=scope, sha256=file_digest(manifest),
@@ -285,25 +286,41 @@ def run(config, op):
                 result["verified_objects"] = scrub_objects(library)
                 return result
             require_populated_index(work)
-            counts = publish_latest(work / "locations.db", work / "config", work / "mount")
+            require_space(work, config.get("minimum_free_bytes", 0))
+            counts = publish_latest(work / "locations.db", work / "config", work / "mount",
+                                    objects=library / "objects", segmented=config.get("index_segments"),
+                                    flush_mb=config.get("segment_flush_mb"))
             result = dict(capture=key, stamp=datetime.now(UTC).isoformat(), publication=counts)
             save(work / "local-index.json", result)
             return result
+        attempt = work / "daily-in-progress.json"
+        if op == "daily":
+            # An exporter can fail before pending/ exists. Persist the attempt
+            # under the writer lock so process death is visible to the monitor.
+            save(attempt, dict(started=datetime.now(UTC).isoformat()))
+        require_space(work, config.get("minimum_free_bytes", 0))
         profiles = json.loads((work / "profiles.json").read_bytes())
         catalog = checked((work / "reference.json").read_bytes(), config["reference_sha256"])
-        if not (work / "pending").exists():
-            if (work / "local-capture.json").exists():
-                verify_checkpoint(work, library)
-            collect(work, config, profiles)
-        else:
+        if (work / "pending").exists():
             print("Resuming previously verified inputs", flush=True)
-        return commit(work, library, profiles, catalog, config)
+            replay = commit(work, library, profiles, catalog, config)
+            if op == "capture":
+                return replay
+            # The daily job must also collect changes since the interruption.
+            # Keep the same writer lock and use the replayed receipt as parent.
+        if (work / "local-capture.json").exists():
+            verify_checkpoint(work, library)
+        collect(work, config, profiles)
+        result = commit(work, library, profiles, catalog, config)
+        if op == "daily":
+            attempt.unlink()
+        return result
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("config", type=Path)
-    parser.add_argument("op", choices=("capture", "index", "scrub", "preflight"))
+    parser.add_argument("op", choices=("capture", "daily", "index", "scrub", "preflight"))
     args = parser.parse_args()
     os.umask(0o027)
     print(json.dumps(run(json.loads(args.config.read_bytes()), args.op)))

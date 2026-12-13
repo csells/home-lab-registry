@@ -17,7 +17,7 @@ def route():
     if file.is_symlink() or file.stat().st_uid != os.getuid() or file.stat().st_mode & 0o077:
         raise ValueError("Use a private, operator-owned route file")
     cfg = json.loads(file.read_bytes())
-    return ["ssh", "-T", "-oBatchMode=yes", "-oIdentitiesOnly=yes", "-oStrictHostKeyChecking=yes",
+    return cfg.get("query_user", "archive-writer"), ["ssh", "-T", "-oBatchMode=yes", "-oIdentitiesOnly=yes", "-oStrictHostKeyChecking=yes",
             "-oServerAliveInterval=15", "-oConnectTimeout=10", "-oUserKnownHostsFile=" + cfg["known_hosts"],
             "-i", cfg["identity"], "--", cfg["destination"]]
 
@@ -28,6 +28,7 @@ def main():
     search = ops.add_parser("search")
     search.add_argument("query")
     search.add_argument("--path", default="/")
+    search.add_argument("--provider")
     listing = ops.add_parser("list")
     listing.add_argument("path", nargs="?", default="/")
     for cmd in (search, listing):
@@ -41,9 +42,7 @@ def main():
             cmd.add_argument("--chunk", type=int, default=0)
     ops.add_parser("exec").add_argument("command", nargs=argparse.REMAINDER)
     args = parser.parse_args()
-    ssh = route()
-    if args.op == "status":
-        return subprocess.call(ssh + ["cd candidate && python3 -B archive_status.py local.json"])
+    query_user, ssh = route()
     if args.op == "exec":
         if not args.command:
             parser.error("Provide a command")
@@ -58,8 +57,16 @@ trap 'rm -rf -- "$scratch"' EXIT
         return subprocess.call(ssh + [shlex.join(["sudo", "-n", "-u", "archive-reader", "--",
                                                   "sh", "-c", run, "review", *args.command])])
     req = dict(vars(args), op="collection-" + args.op, collection="1")
+    if args.op == "search":
+        req["include_providers"] = True
+    if args.op in ("read", "preview"):
+        program = ["sudo", "-n", "-u", "archive-reader", "--", "/usr/bin/python3", "-B",
+                   "/srv/agent-archive/candidate/local_archive.py", "/srv/agent-archive/library", "serve"]
+    else:
+        program = ["sudo", "-n", "-u", query_user, "--", "/usr/bin/python3", "-I", "-B",
+                   "/opt/agent-conversation-archive/archive_query.py"]
     with tempfile.TemporaryFile() as out:
-        subprocess.run(ssh + ["cd candidate && python3 -B remote_search_reader.py"],
+        subprocess.run(ssh + [shlex.join(program)],
                        input=json.dumps(req).encode(), stdout=out, check=True)
         out.seek(0)
         if args.op == "read":
@@ -71,10 +78,6 @@ trap 'rm -rf -- "$scratch"' EXIT
             result = json.load(out)
             if "error" in result:
                 raise ValueError(result["error"])
-            if args.op == "search" and result.get("entries"):
-                result = json.loads(subprocess.check_output(
-                    ssh + ["cd candidate && python3 -B archive_status.py local.json search"],
-                    input=json.dumps(result).encode()))
             print(json.dumps(result))
 
 

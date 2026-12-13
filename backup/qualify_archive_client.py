@@ -32,6 +32,10 @@ class ClientTests(unittest.TestCase):
         self.assertEqual(status["logical_paths"], len(self.rows))
         self.assertEqual(len({r["path"] for r in self.rows}), len(self.rows))
         self.assertTrue(all(r["current"] in r["versions"] for r in self.rows))
+        roots = json.loads(call("list", "/"))["entries"]
+        self.assertEqual({r["name"] for r in roots}, {r["identity"][0] for r in self.rows})
+        self.assertEqual(call("exec", "id", "-un").strip(), b"archive-reader")
+        call("exec", "test", "!", "-w", "manifest.jsonl")
         print("Paths, versions and tied observations:", len(self.rows),
               sum(len(r["versions"]) for r in self.rows), sum(r["ambiguous"] for r in self.rows))
 
@@ -78,6 +82,43 @@ class ClientTests(unittest.TestCase):
         self.assertEqual(hashlib.sha256(data).hexdigest(), small["pin"])
         self.assertEqual(len(data), small["bytes"])
         print("Verified ranked first page, pinned result and unindexed sidecar")
+
+    def test_provider_search_and_native_reads(self):
+        result = json.loads(call("search", "mime:*"))
+        counts = result["providers"]
+        first = {entry["path"].split("/")[2] for entry in result["entries"]}
+        self.assertEqual(sum(counts.values()), result["total"])
+        self.assertGreater(len(counts), 1)
+        self.assertTrue(first <= counts.keys())
+        for provider in counts:
+            scoped = json.loads(call("search", "mime:*", "--provider", provider))
+            self.assertEqual(scoped["providers"], counts)
+            self.assertEqual(scoped["total"], counts[provider])
+            self.assertEqual(scoped["provider"], provider)
+            self.assertEqual({e["path"].split("/")[2] for e in scoped["entries"]}, {provider})
+            hit = min(scoped["entries"], key=lambda e: e["bytes"])
+            raw = call("read", hit["path"], hit["pin"])
+            self.assertEqual(hashlib.sha256(raw).hexdigest(), hit["pin"])
+        print("Providers on page one, verified overall and beyond page one:",
+              len(first), len(counts), len(counts.keys() - first))
+
+    def test_short_pages_keep_query_scope(self):
+        for query in ("project", "home lab"):
+            full = json.loads(call("search", query))
+            self.assertGreater(len(full["entries"]), 50)
+            first = json.loads(call("search", query, "--limit", "50"))
+            self.assertEqual(first["next_offset"], 50)
+            self.assertEqual(first["providers"], full["providers"])
+            self.assertEqual(first["total"], full["total"])
+            self.assertEqual(first["entries"], full["entries"][:50])
+            provider = full["entries"][0]["path"].split("/")[2]
+            page = json.loads(call("search", query, "--limit", "1", "--provider", provider))
+            self.assertEqual(page["entries"], full["entries"][:1])
+            self.assertEqual(page["total"], full["providers"][provider])
+            end = json.loads(call("search", query, "--limit", "1", "--offset", str(full["total"])))
+            self.assertIsNone(end["next_offset"])
+            self.assertEqual(end["entries"], [])
+        call("search", query, "--limit", "0", success=False)
 
 
 if __name__ == "__main__":

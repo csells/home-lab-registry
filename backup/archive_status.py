@@ -49,15 +49,19 @@ def status(work):
                         backup=receipt("backup"), verified_restore=receipt("verified-restore"))
 
 
+def mark_dashboard(work, result):
+    with closing(sqlite3.connect((work / "locations.db").as_uri() + "?mode=ro", uri=True)) as db:
+        for hit in result["entries"]:
+            hit["dashboard"] = bool(db.execute("""SELECT 1 FROM files f WHERE path=? AND hash=?
+                AND NOT EXISTS(SELECT 1 FROM attestations a WHERE a.snapshot=f.snapshot AND a.proof='local')
+                LIMIT 1""", (hit["path"], hit["pin"])).fetchone())
+
+
 if __name__ == "__main__":
     work = Path(json.loads(Path(sys.argv[1]).read_bytes())["work"])
     if sys.argv[2:] == ["search"]:
         result = json.load(sys.stdin)
-        with closing(sqlite3.connect((work / "locations.db").as_uri() + "?mode=ro", uri=True)) as db:
-            for hit in result["entries"]:
-                hit["dashboard"] = bool(db.execute("""SELECT 1 FROM files f WHERE path=? AND hash=?
-                    AND NOT EXISTS(SELECT 1 FROM attestations a WHERE a.snapshot=f.snapshot AND a.proof='local')
-                    LIMIT 1""", (hit["path"], hit["pin"])).fetchone())
+        mark_dashboard(work, result)
     else:
         result = status(work)
     print(json.dumps(result))

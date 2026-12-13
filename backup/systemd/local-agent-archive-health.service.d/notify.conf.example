@@ -1,0 +1,7 @@
+[Service]
+StateDirectory=local-agent-archive-health
+StateDirectoryMode=0700
+EnvironmentFile=/etc/agent-conversation-archive/notify.env
+LoadCredential=sender:/etc/agent-conversation-archive/alert-credential
+ExecStart=
+ExecStart=/usr/bin/python3 -B exporters/archive_alert.py --local --config /etc/agent-conversation-archive/local.json --state /var/lib/local-agent-archive-health/alert.json --smtp-credential %d/sender --smtp-host ${SMTP_HOST} --recipient ${RECIPIENT}

@@ -1,12 +1,19 @@
 """Keep Recoll postings for the newest retained transcript members."""
 import hashlib
+import os
+import re
+import resource
+import shutil
 import sqlite3
 import subprocess
+import tempfile
+import time
 from contextlib import closing
 from pathlib import Path
 
-from archive_index import HEX, search_paths
+from archive_index import HEX, index_lock, search_paths, segments
 from prompt_history import VIRTUAL
+from exporters.session_tree import primary_stream
 
 TEXT_SUFFIXES = {".json", ".jsonl", ".ndjson", ".md", ".txt", ".log", ".yaml", ".yml"}
 
@@ -55,9 +62,10 @@ def select_latest(rows):
             leaf = "/".join(tail[1:] if tail[:1] == ["current"] else tail)
             if HEX.fullmatch(Path(leaf).stem) and Path(leaf).suffix == ".jsonl":
                 continue  # retention hook's content-addressed prior stream
-            if single or prompt_projection or (agent in {"pi", "codex", "claude-code"} and (
-                    leaf in {"latest.jsonl", "session.jsonl", "rollout.jsonl"}
-                    or leaf.startswith("streams/") and leaf.endswith(".jsonl"))):
+            # Preserve the exporter's provenance key for independently recorded
+            # streams. Only alternate names for the same main file compete.
+            if single or prompt_projection or (agent in {"pi", "codex", "claude-code"} and
+                    leaf in {"latest.jsonl", "session.jsonl", "rollout.jsonl"}):
                 leaf = "@primary"
         physical_parts = Path(physical).parts
         supplement = supplemental_member(session[1], session[2], physical) if len(session) == 3 else None
@@ -81,9 +89,12 @@ def select_latest(rows):
         rank = (revision, not single, physical, path)
         if key not in heads or rank > heads[key][0]:
             heads[key] = rank, single, supplement, row
-    for (session, _), (rank, single, supplement, row) in heads.items():
+    streams = {session for session, leaf in heads if leaf.startswith("streams/")}
+    for (session, leaf), (rank, single, supplement, row) in heads.items():
+        if session in streams and row["member"].startswith(VIRTUAL):
+            continue
         newest_uses_folder = layouts.get(session, (None, not single))[1]
-        if not supplement and newest_uses_folder != (not single):
+        if not supplement and not leaf.startswith("streams/") and newest_uses_folder != (not single):
             # A local incremental export may have added only a sibling
             # to an imported singleton. A newer primary wins via heads.
             if session not in local_folders or session[1] == "bb":
@@ -119,23 +130,8 @@ def search_members(rows):
             if session not in fallback or priority[leaf] > fallback[session][0]:
                 fallback[session] = priority[leaf], row
             continue
-        if tail:
-            if provider == "goose":
-                main = leaf == identity + ".jsonl"
-            elif provider in {"claude-code", "codex", "pi"}:
-                # Native child-agent transcripts are conversations too.
-                main = leaf.endswith(".jsonl") and (
-                    len(tail) == 1 or tail[0] in ("streams", "subagents")
-                ) and leaf != "hooks.jsonl"
-            else:
-                main = leaf == {
-                    "bb": "events.json",
-                    "gas-city": "raw.json",
-                    "t3-code": "messages.jsonl",
-                    "worker-recorder": "records.jsonl",
-                }.get(provider, "messages.jsonl")
-            if not main:
-                continue
+        if tail and not primary_stream(provider, identity, leaf):
+            continue
         primary.add(session)
         yield row
     for session, (_, row) in fallback.items():
@@ -147,16 +143,20 @@ def path_list(paths):
     return "".join(path + "\n" for path in sorted(set(paths))).encode()
 
 
-def recoll_files(confdir):
+def recoll_files(confdir, keys=()):
     if not (confdir / "xapiandb").exists():
         return set()
-    return {path for path, in search_paths(confdir, "mime:*")}
+    return {path for path, in search_paths(confdir, "mime:*", keys)}
 
 
 def edit_index(confdir, flags, paths):
+    start = time.monotonic()
+    blocks = resource.getrusage(resource.RUSAGE_CHILDREN).ru_oublock
     if paths:
         subprocess.run(["recollindex", "-c", str(confdir), *flags], input=path_list(paths),
                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
+    return {"seconds": round(time.monotonic() - start, 3),
+            "output_blocks": resource.getrusage(resource.RUSAGE_CHILDREN).ru_oublock - blocks}
 
 
 def observations(db):
@@ -165,48 +165,190 @@ def observations(db):
         ) AS local_capture FROM files f JOIN publications p USING(snapshot)""")
 
 
-def publish_latest(database, confdir, mount):
+def index_input(mount, row, objects):
+    source = mount / row["snapshot"] / row["member"].lstrip("/")
+    pin = row["hash"]
+    # Imported receipts can outlive their temporary decrypted mounts. Give
+    # Recoll an extension-bearing link to the retained object in that case.
+    if objects is not None and not source.exists() and not row["local_capture"]:
+        if not HEX.fullmatch(pin):
+            raise ValueError("Invalid object pin")
+        folder = mount / "index-inputs"
+        folder.mkdir(mode=0o700, exist_ok=True)
+        if folder.resolve(strict=True) != folder:
+            raise ValueError("Unexpected index input directory")
+        obj = objects / pin
+        if obj.resolve(strict=True) != obj or not obj.is_file():
+            raise ValueError("Missing immutable archive object")
+        source = folder / (pin + Path(row["path"]).suffix.lower())
+        if not source.exists():
+            os.link(obj, source)
+        if not source.samefile(obj):
+            raise ValueError("Index input differs from its archive object")
+    if source.resolve(strict=True) != source or not source.is_file():
+        raise ValueError("Latest immutable archive member unavailable")
+    with source.open("rb") as inp:
+        if hashlib.file_digest(inp, "sha256").hexdigest() != pin:
+            raise ValueError("Latest archive file differs from its receipt")
+    return str(source)
+
+
+def build_segment(confdir, paths, flush_mb):
+    """Build only in private scratch. Never edit the base through a copied dbdir."""
+    root = confdir / "segments"
+    root.mkdir(exist_ok=True)
+    if root.resolve(strict=True) != root or not paths:
+        raise ValueError("Invalid segment destination")
+    settings = (confdir / "recoll.conf").read_bytes()
+    if re.search(rb"(?im)^\s*(?:\[|(?:dbdir|cachedir)\s*=)", settings):
+        raise ValueError("Segment builds require a flat Recoll configuration with relative defaults")
+    if flush_mb is not None:
+        if type(flush_mb) is not int or flush_mb <= 0:
+            raise ValueError("Invalid segment flush size")
+        settings = re.sub(rb"(?im)^\s*idxflushmb\s*=.*$", b"", settings)
+        settings += f"\nidxflushmb = {flush_mb}\n".encode()
+    key = hashlib.sha256(path_list(paths)).hexdigest()
+    with tempfile.TemporaryDirectory(dir=root, prefix=".building-") as directory:
+        scratch = Path(directory)
+        for name in ("backends", "mimeconf", "mimemap", "mimeview", "ptrans"):
+            if (confdir / name).is_file():
+                shutil.copyfile(confdir / name, scratch / name)
+        (scratch / "recoll.conf").write_bytes(settings)
+        stats = edit_index(scratch, ["-i", "-f"], paths)
+        if recoll_files(scratch) != paths:
+            raise ValueError("Incomplete change index")
+        target = root / key
+        target.mkdir()
+        (scratch / "xapiandb").rename(target / "xapiandb")
+    return key, stats
+
+
+def retire_segments(confdir, active):
+    root = confdir / "segments"
+    if not root.exists():
+        return
+    if root.resolve(strict=True) != root:
+        raise ValueError("Unexpected segment directory")
+    obsolete = [p for p in root.iterdir() if p.name not in active and (
+        HEX.fullmatch(p.name) or re.fullmatch(r"\.building-[a-z0-9_]{8}", p.name))]
+    if not obsolete:
+        return
+    # The caller serializes writers. No reader can start using a retired
+    # segment after the SQLite commit, but an older reader can still hold it.
+    with index_lock(confdir, exclusive=True):
+        for child in obsolete:
+            shutil.rmtree(child)
+
+
+def partition_segments(previous, wanted):
+    active, survivors = {}, set()
+    for key, locations in previous.items():
+        if locations <= wanted:
+            active[key] = locations
+        else:
+            survivors.update(locations & wanted)
+    return active, survivors
+
+
+def prepare_segments(confdir, base, active, wanted, added, survivors, flush_mb):
+    stats = dict(seconds=0, output_blocks=0)
+    # Keep survivors separate. Otherwise the same cold files would be
+    # copied every time a growing session is replaced.
+    for paths in (added, survivors):
+        if paths:
+            key, cost = build_segment(confdir, paths, flush_mb)
+            active[key] = paths
+            for field in stats:
+                stats[field] += cost[field]
+    if base.union(*active.values()) != recoll_files(confdir, active):
+        raise ValueError("Recoll could not open the complete set of indexes")
+    if wanted - base != set().union(*active.values()):
+        raise ValueError("Incorrect change index coverage")
+    return stats
+
+
+def publish_latest(database, confdir, mount, *, objects=None, segmented=None, flush_mb=None):
     """Stage missing postings, switch the visible heads together, then prune obsolete postings.
 
     Each retry inventories Recoll itself, including abandoned work from a previous process.
     The receipt importer serializes writers with its file lock.
     """
+    if segmented is not None and type(segmented) is not bool:
+        raise ValueError("index_segments must be a boolean")
     with closing(sqlite3.connect(database, timeout=60)) as db:
         db.row_factory = sqlite3.Row
         rows = list(observations(db))
-        existing = recoll_files(confdir)
+        previous = segments(db)
+        # A missing setting after recovery must not silently trigger a costly
+        # consolidation. Existing single-index installations stay unchanged.
+        if segmented is None:
+            segmented = bool(previous)
+        if previous or segmented:
+            retire_segments(confdir, previous)
+        base = recoll_files(confdir)
+        existing = base.union(*previous.values()) if segmented else base
         by_hash = {}
         for row in rows:
             if row["local"] in existing:
                 by_hash[row["hash"]] = row["local"]
-        selected, added = [], set()
-        for row in search_members(rows):
+        heads, added = list(search_members(rows)), set()
+        for row in heads:
             checksum = row["hash"]
             if checksum not in by_hash:
-                source = mount / row["snapshot"] / row["member"].lstrip("/")
-                if source.resolve(strict=True) != source or not source.is_file():
-                    raise ValueError("Latest immutable archive member unavailable")
-                with source.open("rb") as inp:
-                    if hashlib.file_digest(inp, "sha256").hexdigest() != checksum:
-                        raise ValueError("Latest archive file differs from its receipt")
-                by_hash[checksum] = str(source)
-                added.add(str(source))
-            selected.append((row["path"], checksum, row["bytes"], by_hash[checksum]))
-        if not selected and existing:
+                by_hash[checksum] = index_input(mount, row, objects)
+                added.add(by_hash[checksum])
+        if not heads and existing:
             raise ValueError("Refusing to empty a populated session index")
+        active, repacked = {}, set()
+        if segmented:
+            active, survivors = partition_segments(previous, {by_hash[row["hash"]] for row in heads})
+            # A restore can move the archive. Resolve every survivor through its
+            # receipt again instead of opening an old absolute URL from Recoll.
+            for row in heads:
+                pin = row["hash"]
+                if by_hash[pin] in survivors:
+                    survivors.remove(by_hash[pin])
+                    by_hash[pin] = index_input(mount, row, objects)
+                    repacked.add(by_hash[pin])
+        selected = [(r["path"], r["hash"], r["bytes"], by_hash[r["hash"]]) for r in heads]
         wanted = {r[3] for r in selected}
-        edit_index(confdir, ["-i", "-f"], added)
-        actual = recoll_files(confdir)
-        if wanted - actual:
-            raise ValueError("Recoll skipped a latest text member")
-        with db:
+        added_bytes = sum(Path(path).stat().st_size for path in added)
+        if segmented:
+            if not base:
+                raise ValueError("Segmented updates require a populated base")
+            addition = prepare_segments(confdir, base, active, wanted, added, repacked, flush_mb)
+        else:
+            addition = edit_index(confdir, ["-i", "-f"], added)
+            actual = recoll_files(confdir)
+            if wanted - actual:
+                raise ValueError("Recoll skipped a latest text member")
+        unchanged = (segmented and previous == active and not added and not repacked
+                     and set(selected) == {tuple(row) for row in db.execute(
+                         "SELECT path,hash,bytes,local FROM search_files")})
+        if not unchanged:
+            db.execute("BEGIN IMMEDIATE")
             db.execute("CREATE TABLE IF NOT EXISTS search_files(path TEXT PRIMARY KEY,hash TEXT NOT NULL,bytes INTEGER NOT NULL,local TEXT NOT NULL)")
             db.execute("CREATE INDEX IF NOT EXISTS search_by_location ON search_files(local)")
+            if segmented or previous:
+                db.execute("CREATE TABLE IF NOT EXISTS search_segments(segment TEXT,local TEXT PRIMARY KEY)")
+                db.execute("DELETE FROM search_segments")
+                db.executemany("INSERT INTO search_segments VALUES(?,?)",
+                               ((key, path) for key in sorted(active) for path in sorted(active[key])))
             db.execute("DELETE FROM search_files")
             db.executemany("INSERT INTO search_files VALUES(?,?,?,?)", selected)
             db.executemany("UPDATE files SET local=? WHERE hash=? AND local<>?",
-                           [(loc, h, loc) for h, loc in by_hash.items() if loc in added])
-        edit_index(confdir, ["-e"], actual - wanted)
-        if recoll_files(confdir) != wanted:
+                           [(loc, h, loc) for h, loc in by_hash.items() if loc in added or loc in repacked])
+            db.commit()
+        if previous or segmented:
+            retire_segments(confdir, active)
+        purge = set() if segmented else actual - wanted
+        pruning = edit_index(confdir, ["-e"], purge)
+        if not segmented and recoll_files(confdir) != wanted:
             raise ValueError("Physical Recoll inventory differs from the latest text members")
-        return {"members": len(selected), "indexed_locations": len(wanted), "purged_locations": len(actual - wanted)}
+        return {"members": len(selected), "indexed_locations": len(wanted),
+                "added_locations": len(added), "added_bytes": added_bytes,
+                "purged_locations": len(purge), "segments": len(active),
+                "hidden_base_locations": len(base - wanted) if segmented else 0,
+                "repacked_locations": len(repacked),
+                "repacked_bytes": sum(Path(path).stat().st_size for path in repacked),
+                "addition": addition, "pruning": pruning}

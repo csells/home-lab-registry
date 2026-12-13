@@ -474,6 +474,16 @@ search results by path and SHA-256 pin and read the native records. Search
 preserves Recoll's order, including across pages. Aliases sharing a posting
 are ordered by path. Directory listings keep their alphabetical order.
 
+Local search includes a `providers` map of matching file counts across
+the entire requested path before paging. Use `search QUERY --provider NAME`
+to page just that provider across machines in the same relevance order.
+The map stays unchanged and `total` counts only the selected provider.
+Use the exact folder name from the map. The client can shorten a page
+with `--limit N`. Continue with `--offset` set to the returned
+`next_offset` until it is null. Compare indexed coverage with
+`inventory --summary` and inspect the underlying requests before counting
+conversations. The encrypted dashboard route only supports path scoping.
+
 Before changing selection, save a consistent copy of the locator, index
 configuration, Xapian database and receipt state with the writer stopped
 or locked. Compare the proposed paths and pins with `search_files`. Run
@@ -535,10 +545,15 @@ services. Use a separate scratch directory for analysis.
    The initial capture requests full inputs unless a verified bootstrap is
    supplied as described below. Subsequent incremental exports
    use verified local manifests for matching scopes. An interrupted commit
-   resumes the pending capture first. Compare the capture IDs and times in
+   resumes the pending capture first. Manual `capture` stops after replay.
+   The scheduled `daily` command holds the writer lock through replay and
+   a fresh export against the recovered source manifests. Compare the capture IDs and times in
    `local-capture.json` and `local-index.json`. Check unclassified files,
    deferred inputs, missing assets and the individual source manifests.
    The index command requires a populated checkpoint.
+   A daily invocation records `daily-in-progress.json` under the writer
+   lock. When the lock is free, a remaining marker means collection
+   failed or stopped early. A successful daily retry clears the marker.
 
 In a local receipt the locator's snapshot field is the digest of
 `capture.json`. The manifest labels this origin `local`. Only `restic`
@@ -548,20 +563,79 @@ A successful capture or index update gives no assurance of off-host recovery.
 Keep the old production checkpoint, reader and backup chain independently
 recoverable during migration.
 
+#### Smaller index writes in staging
+
+Install the matching reader, writer and checkpoint tools together. For a
+populated local archive, set `index_segments` to `true` in the writer's
+private configuration. Staging also sets `segment_flush_mb` to 512. This
+applies only to building new indexes and used about 2.5 GiB of RAM in
+the [comparison](../specs/research/2026-12-12-local-archive.md#segmented-index-updates).
+Omit the flush setting to use the existing Recoll configuration. Use a
+flat configuration with default relative database and cache paths.
+
+The writer leaves the original Xapian database in place. It builds new
+indexes in `config/segments`, verifies their contents and publishes the
+active set and latest pins in one SQLite transaction. Reserve this
+directory for the writer. Retain the writer lock through cleanup. A retry
+removes abandoned builds. The reader opens all active indexes in one
+Recoll query and selects only published locations in relevance order.
+Use one process per request. The staging Recoll binding retained open
+descriptors after iterating results to exhaustion.
+
+Watch `segments`, `hidden_base_locations`, `repacked_bytes`, free space
+and query latency in addition to new input bytes and write counters.
+Unchanged segments stay in place. Surviving files from a partly retired
+segment go into a separate index. Retired base postings remain on disk
+and can influence relevance statistics until consolidation. They cannot
+return a superseded pin through the published search. Back up every
+active segment together with the base and locator.
+
+To consolidate, allow space and time for the original in-place writer,
+set `index_segments` explicitly to `false` and run the normal index job.
+Verify the published search and restore before reverting any binaries.
+Omitting the setting preserves active segments. An installation with
+no segments continues to use the single index by default.
+
+On a disposable writer, run the [segment replay](test_segmented_index.py)
+from this directory with `ARCHIVE_REVIEW_CONFIG=CONFIG python3 -B -m
+unittest test_segmented_index`. It reads two real retained Codex streams
+with multiple versions, clones the locator into private scratch, then
+checks replacement, repacking, retry and consolidation. Use
+[the page comparison](qualify_search_order.py) for the full published view.
+
 #### Recreate the review route
 
-Use the disposable VM's dedicated task account. Install this directory's
+Use the disposable VM's dedicated task account for the writer. Install this directory's
 Python modules, including `search_checkpoint.py` and `exporters/`, in its
 private `~/candidate/`. Put the writer's absolute-path configuration there
-as `local.json`. Keep `routes.json` beside `remote_search_reader.py`.
-The index route invokes `indexed_reader.py` with the working locator and
-Recoll configuration. Set the final reader argument to `/bin/false` in
-local-only review. The local archive route runs `local_archive.py` from a
+as `local.json`. Keep the dashboard's `routes.json` beside `remote_search_reader.py`.
+Use the fixed query command below for its local index route.
+The local archive route runs `local_archive.py` from a
 separate read-only installation as `archive-reader`. Install that copy and
 the reader tests under `/srv/agent-archive/candidate` with root ownership,
 group archive-reader and no group write access. Use
-`/srv/agent-archive/library` for the setgid library. The task SSH account
-needs permission to run the reader and scratch shell as archive-reader.
+`/srv/agent-archive/library` for the setgid library.
+
+Use a separate SSH account for the operator with no writer group membership
+or administrator privileges. Restrict the key and pin the host. Permit the
+following exact commands with noninteractive sudo. The shell grants arbitrary
+analysis as the reader. It must have no write access to the library, no
+access to private writer files and no further sudo rights.
+
+| Run as | Command |
+| --- | --- |
+| archive-reader | `/usr/bin/python3 -B /srv/agent-archive/candidate/local_archive.py /srv/agent-archive/library serve` |
+| archive-reader | `/bin/sh` with arguments for in-place analysis |
+| archive-writer | `/usr/bin/python3 -I -B /opt/agent-conversation-archive/archive_query.py` |
+
+Install [the query helper](archive_query.py), `archive_status.py`,
+`archive_index.py`, `browse.py` and `prompt_history.py` together in the
+root-owned installation, including root-owned parent directories. Keep
+`/etc/agent-conversation-archive/query.json` root-owned and readable by
+the writer, with a single `work` field naming the absolute work directory.
+Status, list and search each accept a single JSON request on stdin.
+For a disposable writer with another account name, set `query_user` in
+the private route and use that same name in the fixed sudo rule.
 Keep the operator identity and VM host pins outside the checkout.
 
 Install [archive_operator.py](archive_operator.py) as `review` (0700) in a
@@ -612,12 +686,51 @@ Set `minimum_free_bytes`, `max_capture_age_seconds`,
 `max_backup_age_seconds` and `max_verified_restore_age_seconds` to the
 site's reserve and recovery objectives. Run `python3 archive_health.py CONFIG`
 under the same identity. It returns nonzero on gaps or stale evidence.
+The local writer checks the configured reserve before capture, while
+receiving the compressed transfer, before extracting members, before
+copying SQLite databases for verification and before updating the index.
+Concurrent writes and in-progress Xapian writes can still consume more
+space. Allow headroom and monitor free space
+independently. The index receipt records bytes added and the elapsed time
+and child output blocks for addition and pruning separately. Linux reports
+these blocks in 512-byte units. They do not measure physical SSD wear.
+The `producer_metrics` field lists typed reports received per source.
+An empty list means coverage is unknown. The hourly unit and the alert
+wrapper pass `--scheduled` to flag missing enrollment even before the
+producer upgrades. Assign each source a `coverage_role` in private config.
+
+| Role | Required evidence |
+| --- | --- |
+| `cli` | Agent profile discovery and native retention spool continuity |
+| `bb` | Provider thread counts and a separately reviewed `enrolled_provider_ids` list |
+| `worker` | Worker journal inspection for the configured runs |
+
+Use `required_coverage` to add reports or specify the requirements of a
+different producer explicitly. Available keys are `agent_profiles`,
+`gas_city_observe_paths`, `native_retention`, `server_provider_threads` and
+`worker_runs`. Set `enrolled_provider_ids` to check the BB inventory itself.
+Inspect journal continuity, missing spools, unsealed runs and missing reports
+even when the deferred count is zero. The [stream audit](archive_coverage.py)
+compares current pins to the locator. Run `qualify_search_order.py CONFIG
+allocator 'mime:*'` to check the underlying search engine as well.
 An earlier deferred input stays outstanding until a later manifest for
-the same source, kind and scope includes that exact file. Reconcile any
-renames, deletions or directory-level deferrals explicitly. Unclassified
-inputs are counted separately. Connect unit failures to the
-existing monitor and verify delivery independently. A failed unit on its
-own is only a local signal.
+the same source, kind and scope includes that exact file. A deferred
+worker directory requires a sealed run with matching event digest and
+retained launch and exit pins. Reconcile renames and deletions explicitly.
+Unclassified inputs are counted separately. The existing notification
+wrapper accepts `--local` in place of `--staging STAGING` with the local
+writer config and a dedicated private state file. Configure and verify
+delivery independently. A failed unit on its own is only a local signal.
+
+For an installation that sends notifications, install the [notification
+override](systemd/local-agent-archive-health.service.d/notify.conf.example)
+as `local-agent-archive-health.service.d/notify.conf`. Put `SMTP_HOST` and
+`RECIPIENT` in the private `notify.env`. Provision the registered sender
+credential through the site's secret service. The unit reads the protected
+credential through systemd and keeps incident state outside the library.
+Use separate state for staging and production. Confirm delivery in the
+recipient mailbox and verify repeat suppression. Check the queue before
+clearing an uncertain submission, even if the probe has since recovered.
 
 The central controller owns encrypted backup and independent recovery.
 Only after a successful job, publish its `local-backup.json` receipt
@@ -628,6 +741,57 @@ snapshot ID, job evidence, omissions and verification results separately.
 The status reader validates the capture against the local locator and the
 health check measures the age of the protected data. The writer never
 creates either receipt.
+
+#### Complete encrypted recovery
+
+Keep the existing index-only checkpoint job separate. For an eligible
+persistent local writer, configure the central controller's
+`reader_command` as a pinned, restricted SSH route to
+[`search_checkpoint.py`](search_checkpoint.py) with the writer's private
+configuration. Configure `restic_command` through the controller's
+registered encrypted repository. Keep the repository secret on the
+controller. Install [archive_payload.py](archive_payload.py) and its
+dependencies on both ends. Only the controller runs the save operation.
+
+```sh
+python3 -B search_checkpoint.py CONTROLLER_CONFIG --save --full-archive
+```
+
+The writer checks its registered identity before answering
+`archive-state` or `archive-export-GENERATION`. The full archive has a
+separate tag and filename. It includes the index, locator, publication
+heads, profile and reference data, the original local receipt chain and
+all retained objects. The recovery map links raw paths to SHA-256
+digests. A file shared between the raw capture and the object store
+travels once. Unmapped inputs and original prompt aggregates travel too.
+The export covers the local receipt chain and retained library. Historical
+Drive inputs never imported into either still require the original backups.
+The controller reads the snapshot back through restic and verifies the
+complete stream, including every digest named by the map. Record the
+snapshot, generation and capture from the successful result. Preserve
+deployment configuration and identities separately through the existing
+central configuration backup.
+
+On an isolated recovery guest, use an empty private parent directory.
+Stream the verified snapshot from the controller over the authenticated
+recovery route. The following shows the data flow. Keep repository
+credentials on the controller.
+
+```sh
+set -o pipefail
+RESTIC_WRAPPER dump SNAPSHOT /agent-session-local-archive.tar |
+  ssh RECOVERY_GUEST python3 -B /opt/agent-conversation-archive/restore_local_archive.py GENERATION NEW_DIRECTORY
+```
+
+The [offline restore](restore_local_archive.py) accepts a new directory
+only. It validates member names and hashes, runs SQLite and Xapian checks,
+and reconstructs `work/mount` and `library` before exposing the directory.
+Keep the recovered tree offline if either process fails. Restore the
+writer and reader ownership, setgid directories and private permissions
+before use. Preserve the configured absolute paths. Check the manifest,
+ranked search and historical pins with producers offline. Verify the next
+incremental capture separately. Only independent recovery and successful
+verification justify recording a restore receipt.
 
 #### Permanent operator route
 
@@ -644,6 +808,28 @@ fails closed. An absent field selects the leased review. The explicit
 Keep the previous operator configuration and dashboard routes for rollback.
 
 #### Measure storage on a disposable copy
+
+On the review writer, use a separate mounted scratch filesystem that
+supports copy-on-write clones. Prepare a private configuration directory with
+a byte-identical Recoll configuration and a populated `xapian-compact
+--no-renumber` copy in its `xapiandb` subdirectory. Keep the writer idle
+while preparing the copy. Use a previous locator that includes superseded
+versions retained by the current library.
+
+```sh
+python3 -B qualify_index_refresh.py CONFIG SCRATCH_CONFIG PRIOR_LOCATOR \
+  --input-mib 24 --flush-mb 50 10 50
+```
+
+The [refresh comparison](qualify_index_refresh.py) uses the same historical
+pins for every run. Each run starts with a fresh clone of the compacted
+database. It measures additions and removals separately and checks the
+full location set and four ordered queries after each cycle. Linux child
+process block accounting excludes some filesystem activity. Free space is
+sampled every quarter second and after sync. The clone retains shared
+blocks until the trial ends. Measure normal in-place updates separately.
+Start small. A 162 MB change exhausted more than 10 GiB of headroom in
+staging. Keep the original index for rollback. Discard an interrupted trial.
 
 Run [the space check](qualify_archive_space.py) with
 `python3 -B qualify_archive_space.py CONFIG` on the staged Linux writer
@@ -682,6 +868,7 @@ and holds out their identities to check partial member updates.
 ```sh
 python3 qualify_local_capture.py CONFIG PRE_LOCAL_SAMPLE_DB SAMPLE_OBJECTS
 python3 qualify_local_delta.py CONFIG
+python3 qualify_local_fleet.py CONFIG --profile-drill
 python3 qualify_local_fleet.py CONFIG
 python3 local_capture.py CONFIG scrub
 python3 local_capture.py CONFIG preflight
@@ -697,12 +884,32 @@ receipt after releasing the space.
 
 The recovery exercise holds a shared lock for its duration. It hashes
 original inputs, streams the restricted checkpoint export directly to the
-controller verifier on the same VM, then reconstructs a fresh tree using
-hard links to the objects on that volume and the existing locator. It
+controller verifier on the same VM and retains only the exported locator
+in private scratch. It checks SQLite integrity and compares the recovered
+locations with the full Recoll result set. It reconstructs a fresh tree
+using the recovered locator and hard links to objects on that volume. It
 checks the reconstructed manifest without the export mount or cache.
 Allow time for sequential reads of the entire index and object store.
 This test leaves no backup or independent recovery receipt.
 
+On disposable storage with room for a second complete index, use
+`python3 qualify_local_recovery.py CONFIG --restore-index`. The verifier
+restores every expected member to a new private directory under the
+writer's work area. It rereads each file and compares its digest with
+the checkpoint, runs `xapian-check`, reopens Recoll and compares the full
+ordered location set before removing the temporary copy. Keep the
+default relative database location in the Recoll configuration.
+
+Use `python3 qualify_local_recovery.py CONFIG --full-archive` to exercise
+the complete local stream through a private pipe without a repository.
+The verifier checks the streamed bytes, restores the locator, and
+reconstructs both the raw and published trees with same-volume links.
+This needs the original volume. It neither submits a backup nor proves
+off-host recovery. Combine with `--restore-index` when scratch permits.
+
+Run the profile drill without root privileges. It removes and restores
+read permission on a private copy of a retained CLI profile, verifying
+the warning and the recovered digest with zero deferrals.
 Run the fleet exercise after two successive fleet captures with the same
 enrolled scopes. The latest must be complete and earlier deferred files
 must have arrived. Keep the original bootstrap configuration available
@@ -712,8 +919,14 @@ reported separately and do not prevent testing an excluded staging VM.
 
 The index checkpoint includes the local capture and index pointers when
 the writer has local receipts. A pending publication, missing pointer or
-divergent capture ID blocks checkpointing. For recovery, verify the
-controller's immutable object and raw-input sets against this generation.
+divergent capture ID blocks checkpointing. Configure the local writer's
+`service_id` with its own registry record and the producer inventory
+command with access to lifecycle, capabilities and lease metadata.
+The restricted controller entry point checks the active persistent index
+service before returning either a generation or bytes. Never bind a
+disposable guest to a production identity. Local qualification uses a
+separate pipe to the verifier and has no repository command. For recovery,
+verify the immutable object and raw-input sets against this generation.
 Preserve the path layout for index updates. Recreate the reader tree from
 the locator and objects with `local_archive.py LIBRARY publish DATABASE MOUNT`.
 Before reconnecting a writer, run the scrub, preflight, read-only tests
