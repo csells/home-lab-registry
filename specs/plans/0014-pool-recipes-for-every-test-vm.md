@@ -69,8 +69,10 @@ Protected guests, floors and guest ranges keep their meaning.
   `PUT /v1/images/{name}/content` (`lab-lease image upload`). With one, the
   allocator fetches it, trusting the system roots and an optional configured
   CA. Either way the file streams to the controller's image store while it
-  is hashed. A file over the owner's remaining quota is cut off, and a
-  digest mismatch is refused and nothing is kept.
+  is hashed. Inspecting an image that awaits its upload reports how many
+  bytes the owner may still send, and the CLI checks that first. A file over
+  the owner's remaining quota is cut off, and a digest mismatch is refused
+  and nothing is kept.
 - **Build.** A background worker builds the template for each stored digest
   in every custom-image pool, one job at a time and outside the controller
   lock. The worker records each step in the ledger before and after the job.
@@ -79,7 +81,10 @@ Protected guests, floors and guest ranges keep their meaning.
   the lowest free template ID with a new hardware UUID and the marker
   `sha256=…`. When every pool holds the template, the image is `ready`. An
   existing template for that digest is reused without sending the file
-  again.
+  again. Every ten minutes the worker also compares each pool's templates
+  with the ledger. It removes a template the ledger never recorded, such as
+  one whose build reply was lost, unless an active image or unreleased lease
+  needs its digest.
 - **Lease.** `acquire` takes `image` as a registered name or
   `sha256:<digest>`. The lease records the template it was placed on. Every
   provider step, including clone, identity checks and deletion, checks that
@@ -174,20 +179,66 @@ pools configured with `dynamic.console` offer it.
 - [x] A CachyOS lease acquired with a console returned a working token on
   the earlier recipe candidate; see the console evidence below. The console
   feature is unchanged since.
-- [ ] In disposable staging against the real lab, with a candidate in its own
+- [x] In disposable staging against the real lab, with a candidate in its own
   lease using dedicated least-privilege credentials and with a Debian pool
   and a custom-image pool on one host:
-  - [ ] The CachyOS example image registers and uploads as a custom image,
+  - [x] The CachyOS example image registers and uploads as a custom image,
     and its template is built in the template range.
-  - [ ] A lease of it with SSH readiness accepts the task key. A lease with
+  - [x] A lease of it with SSH readiness accepts the task key. A lease with
     `--console` passes the console acceptance again: screenshot, keys, ISO
     swap, reset, refusals and revocation at release.
-  - [ ] A digest mismatch is refused and nothing is stored. Another principal
+  - [x] A digest mismatch is refused and nothing is stored. Another principal
     cannot see or lease the image. A quota refusal reports its numbers.
-  - [ ] Retiring an image refuses new leases, and garbage collection removes
+  - [x] Retiring an image refuses new leases, and garbage collection removes
     its template and file once no lease uses it.
-  - [ ] A Debian lease works unchanged.
+  - [x] A Debian lease works unchanged.
 - [ ] The owner reviews the staged candidate before promotion.
+
+Custom-image staging evidence, 2026-12-13. The candidate ran with a Debian
+pool and a custom-image pool sharing the replacement pool host. The custom
+pool had two lease slots and two template IDs, a 40 GiB image disk limit, and
+store quotas of 6 GiB per file, 7 GiB and two images per owner and 8 GiB in
+all. A second task principal was configured to test owner-only use.
+
+- **Register and build.** The CachyOS example image was registered with its
+  pinned SHA-256 and attested ISO provenance. Its 5.46 GB file uploaded and
+  verified in 16 s, and its template was ready about 70 s later.
+- **SSH readiness.** A lease was ready in 172 s. Over SSH with the task key
+  it reported `ID=cachyos`, an active guest agent and sshd, and
+  `graphical.target`. It released in 7 s.
+- **Console.** A lease with `--console` was ready in 178 s and passed the
+  console acceptance again: screenshot, `sendkey` and typing, the allowed
+  ISO attached while another storage's was refused, and reset. VNC on the
+  image template, on a protected guest and every out-of-scope endpoint got
+  403. The token's effective rights were exactly the three console
+  privileges and ISO read access. Release took 9 s and left no user, ACL
+  or token secret; the old token got 401.
+- **Console-only images.** The same digest registered under a second name
+  with readiness `console` reused the template without a rebuild. It was
+  refused without `--console`. With one it was ready in 43 s, with no SSH
+  section.
+- **URL registration.** An image registered by `https` URL was fetched with
+  the configured CA, verified and built in 21 s, then leased by digest with
+  SSH in 44 s.
+- **Refusals.** An upload announcing 9 GB was refused with the bytes left.
+  A mismatched upload and a mismatched download were refused, and nothing
+  was stored. A third image was refused by the owner's count. A third digest
+  was refused because both template IDs were in use. The other principal
+  got `unknown_image` for inspecting, leasing by name or digest and
+  retiring, and `unknown_lease` for the owner's lease.
+- **Retirement and collection.** Retiring an image refused new leases at
+  once while a running lease kept its guest and the template. After that
+  lease was released, collection removed the template, its volumes and
+  grants and the stored file. Retiring the second name of a shared digest
+  kept the template the first name still needed.
+- **Debian.** A Debian lease was ready in 45 s, accepted SSH, renewed and
+  released in 7 s.
+
+The first build exposed a fault. `qm disk import` writes progress to
+standard output, which corrupted the helper's reply, so the ledger never
+recorded a template that had been built. The helper now keeps child output
+off its reply. The unrecorded template was removed with the helper, and the
+reconcile pass now removes any such template that nothing needs.
 
 Console staging evidence, 2026-12-12. A CachyOS lease acquired with
 `--console` was ready in 174 s with the grant recorded. Proxmox showed one
