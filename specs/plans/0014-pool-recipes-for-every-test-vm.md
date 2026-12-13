@@ -176,14 +176,6 @@ pools configured with `dynamic.console` offer it.
 
 - [ ] The owner reviews the staged candidate, release `b1babbda`, before
   promotion.
-- [ ] Run the Apple worker's same-commit preflight. The Tart worker source is
-  unchanged since the production release, and the worker built from this
-  commit passes its contract test, but its `--preflight` against the live
-  worker configuration still needs the owner's go-ahead.
-- [ ] Check ownership matching for custom-image and console leases on the
-  Discrepancies view. Staging cannot show it yet: matching needs guest
-  reports from the collectors, and only the production dashboard holds a
-  stream client identity. See [Staging limits](#staging-limits).
 - [ ] Roll out to production with the [runbook](#production-rollout) and
   run its verification.
 - [ ] Move the hand-made test guests into pools; see
@@ -273,17 +265,35 @@ Two caveats for owners. A hard reset loses guest writes that were not yet
 flushed to disk. An IDE CD-ROM attached while the guest runs takes effect at
 the next stop and start, not at a reset.
 
+**Ownership matching.** At the owner's choice, the metrics CA key was
+restored from the Drive registry backup onto the staging VM only. It issued
+a staging dashboard client certificate valid for less than a day, ending
+before the staging lease, and the key copy was then deleted. The staged
+dashboard streamed guest reports from five of its six configured hosts,
+including the pool host.
+
+In Chromium, the Discrepancies view did not flag a running custom-image
+lease or a running console lease, and the total stayed at 21. The
+reconciliation matched each guest to its lease. The staging controller's
+own guest, a lease the staged allocator does not know, stayed flagged as an
+unregistered guest. After each release, the guest left the report with no
+new finding. The staged lease review needs the production
+`inventory_machines` mapping from node to machine record; without it, a
+lease guest is reported as unregistered.
+
+**Apple worker.** `lab-tart-worker --preflight`, built from the candidate
+commit, ran read-only against the live worker configuration. It reported
+the slot idle, the template verified, and memory and storage above their
+floors. The Tart worker source is unchanged since the production release.
+
 ### Staging limits
 
-- Ownership matching on the Discrepancies view needs collector guest
-  reports. They arrive only over mutually authenticated streams, and the
-  stream client identity exists only on the production dashboard. Showing
-  matching in staging needs the owner to choose: copy that identity to the
-  staging dashboard, or restore the metrics CA key from its backup and issue
-  a short-lived staging client certificate. The recommendation is the
-  second, with the certificate expiring when staging ends.
 - The Leases tab could label custom-image and console leases. That is a
   small follow-up, not a rollout blocker.
+- The only Drive copy of the metrics CA key found is in the oldest retained
+  registry snapshot. The registry records name a newer snapshot that
+  retention has already pruned. Preserve the key independently before that
+  snapshot ages out too.
 
 ## Production rollout
 
@@ -381,7 +391,8 @@ Use a task principal created for the check and revoke it afterwards.
    remains.
 4. **Dashboard.** During steps 2 and 3, the Leases tab lists each lease, and
    Discrepancies matches its guest to the lease. Both clear after release.
-5. **Apple worker.** Run the same-commit `--preflight` on the Mac.
+5. **Apple worker.** Run the same-commit `--preflight` on the Mac again
+   just before activation.
 6. Record the release ID, the backup snapshot, the checks and the new
    pool's pins in the allocator's registry record.
 
