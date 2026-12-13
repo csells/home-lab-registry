@@ -14,9 +14,11 @@ it is enrolled, archive the plan. It extends archived
   units only, so a service that runs as a per-user systemd unit has no native
   observation. A candidate on branch `feature/user-systemd-publisher`
   (`0ad4f41`) reads a named user's own service manager and passed staging on
-  2026-12-12: running, removed, lingering off, unknown and invalid user. Promote
-  it as part of a platform release, bind the production record and confirm a
-  fresh `present` observation.
+  2026-12-12: running, removed, lingering off, unknown and invalid user. That
+  staging has ended and its staging enrollment was removed. The candidate
+  ships in a platform release after its own review; the team that operates
+  the per-user service then binds its production record and confirms a fresh
+  `present` observation when it next deploys.
 
 ## Continuing rule
 
