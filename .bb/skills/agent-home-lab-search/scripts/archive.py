@@ -183,7 +183,7 @@ def local(args):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--production", action="store_true",
-                        help="Explicitly use the production dashboard and encrypted reader for search or read")
+                        help="Use the authenticated dashboard for search or read")
     ops = parser.add_subparsers(dest="op", required=True)
     search = ops.add_parser("search", help="Search all retained machines and agents by default")
     search.add_argument("query")
@@ -222,7 +222,7 @@ def main():
     if not args.production:
         return local(args)
     if args.op == "search" and args.provider is not None:
-        parser.error("The encrypted dashboard route supports --path, not --provider.")
+        parser.error("Use --path through the dashboard or omit --production for --provider.")
     if args.op not in ("search", "read"):
         parser.error("Production supports search and read only.")
     if not args.path.startswith("/"):

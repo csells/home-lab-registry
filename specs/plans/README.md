@@ -12,7 +12,7 @@ the public repository and this index.
 | Plan | Current state |
 | --- | --- |
 | [0005 Inventory coverage and change delivery](0005-inventory-coverage-and-change-delivery.md) | One closing item: enroll the user-service publisher, whose candidate passed staging. |
-| [0013 Local agent archive](0013-local-agent-archive.md) | Keep daily encrypted Drive collection and deliver to a compressed local reader. A new index checkpoint and Drive originals reproduced the verified history and search in staging. Verify permanent storage, recurring jobs, notifications and rollback. Producer coverage work continues separately. |
+| [0013 Local agent archive](0013-local-agent-archive.md) | Production serves ranked native files from compressed storage. Follow the next daily receipt, storage growth, recovery and outstanding producer coverage. |
 | [0014 Pool images for every test VM](0014-pool-recipes-for-every-test-vm.md) | Open: a Debian lease on the retained pool host under the current release, moving hand-made test guests into pools and the NVMe move. The shipped design is in the architecture. |
 
 ## Archived

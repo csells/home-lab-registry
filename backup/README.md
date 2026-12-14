@@ -203,7 +203,7 @@ An unchanged database and journal reuse the prior projection inventory.
 
 ### Search and archive readback
 
-The project [agent-home-lab-search skill](../.bb/skills/agent-home-lab-search/SKILL.md) defaults to the [local archive under review](#local-archive-candidate). Check its snapshot coverage with `status`. The registry dashboard and explicit `--production` route search the production archive. The [indexed search procedure](#indexed-conversation-search) covers daily updates and encrypted readback.
+The project [agent-home-lab-search skill](../.bb/skills/agent-home-lab-search/SKILL.md) defaults to the [permanent local archive](#local-archive). Check its snapshot coverage with `status`. The registry dashboard and explicit `--production` route search the production archive. The [indexed search procedure](#indexed-conversation-search) covers daily updates and encrypted readback.
 
 Run unit checks with `cargo test --locked --manifest-path backup/rust/Cargo.toml`.
 Real admission, credential and recovery acceptance must additionally run against
@@ -438,7 +438,9 @@ Use the receipt's full snapshot ID, capture root and SHA-256 to resolve files. T
 
 For earlier captures that predate the verification marker, use `--history-plan` and `--history-sha256` with an independently verified inventory. Each snapshot entry supplies its full `snapshot`, `time` and `sources`. Each source supplies `machine`, `kind`, the absolute `manifest_member` inside that snapshot, and the verified manifest `sha256`. An optional `rules` list uses the collector's session layout syntax. Supply the same pinned reference catalog as for raw daily receipts.
 
-The [search timer](systemd/agent-session-search.timer) checks hourly for completed receipts and catches up after downtime. It indexes daily captures on their own schedule. The [service](systemd/agent-session-search.service) reads `/etc/agent-session-search/index.env`. Set `SNAPSHOT_MOUNT` to the authorized reader's read-only mount with full snapshot IDs, `VERIFIED_MARKERS` to its atomically refreshed JSON output from `restic snapshots --json --tag archive-verified:agent-conversation-archive`, and `CAPTURE_ROOT` to the capture root inside each daily snapshot. Set `SOURCE_PROFILES`, `REFERENCE_CATALOG` and `REFERENCE_SHA256` for raw mapping. Install the Recoll configuration in the service state directory and set its `topdirs` to that mount. The index service needs read access to these inputs and write access to its own state directory. The dashboard reader continues to handle decryption.
+The [mount-based timer](systemd/agent-session-search.timer) is an
+alternative for a standalone receipt import. Keep it disabled on a
+Drive receiver. Run only one delivery writer per index.
 
 For a populated index on a separate machine, the backup controller runs the
 [delivery timer](systemd/agent-session-search-delivery.timer). Its [sender](search_receipt_feed.py)
@@ -455,20 +457,18 @@ the proposed latest paths and digests with the live selection. A newly
 discovered supplemental member can share a session with its native transcript.
 
 The [remote dashboard reader](remote_search_reader.py) accepts the existing
-browse API. Its adjacent private `routes.json` supplies two command argument
-arrays. `index` performs conversation lookups. `files` opens the resulting
-pinned snapshot member and serves other backup folders. Each command can use
-its own restricted SSH identity. The project search skill discovers the
-production collection from the registry and returns dashboard links for human review.
+browse API. Its adjacent private `routes.json` supplies three commands.
+`index` performs conversation lookups. `local_archive` serves previews
+and verified file reads. `files` handles other backup folders and the
+historical snapshot browser. The previous two-command configuration
+resolves pins through the encrypted reader and remains a rollback path.
+Restore the matching index and file routes together.
 
-Configure the dashboard helper with `indexed_reader.py --database <locations> --recoll-config <confdir> -- <existing-authorized-reader-command>`. The helper queries Recoll, resolves a selected version against its receipt and uses the existing restic reader for each preview page. All other backup operations go to the existing reader. A staging-only selector allows qualification alongside the existing archive. The project skill is `agent-home-lab-search`. Use the shell client's explicit `--production` option to search and read through the registered dashboard route.
+### Local archive
 
-### Local archive candidate
-
-This is the [local archive migration](../specs/plans/0013-local-agent-archive.md)
-under review. Production still uses the encrypted reader described above.
-The candidate's `search_members` indexes primary provider streams and falls
-back to a surviving projection, rendered transcript or prompt history when
+The [local archive](../specs/plans/0013-local-agent-archive.md) entered
+production on December 14 UTC. Its `search_members` function indexes
+primary provider streams and falls back to a surviving projection, rendered transcript or prompt history when
 necessary. Inventory and folder browsing include all retained files. Follow
 the returned `file` with ordinary tools in `exec`. Keep the logical path
 and SHA-256 pin for citations or exact reads across updates. Search
@@ -483,7 +483,7 @@ Use the exact folder name from the map. The client can shorten a page
 with `--limit N`. Continue with `--offset` set to the returned
 `next_offset` until it is null. Compare indexed coverage with
 `inventory --summary` and inspect the underlying requests before counting
-conversations. The encrypted dashboard route only supports path scoping.
+conversations. The dashboard route supports path scoping. Use the default operator for provider filtering.
 
 Before changing selection, save a consistent copy of the locator, index
 configuration, Xapian database and receipt state with the writer stopped
@@ -497,7 +497,15 @@ using real terms with multiple pages and non-alphabetical results. Run
 Keep this tree on a private Linux filesystem with hard links and Python 3.11
 or later. The writer owns a private work directory and a separate library on
 the same volume. Give the library a setgid reader group and mode 2750.
-Only authorized readers may traverse it. For review, the project skill
+Only authorized readers may traverse it. Production installs
+[`archive_operator.py`](archive_operator.py) at
+`~/.config/home-lab/agent-archive/operator` with a private `operator.json`
+containing `destination`, `identity`, `known_hosts` and `query_user`.
+Register the operator SHA-256 with `local_archive.protocol` set to 1 and
+`dashboard_local` true only after checking the dashboard against the
+same pins. The explicit `--production` client option uses that dashboard.
+
+Without a permanent route, the project skill
 discovers the single active `agent-session-archive-staging` service. Its
 private resources provide `lease_expiry`, `review_protocol` (1), a
 `review_command` under the enrolled operator's private thread storage,

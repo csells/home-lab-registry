@@ -1128,7 +1128,7 @@ events in the native records.
 
 ## Disposable VM evidence
 
-The [operator procedure](../../backup/README.md#local-archive-candidate)
+The [operator procedure](../../backup/README.md#local-archive)
 describes the candidate. The December 11 migration used the same Recoll
 1.43.0 and Xapian 1.4.29 packages as production. The copied Xapian files,
 SQLite locator, source profiles, reference and applied receipts matched

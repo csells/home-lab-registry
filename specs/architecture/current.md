@@ -1,7 +1,7 @@
 # Current home-lab architecture
 
 Reconciled 2026-12-14 UTC against main, platform release `f45e2683`
-and the verified local archive candidate. The archive reader and
+and the production archive release `78151bc`. The archive reader and
 controller have their own deployment lifecycle.
 Use the registry for current inventory, access and operational evidence.
 
@@ -456,11 +456,15 @@ A fresh VM opened that checkpoint without rebuilding and matched all 14,149
 baseline locations and four scoped queries. The interrupted successor update
 remained unacknowledged when the drill ended. The [checkpoint job](../../backup/search_checkpoint.py)
 has verified a saved generation and reused it on repeat in staging.
-Recurring production checkpoint verification remains open. The [locator catalog](../../backup/archive_index.py)
-maps hits to full snapshot IDs, member paths and content hashes. The
-[dashboard reader](../../backup/indexed_reader.py) uses the existing authorized restic reader
-to open the selected file version. The [dashboard adapter](../../backup/remote_search_reader.py) routes session queries to the permanent index and full reads to the backup controller. The project [shell client](../../.bb/skills/agent-home-lab-search/scripts/archive.py)
-defaults to the registered [local archive review](../plans/0013-local-agent-archive.md).
+On December 14 UTC the [production archive](../research/2026-12-14-archive-release.md)
+replaced restore-on-read with a compressed local tree. The
+[locator](../../backup/archive_index.py) maps hits to snapshots, members and
+hashes. The [adapter](../../backup/remote_search_reader.py) sends searches
+to the permanent index and previews and reads to the restricted
+[local reader](../../backup/local_archive.py). Other backup folders and
+snapshot history still use the controller. The project
+[shell client](../../.bb/skills/agent-home-lab-search/scripts/archive.py)
+defaults to the permanent operator, verified against the registry.
 Its explicit `--production` option calls the authenticated dashboard API
 over the operator SSH route. In the [production browser](../../dashboard/frontend/backup-browser.tsx),
 the archive entry opens the cumulative tree with one folder-scoped search field.
@@ -470,7 +474,7 @@ response and verifies the pinned bytes before serving them. The browser reader u
 paged previews with dashboards that omit that capability.
 The December 11 production release removed the single-client gates on
 archive searches and pinned downloads in the [dashboard](../../dashboard/rust/src/backup_browser.rs).
-The [Drive-backed staging receiver](../../backup/receive_search_receipt.py)
+The [Drive-backed receiver](../../backup/receive_search_receipt.py)
 extends the existing controller delivery protocol. It verifies the receipt,
 publishes immutable native files and a readable tree, updates search and
 then acknowledges the receipt. The sender also requests maintenance on
@@ -487,9 +491,11 @@ from the permanent service restored with the original snapshots alone.
 The restored receiver adopts the latest applied receipt, preserving
 the acknowledged cut during conversion to native search. The offline
 audit matched all 65,783 observations and 6,565 searchable paths and
-pins. The staging writer checks both filesystem identities before
-accepting delivery. Permanent placement and recurring verification
-remain open.
+pins. The permanent writer checks both filesystem identities before
+accepting delivery. The controller checks for delivery every 15 minutes,
+checks freshness hourly and schedules a verified index checkpoint at
+local midnight. The [three services](../research/2026-12-14-archive-release.md#recurring-jobs-and-rollback)
+share one lock. Ordinary search and file access continue while it runs.
 
 The direct collection experiment uses a separate writer. Its [capture job](../../backup/local_capture.py)
 calls `collect` and `commit` to retain source bytes and receipts. It shares
@@ -513,7 +519,7 @@ citations read one generation's manifest. The [inventory](../../.bb/skills/agent
 reports paths, pins and ties from the manifest. Agents inspect native files
 and neighboring records directly. This replaced the normalized turn reader
 on December 12 because role alone lost evidence of automated authorship.
-The staging writer can seed incremental collection from the latest
+The experimental direct writer can seed incremental collection from the latest
 imported fleet receipt, checking the source scopes and manifest digests.
 The scheduled writer resumes interrupted publication before requesting
 fresh source changes in the same run. Native streams retain their
@@ -526,7 +532,7 @@ flags a daily attempt left unfinished before receipt creation. The
 incidents and groups newly active categories into one message. Controller checkpoint commands
 check the local writer's registry service before exposing a generation.
 
-The local staging [index writer](../../backup/latest_search.py) now builds
+The [index writer](../../backup/latest_search.py) now builds
 separate Recoll indexes for changed inputs. One SQLite transaction switches
 the active indexes and the visible pins. A single Recoll query ranks
 hits across all indexes. The locator filters superseded paths before
@@ -542,7 +548,7 @@ measured repeated repacking and changes in top-ten order on subsets of
 real local captures. Full-size costs and ranking on permanent storage
 remain unverified.
 
-Both staging writers publish the latest pins before
+The Drive receiver and experimental direct writer publish the latest pins before
 [automatic maintenance](../../backup/index_maintenance.py).
 The initial policy triggers at eight segments or one hidden base location
 per ten published locations. It merges the existing postings into private
@@ -566,10 +572,8 @@ recreated a sampled archive and accepted a subsequent incremental update.
 The [full local drill](../research/2026-12-12-local-archive.md#segmented-index-updates)
 verified 22,042 payloads and reconstructed 66,122 observations using
 same-volume links. The checkpoint includes the active change indexes. Earlier Drive-only inputs remain outside that recovery stream.
-The staged dashboard reads
-native files through the same authenticated browser protocol. The client
-keeps the leased route until the permanent index record identifies the
-fixed, digest-checked operator installation and local dashboard reader.
+The dashboard and operator use the same native files and pins.
+The client verifies the installed operator's digest before dispatch.
 A separate [storage drill](../research/2026-12-12-local-archive.md#december-12-storage-measurements)
 used Xapian compaction with stable document IDs and transparent Btrfs
 compression. The [probe](../../backup/qualify_archive_space.py) checks
@@ -584,7 +588,7 @@ verified recovery of the local view, packing, maintenance under concurrent
 reads and restart on separate compressed volumes. The existing controller
 owns daily collection.
 
-In staging, [search_members](../../backup/latest_search.py) narrows the latest
+In production, [search_members](../../backup/latest_search.py) narrows the latest
 files to primary session streams, with a fallback for prompt-only and
 transcript-only sessions. Other members remain accessible by pin. The
 [query adapter](../../backup/archive_index.py) records each Recoll location's
@@ -602,12 +606,10 @@ tree has advanced past the indexed revision, the filename points into
 publications. On a review with only imported data, the capture comparison
 is null and the import timestamp gives the cutoff.
 
-The existing production release still keeps the newest
-Codex projection and rendered transcript alongside the native rollout. Claude
-tool results keep their own entries. A verified native transcript takes
-precedence over a prompt-only record for the same identity. For a prompt-only
-hit, the [controller](../../backup/browse.py) checks both the encrypted archive
-member’s plaintext hash and the selected prompt bytes before returning them.
+Native streams take precedence over redundant renderings in search.
+Prompt-only hits retain the original aggregate and its hash alongside
+the selected bytes. The former [controller reader](../../backup/browse.py)
+remains available for rollback to the encrypted originals.
 The dashboard runs archive searches and pinned downloads concurrently. Production verification on December 11 completed three overlapping searches and three overlapping downloads. All downloads matched their SHA-256 pins.
 The [receipt tests](../../backup/test_receipt_index.py) cover member selection,
 and the [reader tests](../../backup/test_browse.py) exercise prompt extraction in

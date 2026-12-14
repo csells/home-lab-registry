@@ -1,12 +1,13 @@
 # Local agent archive
 
-Status: active in disposable staging, reconciled 2026-12-14 UTC. The
+Status: active follow-up after production release `78151bc`, 2026-12-14 UTC.
+The [production evidence](../research/2026-12-14-archive-release.md) and
 [architecture](../architecture/current.md#agent-conversation-archive)
-distinguishes the stable encrypted reader from the local candidate.
+describe the local production reader and its encrypted recovery path.
 [Staging evidence](../research/2026-12-12-local-archive.md) covers the
 original migration, native search, comparative evaluations, fleet
-updates, failure drills and storage measurements. The disposable archive
-remains excluded from the backup schedule.
+updates, failure drills and storage measurements. Disposable guests
+were excluded from the backup schedule.
 
 ## Acceptance criteria
 
@@ -90,9 +91,8 @@ experiments. They are superseded as production requirements.
   The 56 GiB index volume needed an offline pack. The receiver then
   removed 9,875 obsolete locations, preserved all pins and cleared the
   space warning. All 176 concurrent search checks passed.
-- [ ] Verify the permanent compressed data volume and separate index
-  within the existing reservation. Preserve both historical catalogs
-  and the current reader. Measure daily growth and backing-store reserves.
+- [x] Install separate compressed volumes. Verify both UUIDs after a
+  permanent service restart. Retain the previous index and older catalogs.
 - [x] Save a new encrypted index-only checkpoint from the permanent
   search service. Restore using only that checkpoint and the retained
   Drive originals. Verify all 88 historical mappings independently after
@@ -106,22 +106,25 @@ experiments. They are superseded as production requirements.
 - [x] Verify delivery of the next scheduled backup and a quiet repeat
   via the isolated operator transport. Check distinct lag and scratch
   alerts, restricted file access and rollback of the staged skill route.
-- [ ] Verify the installed controller timer, boot-time mounts, service
-  restart, notification delivery and rollback of both writer and reader
-  on permanent storage. Preserve the original snapshots and reader.
+- [x] Switch the dashboard and primary operator to the permanent reader
+  after matching all pins and checking the previous encrypted route.
+  The four applied receipts matched the controller at cutover.
+- [x] Verify pinned reads from the permanent service under concurrent
+  load. [Production verification](../research/2026-12-14-archive-release.md#serving-and-delivery)
+  covered the dashboard, restricted shell and providers beyond page one.
+- [x] Verify the [installed timers and rollback artifacts](../research/2026-12-14-archive-release.md#recurring-jobs-and-rollback).
+  Read back a production index checkpoint and both configuration backups.
+  Confirm scheduled delivery and freshness resume after verification.
 
-### Production readiness checks
+### Production follow-up
 
-1. Recheck permanent capacity against the measured 15 GiB compressed
-   data footprint, 28.4 GiB temporary merge peak and 11.5 GiB temporary
-   index peak. Account separately for incoming receipts, filesystem
-   overhead and growth. Verify boot order and both UUIDs on that placement.
-2. Verify recurring delivery, checkpoint readback, maintenance and alerts
-   with permanent restricted credentials and no operator relay. Check
-   failure and recovery, including where messages arrive in the mailbox.
-3. Reconcile intervening receipts. Verify the writer and reader can
-   return together to their original routes without losing a capture.
-   Compare the restored and serving audits at the same acknowledged cut.
+- [ ] Check the next new daily receipt on the permanent volumes. Measure
+  data growth and index regrowth, verify the new pins and confirm a
+  quiet repeat. Preserve the last working rollback configuration.
+- [ ] Check automatic alert delivery and recovery during a real incident,
+  including mailbox visibility. Staging proved delivery outside Inbox.
+- [ ] Exercise a paired writer and reader rollback with intervening receipts
+  on isolated infrastructure before retiring the previous configuration.
 
 ### Further qualification
 
@@ -134,9 +137,10 @@ experiments. They are superseded as production requirements.
   on the intended filesystem. Verify a complete consolidation of the
   imported base there. Include repacking, writes per byte reclaimed,
   descriptors, memory, peak disk growth and latency under contention.
-- [ ] Measure read latency, capture cost, peak temporary space, ordinary
-  daily growth and index regrowth on the intended storage before sizing
-  production. Two 61-minute staged refreshes issued at least 270 GB and
+- [ ] Measure capture cost, peak temporary space, ordinary daily growth
+  and index regrowth on permanent storage. The initial allocation used
+  the full-size rehearsal. Check it against live changes before resizing.
+  Two 61-minute staged refreshes issued at least 270 GB and
   246 GB of guest writes for 1.89 GB and 1.58 GB of input respectively.
   A 162 MB update filled a compressed 22 GiB scratch volume during
   pruning. Repeat the complete change set on permanent storage before
@@ -165,11 +169,9 @@ experiments. They are superseded as production requirements.
   storage. Check daily changes under normal contention and unattended
   alert delivery from the installed timer on capture failure, stale
   protection and low space.
-- [ ] Verify the original Drive recovery path and capture pipeline remain
-  available for rollback. After review and approved promotion, reconcile
-  intervening captures, verify stable operation and remove dedicated staging.
-  Keep automatic delivery. Retire restore-on-read only after cutover
-  evidence, including a scheduled backup and restore, is recorded.
+- [ ] Retain the previous Drive read path until a subsequent scheduled
+  backup and restore verify the new production cut. Keep the original
+  snapshots and their source coverage independently recoverable.
 
 - [x] Retest routing on the compressed review with both skills visible.
   [Four fresh agents](../research/2026-12-13-compressed-archive-agents.md)
@@ -201,8 +203,10 @@ apply. The archived plan keeps the evidence gathered for each item.
   and missed upload on the production CLI, BB and executing worker paths. Check
   each worker role and monitor acknowledged journal positions and source free
   space.
-- [ ] Qualify the full retained corpus and daily catch-up on permanent search
-  storage. Reconcile raw-only receipts, database-derived transcripts,
+- [x] Verify the retained corpus on permanent search storage. The
+  [production audit](../research/2026-12-14-archive-release.md#data-and-recovery)
+  matched the history and search digests at cutover.
+- [ ] Qualify daily catch-up. Reconcile raw-only receipts, database-derived transcripts,
   historical aliases, binary attachments and unsupported inputs with the
   admitted manifest. Measure index size, exact-version retrieval and query
   latency at full scale.
@@ -223,9 +227,11 @@ apply. The archived plan keeps the evidence gathered for each item.
   when testing recovery.
   The isolated full-disk drill passed in staging. Verify alert delivery
   and recovery on the scheduled path.
-- [ ] Keep recoverable, consistent encrypted checkpoints of the derived index
-  and locator off-host through the existing backup pipeline. Verify an
-  independent VM can open a saved checkpoint and apply only subsequent receipts
+- [x] Keep recoverable, consistent encrypted checkpoints of the derived index
+  and locator off-host through the existing backup pipeline. The controller
+  verified the production checkpoint and an isolated guest recovered the
+  same cut from a prior checkpoint and encrypted originals.
+- [ ] Verify an independent VM can open the production checkpoint and apply only subsequent receipts
   with all source agents offline. Keep temporary decrypted inputs bounded and
   avoid a second permanent plaintext conversation collection. Follow the
   [reconstruction procedure](../../backup/README.md#drive-backed-delivery-and-reconstruction).
@@ -233,6 +239,7 @@ apply. The archived plan keeps the evidence gathered for each item.
   enrolled accounts. Report metadata-only and inaccessible stores separately.
 - [ ] Measure headroom for index growth and working files during real updates.
   Verify low-space alerts, including exhaustion during publication.
-- [ ] After verification of the remaining staged features, retire their
-  dedicated review resources under the existing ownership and retention
-  instructions.
+- [x] Retire the dedicated review resources after production verification.
+  [Retirement checks](../research/2026-12-14-archive-release.md#staging-retirement)
+  confirmed both leases released, disks removed, records retired and
+  production reads working without the review credentials.
