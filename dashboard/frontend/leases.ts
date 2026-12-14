@@ -18,6 +18,29 @@ export interface Lease {
   last_verified_at?: number | null;
   retained_through?: number | null;
   pinned?: boolean;
+  recipe?: string | null;
+  image?: { name: string | null; digest: string | null } | null;
+  console?: string | null;
+}
+
+const recipes: Record<string, string> = {
+  'debian13-amd64': 'Debian lease image',
+  'macos-xcode-arm64': 'macOS Xcode',
+};
+
+/** What the lease's guest was built from: the platform image or the owner's custom image. */
+export function imageLabel(lease: Lease): string | null {
+  if (lease.image) {
+    return [lease.image.name ?? 'Custom image', lease.image.digest].filter(Boolean).join(' · ');
+  }
+  if (!lease.recipe) return null;
+  return recipes[lease.recipe] ?? lease.recipe;
+}
+
+/** A badge for a lease that asked for its own-VM console; a working grant reads plainly as Console. */
+export function consoleLabel(lease: Lease): string | null {
+  if (!lease.console) return null;
+  return lease.console === 'granted' ? 'Console' : 'Console ' + lease.console;
 }
 
 interface LeaseCounts {

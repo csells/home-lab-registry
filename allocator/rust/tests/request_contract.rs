@@ -1,4 +1,4 @@
-use lab_allocator::{AcquireRequest, canonical_requirements};
+use lab_allocator::{AcquireRequest, canonical_requirements, custom_images::ImageRef};
 use serde_json::{Value, json};
 
 #[test]
@@ -46,6 +46,53 @@ fn acquire_refuses_unqualified_work_resumes_and_unreclaimed_leases_before_provid
     assert_eq!(
         rejected.validate_new().unwrap_err().code(),
         "reclamation_required"
+    );
+}
+
+#[test]
+fn a_request_names_the_debian_or_apple_recipe_or_a_custom_image() {
+    let mut input =
+        json!({"task":"test","request_key":"one","seconds":900,"ssh_public_key":fixture_key()});
+    for recipe in ["debian13-amd64", "macos-xcode-arm64"] {
+        input["recipe"] = json!(recipe);
+        assert_eq!(
+            AcquireRequest::parse(&input, true)
+                .unwrap()
+                .preferred_recipe(),
+            recipe
+        );
+    }
+    // The platform keeps no other operating-system recipes; owners register images.
+    for bad in [
+        json!("cachyos-desktop-amd64"),
+        json!("custom-image"),
+        json!(""),
+        json!(7),
+    ] {
+        input["recipe"] = bad;
+        assert_eq!(
+            AcquireRequest::parse(&input, true).unwrap_err().code(),
+            "unsupported_recipe"
+        );
+    }
+    input.as_object_mut().unwrap().remove("recipe");
+    input["image"] = json!("cachyos-desktop");
+    let request = AcquireRequest::parse(&input, true).unwrap();
+    assert_eq!(request.preferred_recipe(), "custom-image");
+    assert_eq!(
+        request.image,
+        Some(ImageRef::Name("cachyos-desktop".into()))
+    );
+    input["image"] = json!("Not An Image");
+    assert_eq!(
+        AcquireRequest::parse(&input, true).unwrap_err().code(),
+        "invalid_image"
+    );
+    input["image"] = json!("cachyos-desktop");
+    input["recipe"] = json!("debian13-amd64");
+    assert_eq!(
+        AcquireRequest::parse(&input, true).unwrap_err().code(),
+        "unsupported_recipe"
     );
 }
 

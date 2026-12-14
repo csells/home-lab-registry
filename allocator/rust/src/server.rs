@@ -1,4 +1,5 @@
 mod lifecycle;
+pub mod custom_images;
 mod request;
 mod native_provider;
 pub mod operators;

@@ -139,7 +139,8 @@ fn page(
 ) -> Result<(Vec<Value>, Option<i64>), Rejected> {
     let mut query = db.prepare(&format!(
         "SELECT rowid,id,task,owner,phase,deadline,released_at,hold_mode,hold_reason,reviewer,
-                reviewer_hold,reviewer_reason,export_error,checkpoint
+                reviewer_hold,reviewer_reason,export_error,checkpoint,recipe,requirements,
+                console_state,image,image_template
          FROM lease WHERE {restriction} AND (? IS NULL OR rowid<?)
          ORDER BY rowid DESC LIMIT {}",
         PAGE_SIZE + 1
@@ -181,6 +182,21 @@ fn review_row(db: &Connection, row: &Row<'_>, now: f64) -> Result<Value, Rejecte
     }
     record.insert("deadline".into(), json!(deadline));
     record.insert("released_at".into(), json!(row.get::<_, Option<f64>>(6)?));
+    record.insert("recipe".into(), json!(row.get::<_, Option<String>>(14)?));
+    record.insert(
+        "image".into(),
+        image_label(
+            row.get::<_, Option<String>>(17)?,
+            row.get::<_, Option<String>>(18)?,
+        ),
+    );
+    record.insert(
+        "console".into(),
+        json!(console_label(
+            row.get::<_, Option<String>>(15)?,
+            row.get::<_, Option<String>>(16)?,
+        )),
+    );
     let id = record["id"].as_str().ok_or_else(invalid_receipt)?;
     let mut stored = db.prepare(
         "SELECT id,receipt FROM incremental_checkpoint WHERE lease_id=? AND receipt IS NOT NULL",
@@ -217,6 +233,33 @@ fn review_row(db: &Connection, row: &Row<'_>, now: f64) -> Result<Value, Rejecte
     record.insert("retained_through".into(), last["retain_through"].clone());
     record.insert("pinned".into(), json!(last["pin"].is_object()));
     Ok(Value::Object(record))
+}
+
+/// A custom image as the review shows it: the name the lease asked for, if
+/// any, and the short digest. Template identity stays private.
+fn image_label(reference: Option<String>, template: Option<String>) -> Value {
+    let pinned = template
+        .and_then(|pin| serde_json::from_str::<Value>(&pin).ok())
+        .and_then(|pin| pin["sha256"].as_str().map(str::to_owned));
+    let Some(reference) = reference else {
+        return Value::Null;
+    };
+    let (name, digest) = match reference.strip_prefix("sha256:") {
+        Some(digest) => (None, pinned.unwrap_or_else(|| digest.to_owned())),
+        None => (Some(reference), pinned.unwrap_or_default()),
+    };
+    let short: String = digest.chars().take(12).collect();
+    json!({"name": name, "digest": (!short.is_empty()).then(|| format!("sha256:{short}"))})
+}
+
+/// The console's state, or `requested` before a requested grant starts.
+fn console_label(requirements: Option<String>, state: Option<String>) -> Option<String> {
+    state.or_else(|| {
+        requirements
+            .and_then(|text| serde_json::from_str::<Value>(&text).ok())
+            .filter(|requirements| requirements["console"] == true)
+            .map(|_| "requested".to_owned())
+    })
 }
 
 fn invalid_receipt() -> Rejected {

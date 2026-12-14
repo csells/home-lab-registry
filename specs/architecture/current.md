@@ -1,9 +1,8 @@
 # Current home-lab architecture
 
-The platform sections describe this branch's December 12 baseline
-through release `4c6b4959`. The live registry identifies the newer
-platform release `b1babbda` from main. Its allocator changes are separate
-from the local archive candidate reviewed here on December 13 UTC.
+Reconciled 2026-12-14 UTC against main, platform release `f45e2683`
+and the verified local archive candidate. The archive reader and
+controller have their own deployment lifecycle.
 Use the registry for current inventory, access and operational evidence.
 
 The [vision](../vision/home-lab.md) describes intended outcomes. The
@@ -198,15 +197,16 @@ scheduled agent inference. Warnings and incomplete verification remain visible w
 
 The [registry/dashboard architecture](registry-dashboard.md) documents the HTTPS
 API, SQLite state, collectors, authentication, update cadence and source modules.
-[Plan 0005](../plans/0005-inventory-coverage-and-change-delivery.md) tracks metadata
-change delivery, native event sources and coverage beyond hypervisor guests.
+[Plan 0005](../plans/0005-inventory-coverage-and-change-delivery.md) tracks the remaining
+production enrollment of a per-user service publisher.
 
 ## Environment allocator
 
-One durable SQLite ledger governs provider slots. The December 12 baseline offered two
-Proxmox host pools and a prepared Tart Xcode slot. On December 12 the
-operator retired a pool and the fixed primary slot, then verified a
-replacement pool on existing thin storage. The allocator still
+One durable SQLite ledger governs provider slots. Production offers two
+Debian Proxmox host pools, a custom-image pool and a prepared Tart Xcode
+slot. On December 12 the operator retired a pool and the fixed primary slot,
+then verified a replacement pool on existing thin storage. The custom-image
+pool shares that host since release `b1babbda` (2026-12-13). The allocator still
 supports fixed slots. A host pool expands into one slot per reserved guest
 ID and admits several leases at once, each sized to the request with
 no shape maximum. Admission reads live provider state and the ledger: every
@@ -224,6 +224,25 @@ no reservation credential: the owner decided on 2026-12-06 to issue one only
 when a workflow needs it, and staging verified reservations by pool name. This replaced, on 2026-12-06, single-guest dynamic slots
 capped by a configured maximum, which refused requests while hosts sat idle.
 
+Pools whose `proxmox.node` matches share one capacity budget: admission counts
+every lease, reservation and pool guest on that node, whichever pool holds it.
+Such pools must carry identical `capacity` settings and disjoint guest ranges
+and templates. Each lease's commitment uses its own pool's default shape or its
+image's disk size. Pool names are lowercase letters and digits, starting with a
+letter, at most 20 characters; the controller refuses to start with any other
+name (`host_groups` in `allocator/rust/src/native_provider.rs`). Placement
+chooses among the pools that fit by memory, then storage, then ID
+(`allocator/rust/src/controller.rs`); a request cannot name a pool.
+
+The platform offers exactly two kinds of image, an owner decision of
+2026-12-13: the Debian lease image it maintains, and custom images their owners
+supply. A host pool serves one or the other. A Debian pool pins one template.
+A custom-image pool (`dynamic.custom_images {templates, max_disk_mib}`) has no
+fixed template: the top `templates` IDs of its guest range hold image
+templates and the rest are lease slots. A request names `recipe` (Debian or
+Apple) or `image`, never both; any other recipe is `unsupported_recipe`. Every
+test VM belongs in a pool, so hand-made test guests are migrating into leases.
+
 The Debian pools clone one versioned lease image: the upstream Debian cloud image
 plus the guest agent, the task account and its private workspace, SSH that
 reads only the allocator-written task key, the disk-growth helper, Docker with
@@ -234,6 +253,86 @@ allocator and installed on each host's pool template by
 `lab-allocator --install-images` through that host's pinned helper identity,
 which checks its SHA-256 and keeps the template's ID, hardware UUID, bridge and
 permissions. A pool refuses to clone from a template carrying another image.
+
+**Custom images.** An owner registers an image (`POST /v1/images`, `lab-lease image register`)
+with a name, the SHA-256 of its zstd-compressed raw disk, a readiness of `ssh`
+or `console`, and optionally a display (`serial0`, `std`, `virtio`), an `https`
+URL and up to 2 KiB of provenance. The allocator checks only the digest;
+provenance is the owner's attestation, stored and shown with the image. The
+file arrives by upload (`PUT /v1/images/{name}/content`, `lab-lease image
+upload`) or by an allocator fetch that trusts the system roots and an optional
+configured CA. It streams into the controller's image store while it is
+hashed; a digest mismatch or a file over the owner's remaining quota keeps
+nothing.
+
+A background worker builds each stored digest's template in every
+custom-image pool, one job at a time and outside the controller lock, recording
+each step in the ledger. The pool's host helper rechecks the digest,
+decompresses within the pool's `max_disk_mib`, and builds
+`lease-image-<first 12 hex>` in the lowest free template ID with a new hardware
+UUID and a `sha256=` marker. The image is `ready` when every custom pool holds
+its template; an existing template for the digest is reused. Every ten minutes
+the worker removes a template the ledger never recorded unless an active image
+or unreleased lease needs its digest. A lease (`acquire` with `image` as a name
+or `sha256:<digest>`) records its template, and every provider step checks that
+template's ID, name, UUID, volume, disk size and marker.
+
+Only the registering principal may use an image; anyone else gets
+`unknown_image`, the same answer as for a missing name. Owners who register the
+same digest share its template and file. The controller's `images` settings
+bound one file (`max_image_bytes`), one owner's stored bytes
+(`max_owner_bytes`) and active images (`max_owner_images`), and the whole store
+(`max_store_bytes`); each pool's `templates` count bounds active digests across
+owners. A refusal gives the numbers, and a shared digest counts against each
+owner. Templates occupy host storage that admission counts as used. Retiring an
+image (`lab-lease image retire`) refuses new leases at once; running leases
+keep their guests. Collection then removes the digest's templates and stored
+file once no active name or unreleased lease needs it, and the helper will not
+remove a template while a clone is in flight. A failed image keeps its error,
+counts against no quota and can be registered again.
+
+An `ssh` image boots with SeaBIOS, runs cloud-init from the NoCloud seed on
+`ide2` and the QEMU guest agent with file read and write, has the user
+`lease-task` with sshd reading `/etc/ssh/lease_authorized_keys`, and admits
+inbound SSH on port 22. The allocator writes that key file and reads
+`/etc/ssh/ssh_host_ed25519_key.pub` through the agent to pin the host key; the
+lease is ready when SSH works. Any other image registers as `console`, can be
+leased only with a console, and is ready once its guest runs. The
+[CachyOS desktop example](../../allocator/examples/cachyos-desktop-custom-image/README.md)
+is a compliant image for its owner to maintain.
+
+**Own-VM console.** A lease may ask for a console on its own guest (`"console": true`) from a pool
+configured with `dynamic.console`. When the lease is ready the controller
+records the grant, and the pool's host helper creates `leaseconsole-LEASE@pve`
+with one ACL on `/vms/VMID` whose role has exactly `VM.Console`,
+`VM.PowerMgmt` and `VM.Config.CDROM`. The helper refuses a guest outside its
+pinned range or not named for the lease, and a role with any other privilege.
+A pool may name an ISO-only storage; the grant then adds `Datastore.Audit` on
+that storage alone, and its content is the allowed ISO set. A CD-ROM from it
+is not a foreign volume in the pre-deletion identity check.
+
+`POST /v1/leases/{id}/console` (`lab-lease console`) answers only the lease's
+owner and replaces the user's `console` token, which expires at the lease
+deadline plus the reclamation grace. The reply carries the token, API
+endpoint, node, VM ID, cluster CA and ISO storage; the allocator keeps no
+secret, so asking again rotates it. Release, expiry and any removal record the
+revocation before stopping the guest and then delete the user with its tokens
+and ACLs; a lease cannot reach `released` while its console user remains. The
+role has no `VM.Monitor`, `VM.Audit` or rights elsewhere. Without
+`VM.Config.Cloudinit`, Proxmox refuses any change to `ide2`, so a console cannot
+disturb the cloud-init volume. A hard reset loses unflushed guest writes, and an
+IDE CD-ROM attached while running takes effect at the next stop and start.
+
+The helper does all template, clone-grant and console work through its pinned
+forced command, so pool API tokens gain no privilege. It builds only in the
+pinned template range and grants only the pinned clone tokens, whose role must
+hold exactly `VM.Audit` and `VM.Clone`; templates stay outside the Proxmox
+pool. The pins are named `templates=`, `max_disk=`, `bridge=`, `clone=`,
+`console=` and `isos=` on the `lease-pool-ssh` command line, and existing
+Debian pins keep their meaning. Production verified a CachyOS lease with SSH
+and console, the console refusals, revocation and image collection on
+2026-12-13
+([plan 0014](../plans/0014-pool-recipes-for-every-test-vm.md)).
 
 Leases are disposable staging VMs. Release and expiry after grace stop the
 guest and delete it, or roll a fixed slot back to its clean snapshot, without
@@ -286,7 +385,7 @@ Docker-capable leases this way.
 Managed Tart completed simulator and Metal work. Native host admission, cold
 recovery, Windows and physical devices remain outside verified coverage.
 
-[Ledger](../../allocator/rust/src/ledger.rs) · [Admission](../../allocator/rust/src/capacity.rs) · [Proxmox placement](../../allocator/rust/src/proxmox_dynamic.rs) · [Lease images](../../allocator/rust/src/images.rs) · [Host helper](../../allocator/export_pool_disk.pl) · [Recipe](../../allocator/recipes/debian13-amd64/lease-base.sh) · [Lifecycle](../../allocator/rust/src/lifecycle.rs) · [Tart worker](../../allocator/rust/src/tart_worker.rs)
+[Ledger](../../allocator/rust/src/ledger.rs) · [Admission](../../allocator/rust/src/capacity.rs) · [Proxmox placement](../../allocator/rust/src/proxmox_dynamic.rs) · [Lease images](../../allocator/rust/src/images.rs) · [Custom images](../../allocator/rust/src/custom_images.rs) · [Host helper](../../allocator/export_pool_disk.pl) · [Recipe](../../allocator/recipes/debian13-amd64/lease-base.sh) · [Lifecycle](../../allocator/rust/src/lifecycle.rs) · [Tart worker](../../allocator/rust/src/tart_worker.rs)
 
 [Allocator acceptance](../plans/archive/0001-renewable-test-environments.md)
 

@@ -41,3 +41,19 @@ test('a delayed current response cannot replace History or its newer counts', as
   assert.deepEqual(leases.read().rows.map(row => row.task), ['history']);
   assert.deepEqual(leases.read().counts, { current: 1, released: 2 });
 });
+
+test('lease cards name the Debian image, a custom image by name and short digest, and a console', async () => {
+  const { imageLabel, consoleLabel } = await import('../leases.ts');
+  const lease = { id: 'a', task: 't', owner: 'o', phase: 'ready', deadline: 1, checkpoint_count: 0 };
+  assert.equal(imageLabel({ ...lease, recipe: 'debian13-amd64', image: null }), 'Debian lease image');
+  assert.equal(imageLabel({ ...lease, recipe: 'macos-xcode-arm64', image: null }), 'macOS Xcode');
+  assert.equal(imageLabel({ ...lease, recipe: 'custom-image', image: { name: 'cachyos-desktop', digest: 'sha256:e693668b6568' } }),
+    'cachyos-desktop · sha256:e693668b6568');
+  assert.equal(imageLabel({ ...lease, recipe: 'custom-image', image: { name: null, digest: 'sha256:e693668b6568' } }),
+    'Custom image · sha256:e693668b6568');
+  assert.equal(imageLabel(lease), null);
+  assert.equal(consoleLabel({ ...lease, console: 'granted' }), 'Console');
+  assert.equal(consoleLabel({ ...lease, console: 'requested' }), 'Console requested');
+  assert.equal(consoleLabel({ ...lease, console: 'revoked' }), 'Console revoked');
+  assert.equal(consoleLabel({ ...lease, console: null }), null);
+});

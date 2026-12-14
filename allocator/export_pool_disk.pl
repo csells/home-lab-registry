@@ -9,10 +9,36 @@
 #   read-dynamic LEASE UUID GENERATION VOLUME DISK_MIB
 #       Streams the stopped guest's whole boot volume as gzip, holding the
 #       Proxmox config lock until the stream closes.
-#   install-image SHA256 VERSION   (mode "image", pinned TEMPLATE NAME UUID BRIDGE)
+#   install-image SHA256 VERSION   (mode "image", pinned TEMPLATE NAME UUID BRIDGE
+#                                   and optionally display=serial0|std|virtio)
 #       Reads the zstd-compressed lease image on stdin, checks its SHA-256 and
 #       rebuilds the pool template in place with the pinned ID, name, hardware
-#       UUID and bridge, so every pool clones the same versioned image.
+#       UUID, bridge and display, so every pool clones the same versioned image.
+#       The display defaults to the serial console; a desktop recipe pins a
+#       graphical one.
+#   custom-install SHA256 DISPLAY      (mode "custom", pinned TEMPLATES=A-B,
+#   custom-remove SHA256                MAX_DISK GiB, BRIDGE and CLONE grants)
+#   custom-list
+#       Manage a custom-image pool's per-digest templates, which live in the
+#       pinned template range outside the lease slots. An install reads an
+#       owner's zstd-compressed raw image on stdin, checks its SHA-256, refuses
+#       one that decompresses beyond MAX_DISK GiB, and builds the template
+#       lease-image-<first 12 hex> in the lowest free ID with a new hardware
+#       UUID. An existing template with that digest is reused. Each pinned
+#       USER[!TOKEN]:ROLE grant, whose role holds exactly VM.Audit and VM.Clone,
+#       lets the allocator clone it. Removal refuses while a pool clone is in
+#       flight. Templates are never rebuilt in place: one digest, one template.
+#   console-grant LEASE VMID          (mode "console", pinned ROLE_PREFIX and
+#   console-token LEASE VMID EXPIRE    ISO storage or "-")
+#   console-revoke LEASE VMID
+#       Manage the Proxmox user leaseconsole-LEASE@pve for one lease's own
+#       guest. A grant gives that user exactly the pinned PREFIXConsole role
+#       (VM.Console, VM.PowerMgmt, VM.Config.CDROM) on /vms/VMID and, with an
+#       ISO storage pinned, PREFIXIsoReader (Datastore.Audit) on that storage.
+#       VMID must be in the pinned range and named lease-LEASE. A token request
+#       replaces the user's "console" token, without privilege separation and
+#       expiring at EXPIRE, and prints its secret. Revocation removes the
+#       user's tokens and then the user, which removes its permissions.
 use strict;
 use warnings;
 use Fcntl qw(O_RDONLY SEEK_END);
@@ -27,8 +53,37 @@ use PVE::INotify;
 
 my ($mode, $first, $last, $store, @request) = @ARGV;
 my ($template, $template_name, $template_uuid, $bridge);
-($template, $template_name, $template_uuid, $bridge) = splice(@request, 0, 4) if ($mode // '') eq 'image';
-die "Invalid pool scope\n" unless defined $store && $mode =~ /^(inventory|read|image)$/ &&
+my $display = 'serial0';
+my ($role_prefix, $iso_store);
+my ($templates_first, $templates_last, $max_disk_gib, @clone_grants);
+if (($mode // '') eq 'custom') {
+    my ($range, $max, $custom_bridge, $grants) = splice(@request, 0, 4);
+    die "Invalid custom image scope\n" unless defined $grants && $range =~ /^([1-9][0-9]{2,8})-([1-9][0-9]{2,8})$/;
+    ($templates_first, $templates_last) = ($1, $2);
+    die "Invalid custom image scope\n" unless $templates_first <= $templates_last &&
+        $templates_last - $templates_first < 16 && $max =~ /^[1-9][0-9]{0,3}$/ &&
+        $custom_bridge =~ /^vmbr[0-9]{1,4}$/;
+    ($max_disk_gib, $bridge) = ($max, $custom_bridge);
+    for my $grant (split /,/, $grants) {
+        # A privilege-separated token holds only what both it and its user
+        # are granted, so a grant names the user, the token or both.
+        my ($who, $role) = $grant =~ /^([a-z][a-z0-9._-]{0,63}\@pve(?:![A-Za-z][A-Za-z0-9_-]{0,63})?):([A-Z][A-Za-z0-9]{0,62})$/
+            or die "Invalid clone grant\n";
+        push @clone_grants, [$who, $role, index($who, '!') >= 0 ? '--tokens' : '--users'];
+    }
+    die "Invalid clone grant\n" unless @clone_grants && @clone_grants <= 4;
+}
+if (($mode // '') eq 'console') {
+    ($role_prefix, $iso_store) = splice(@request, 0, 2);
+}
+if (($mode // '') eq 'image') {
+    ($template, $template_name, $template_uuid, $bridge) = splice(@request, 0, 4);
+    if (@request && $request[0] =~ /^display=(serial0|std|virtio)$/) {
+        $display = $1;
+        shift @request;
+    }
+}
+die "Invalid pool scope\n" unless defined $store && $mode =~ /^(inventory|read|image|console|custom)$/ &&
     $first =~ /^[1-9][0-9]{2,8}$/ && $last =~ /^[1-9][0-9]{2,8}$/ && $first <= $last &&
     $last - $first < 64 && $store =~ /^[A-Za-z0-9-]+$/;
 
@@ -42,6 +97,14 @@ sub pooled {
 }
 
 my $verb = shift(@request) // '';
+if ($mode eq 'console') {
+    console_request();
+    exit 0;
+}
+if ($mode eq 'custom') {
+    custom_request();
+    exit 0;
+}
 if ($mode eq 'image') {
     my $guid = qr/[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}/;
     my ($sha, $version) = @request;
@@ -108,7 +171,7 @@ if ($mode eq 'image') {
         $run->('qm', 'create', $template, '--name', $template_name, '--memory', '512', '--cores', '1',
             '--cpu', 'host', '--agent', 'enabled=1', '--ostype', 'l26', '--scsihw', 'virtio-scsi-pci',
             '--net0', "virtio,bridge=$bridge", '--ipconfig0', 'ip=dhcp', '--serial0', 'socket',
-            '--vga', 'serial0', '--smbios1', "uuid=$template_uuid",
+            '--vga', $display, '--smbios1', "uuid=$template_uuid",
             '--description', "lease-image $version sha256=$sha");
         $run->('qm', 'disk', 'import', $template, "$work/image.raw", $store, '--format', 'raw');
         my $imported = PVE::QemuConfig->load_config($template)->{unused0} // '';
@@ -179,3 +242,217 @@ PVE::QemuConfig->lock_config($id, sub {
     eval { PVE::Storage::deactivate_volumes($scfg, [$volume]) };
     $status == 0 or die "Incomplete disk export\n";
 });
+
+sub pve_json {
+    # A list open runs the command without a shell, so no argument is split.
+    open(my $output, '-|', @_, '--output-format', 'json') or die "Cannot read Proxmox access control\n";
+    my $text = do { local $/; <$output> };
+    close($output) or die "Cannot read Proxmox access control\n";
+    return JSON::PP::decode_json($text);
+}
+
+sub console_request {
+    die "Invalid console scope\n" unless defined $role_prefix && $role_prefix =~ /^[A-Z][A-Za-z0-9]{0,30}$/ &&
+        defined $iso_store && ($iso_store eq '-' || $iso_store =~ /^[A-Za-z0-9-]+$/);
+    my ($lease, $id, $expire) = @request;
+    my $arity = { 'console-grant' => 2, 'console-token' => 3, 'console-revoke' => 2 }->{$verb};
+    die "Invalid console request\n" unless $arity && @request == $arity && $lease =~ /^[a-f0-9]{32}$/ && pooled($id);
+    my $user = "leaseconsole-$lease\@pve";
+    my $comment = "lease console vmid=$id";
+    my $console_role = "${role_prefix}Console";
+    my $iso_role = "${role_prefix}IsoReader";
+    my $users = { map { $_->{userid} => $_ } @{ pve_json('pveum', 'user', 'list') } };
+    my $grants = sub {
+        return [ sort map { "$_->{path} $_->{roleid}" }
+            grep { $_->{type} eq 'user' && $_->{ugid} eq $user } @{ pve_json('pveum', 'acl', 'list') } ];
+    };
+    my @expected = sort ("/vms/$id $console_role", $iso_store eq '-' ? () : ("/storage/$iso_store $iso_role"));
+    if (my $existing = $users->{$user}) {
+        # A user whose comment names another guest belongs to another scope.
+        die "Console user belongs to another guest\n" unless ($existing->{comment} // '') eq $comment;
+    }
+    if ($verb eq 'console-revoke') {
+        if ($users->{$user}) {
+            # Deleting a user leaves its token secrets behind, so remove the
+            # tokens first.
+            for my $token (@{ pve_json('pveum', 'user', 'token', 'list', $user) }) {
+                system('pveum', 'user', 'token', 'remove', $user, $token->{tokenid}) == 0
+                    or die "Cannot remove a console token\n";
+            }
+            system('pveum', 'user', 'delete', $user) == 0 or die "Cannot delete the console user\n";
+        }
+        die "Console permissions remain\n" if @{ $grants->() };
+        open(my $secrets, '<', '/etc/pve/priv/token.cfg') or die "Cannot read token secrets\n";
+        die "A console token secret remains\n" if grep { index($_, "$user!") == 0 } <$secrets>;
+        print encode_json({ revoked => JSON::PP::true }), "\n";
+        return;
+    }
+    my $node = PVE::INotify::nodename();
+    die "Guest $id is not this lease's guest\n" unless -e "/etc/pve/nodes/$node/qemu-server/$id.conf";
+    my $conf = PVE::QemuConfig->load_config($id);
+    die "Guest $id is not this lease's guest\n" if $conf->{template} || ($conf->{name} // '') ne "lease-$lease";
+    my $roles = { map { $_->{roleid} => join(',', sort split /,/, $_->{privs} // '') } @{ pve_json('pveum', 'role', 'list') } };
+    die "Role $console_role must hold exactly VM.Config.CDROM, VM.Console and VM.PowerMgmt\n"
+        unless ($roles->{$console_role} // '') eq 'VM.Config.CDROM,VM.Console,VM.PowerMgmt';
+    if ($iso_store ne '-') {
+        die "Role $iso_role must hold exactly Datastore.Audit\n" unless ($roles->{$iso_role} // '') eq 'Datastore.Audit';
+        my $iso_spec = PVE::Storage::storage_config($scfg, $iso_store);
+        die "Storage $iso_store must hold only ISO images\n" unless ($iso_spec->{content} && join(',', sort keys %{ $iso_spec->{content} }) eq 'iso');
+    }
+    if ($verb eq 'console-grant') {
+        if (!$users->{$user}) {
+            system('pveum', 'user', 'add', $user, '--comment', $comment) == 0 or die "Cannot create the console user\n";
+        }
+        system('pveum', 'acl', 'modify', "/vms/$id", '--users', $user, '--roles', $console_role, '--propagate', '0') == 0
+            or die "Cannot grant the guest console\n";
+        if ($iso_store ne '-') {
+            system('pveum', 'acl', 'modify', "/storage/$iso_store", '--users', $user, '--roles', $iso_role, '--propagate', '0') == 0
+                or die "Cannot grant the ISO storage\n";
+        }
+        die "Console permissions differ from the grant\n" unless join("\n", @{ $grants->() }) eq join("\n", @expected);
+        print encode_json({ granted => JSON::PP::true }), "\n";
+        return;
+    }
+    my $now = time();
+    die "Invalid console token expiry\n" unless $expire =~ /^[1-9][0-9]{9}$/ && $expire > $now && $expire < $now + 400 * 86400;
+    die "The console is not granted\n" unless $users->{$user} && join("\n", @{ $grants->() }) eq join("\n", @expected);
+    my $tokens = pve_json('pveum', 'user', 'token', 'list', $user);
+    if (grep { $_->{tokenid} eq 'console' } @$tokens) {
+        system('pveum', 'user', 'token', 'remove', $user, 'console') == 0 or die "Cannot replace the console token\n";
+    }
+    my $token = pve_json('pveum', 'user', 'token', 'add', $user, 'console', '--privsep', '0',
+        '--expire', $expire, '--comment', "lease $lease");
+    die "Unexpected console token\n" unless ($token->{'full-tokenid'} // '') eq "$user!console" && ($token->{value} // '') =~ /^[a-f0-9-]{36}$/;
+    print encode_json({ token_id => $token->{'full-tokenid'}, secret => $token->{value} }), "\n";
+}
+
+sub custom_request {
+    # Proxmox commands report progress on standard output; only this
+    # helper's JSON reply may reach the allocator there.
+    open(my $reply, '>&', \*STDOUT) or die "Cannot keep the reply channel\n";
+    open(STDOUT, '>', '/dev/null') or die "Cannot quiet Proxmox commands\n";
+    select($reply);
+    $| = 1;
+    my $node = PVE::INotify::nodename();
+    die "The template range overlaps the lease slots\n" if $templates_first <= $last && $templates_last >= $first;
+    my $conf_path = sub {
+        my ($id) = @_;
+        for my $path (glob("/etc/pve/nodes/*/qemu-server/$id.conf"), glob("/etc/pve/nodes/*/lxc/$id.conf")) {
+            return $path if -e $path;
+        }
+        return undef;
+    };
+    my $local = sub { -e "/etc/pve/nodes/$node/qemu-server/$_[0].conf" };
+    # A template is ours only with the exact name, template flag and marker.
+    my $describe = sub {
+        my ($id) = @_;
+        return undef unless $local->($id);
+        my $conf = PVE::QemuConfig->load_config($id);
+        my ($sha) = ($conf->{description} // '') =~ /^lease-image custom sha256=([a-f0-9]{64})\s*$/;
+        return undef unless $sha && $conf->{template} && ($conf->{name} // '') eq 'lease-image-' . substr($sha, 0, 12);
+        my ($uuid) = ($conf->{smbios1} // '') =~ /(?:^|,)uuid=([a-f0-9-]{36})(?:,|$)/;
+        my ($size) = ($conf->{scsi0} // '') =~ /(?:^|,)size=([0-9]+)G(?:,|$)/;
+        return undef unless $uuid && $size;
+        return { template_id => "$id", template_name => $conf->{name}, template_uuid => $uuid,
+                 sha256 => $sha, disk_mib => $size * 1024 };
+    };
+    my @held = grep { defined } map { $describe->($_) } $templates_first .. $templates_last;
+    my $clone_in_flight = sub {
+        for my $id ($first .. $last) {
+            my $path = "/etc/pve/nodes/$node/qemu-server/$id.conf";
+            next unless -e $path;
+            open(my $conf, '<', $path) or die "Cannot read guest $id\n";
+            return 1 if grep { /^lock:\s*clone/ } <$conf>;
+        }
+        return 0;
+    };
+    if ($verb eq 'custom-list') {
+        die "Invalid custom image request\n" if @request;
+        print encode_json(\@held), "\n";
+        return;
+    }
+    my ($sha, $display) = @request;
+    die "Invalid custom image request\n" unless defined $sha && $sha =~ /^[a-f0-9]{64}$/;
+    my ($existing) = grep { $_->{sha256} eq $sha } @held;
+    if ($verb eq 'custom-remove') {
+        die "Invalid custom image request\n" unless @request == 1;
+        if ($existing) {
+            die "A pool clone is in progress; retry later\n" if $clone_in_flight->();
+            system('qm', 'destroy', $existing->{template_id}, '--purge', '1') == 0
+                or die "Cannot remove the image template\n";
+            my $left = PVE::Storage::vdisk_list($scfg, $store, $existing->{template_id});
+            die "Volumes of the removed template remain\n" if @{ $left->{$store} // [] };
+        }
+        print encode_json({ removed => JSON::PP::true }), "\n";
+        return;
+    }
+    die "Invalid custom image request\n" unless $verb eq 'custom-install' && @request == 2 &&
+        $display =~ /^(serial0|std|virtio)$/;
+    my $roles = { map { $_->{roleid} => join(',', sort split /,/, $_->{privs} // '') } @{ pve_json('pveum', 'role', 'list') } };
+    for my $grant (@clone_grants) {
+        die "Role $grant->[1] must hold exactly VM.Audit and VM.Clone\n"
+            unless ($roles->{$grant->[1]} // '') eq 'VM.Audit,VM.Clone';
+    }
+    my $template_name = 'lease-image-' . substr($sha, 0, 12);
+    if ($existing) {
+        print encode_json({ %$existing, changed => JSON::PP::false }), "\n";
+        return;
+    }
+    # The lowest ID that no guest anywhere in the cluster holds and no volume
+    # on the pool storage still names.
+    my ($id) = grep {
+        !$conf_path->($_) && !@{ PVE::Storage::vdisk_list($scfg, $store, $_)->{$store} // [] }
+    } $templates_first .. $templates_last;
+    die "Every image template ID is in use; retire an image first\n" unless defined $id;
+    my $limit = $max_disk_gib * 1073741824;
+    my $work = tempdir('lease-image-XXXXXX', DIR => '/var/tmp', CLEANUP => 1);
+    open(my $out, '>', "$work/image.raw.zst") or die "Cannot stage the image\n";
+    binmode(STDIN); binmode($out);
+    my $digest = Digest::SHA->new(256);
+    my $read = 0;
+    while (my $count = read(STDIN, my $chunk, 1 << 20)) {
+        $read += $count;
+        die "The compressed image is larger than the pool's image limit\n" if $read > $limit;
+        $digest->add($chunk);
+        print {$out} $chunk or die "Cannot stage the image\n";
+    }
+    close($out) or die "Cannot stage the image\n";
+    die "Image SHA-256 mismatch\n" unless $digest->hexdigest eq $sha;
+    # The file-size limit stops a decompression bomb at the pool's largest disk.
+    system('/usr/bin/prlimit', "--fsize=$limit", '--', '/usr/bin/zstd', '-q', '-d', '--sparse',
+        "$work/image.raw.zst", '-o', "$work/image.raw") == 0
+        or die "The image does not decompress within ${max_disk_gib} GiB\n";
+    unlink("$work/image.raw.zst");
+    my $bytes = -s "$work/image.raw";
+    die "The image is empty\n" unless $bytes;
+    my $gib = int(($bytes + 1073741823) / 1073741824);
+    open(my $random, '<', '/proc/sys/kernel/random/uuid') or die "Cannot create a hardware UUID\n";
+    chomp(my $uuid = <$random>);
+    my $run = sub { system(@_) == 0 or die "Template build failed: $_[0] $_[1]\n" };
+    my $built = eval {
+        $run->('qm', 'create', $id, '--name', $template_name, '--memory', '512', '--cores', '1',
+            '--cpu', 'host', '--agent', 'enabled=1', '--ostype', 'l26', '--scsihw', 'virtio-scsi-pci',
+            '--net0', "virtio,bridge=$bridge", '--ipconfig0', 'ip=dhcp', '--serial0', 'socket',
+            '--vga', $display, '--smbios1', "uuid=$uuid",
+            '--description', "lease-image custom sha256=$sha");
+        $run->('qm', 'disk', 'import', $id, "$work/image.raw", $store, '--format', 'raw');
+        my $imported = PVE::QemuConfig->load_config($id)->{unused0} // '';
+        die "The image was imported as $imported instead of the expected volume\n"
+            unless $imported eq "$store:vm-$id-disk-0";
+        $run->('qm', 'set', $id, '--scsi0', "$imported,discard=on,ssd=1",
+            '--boot', 'order=scsi0', '--ide2', "$store:cloudinit");
+        $run->('qm', 'disk', 'resize', $id, 'scsi0', "${gib}G") if $bytes != $gib * 1073741824;
+        $run->('qm', 'template', $id);
+        for my $grant (@clone_grants) {
+            $run->('pveum', 'acl', 'modify', "/vms/$id", $grant->[2], $grant->[0], '--roles', $grant->[1], '--propagate', '0');
+        }
+        1;
+    };
+    if (!$built) {
+        my $error = $@;
+        system('qm', 'destroy', $id, '--purge', '1') if $local->($id);
+        die $error;
+    }
+    my $template = $describe->($id) or die "The built template does not describe itself\n";
+    print encode_json({ %$template, changed => JSON::PP::true }), "\n";
+}

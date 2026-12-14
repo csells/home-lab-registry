@@ -110,6 +110,121 @@ pub(crate) struct DynamicScope {
     pub image: Option<LeaseImage>,
     qualification: Option<Value>,
     pub online_disk_growth: bool,
+    /// Pools that offer each lease a console on its own guest.
+    pub console: Option<ConsoleScope>,
+    /// Pools that serve owner-registered images keep one template per image
+    /// digest in the top of their guest range instead of one fixed template.
+    pub custom: Option<CustomImages>,
+}
+
+/// A custom-image pool's template range and the largest image disk a
+/// template may hold.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct CustomImages {
+    pub first: u64,
+    pub last: u64,
+    pub max_disk_mib: i64,
+}
+
+impl CustomImages {
+    /// The last `templates` IDs of the guest range hold templates; the rest
+    /// are lease slots.
+    pub fn open(value: &Value, first: u64, last: u64) -> Result<Option<Self>, Rejected> {
+        if value.is_null() {
+            return Ok(None);
+        }
+        let map = value.as_object().ok_or_else(invalid)?;
+        let templates = value["templates"].as_u64().filter(|count| *count >= 1);
+        let max_disk_mib = value["max_disk_mib"]
+            .as_i64()
+            .filter(|disk| *disk >= 1024 && disk % 1024 == 0);
+        let (Some(templates), Some(max_disk_mib)) = (templates, max_disk_mib) else {
+            return Err(invalid());
+        };
+        if map.len() != 2 || last < first || templates > last - first {
+            return Err(invalid());
+        }
+        Ok(Some(Self {
+            first: last + 1 - templates,
+            last,
+            max_disk_mib,
+        }))
+    }
+
+    pub fn holds(&self, guest: u64) -> bool {
+        (self.first..=self.last).contains(&guest)
+    }
+}
+
+pub(crate) fn image_required() -> Rejected {
+    Rejected::new(
+        "image_required",
+        "This pool serves registered images; name one with image.",
+        422,
+    )
+}
+
+/// A pool's own-VM console settings: optionally the ISO-only storage whose
+/// content is the allowed ISO set.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ConsoleScope {
+    pub iso_storage: Option<String>,
+    /// The cluster CA the owner's client pins; read from the pool's
+    /// `proxmox.ca_file` when the slot opens.
+    pub ca_pem: String,
+}
+
+impl ConsoleScope {
+    pub fn open(value: &Value) -> Result<Option<Self>, Rejected> {
+        if value.is_null() {
+            return Ok(None);
+        }
+        let map = value.as_object().ok_or_else(invalid)?;
+        if map.keys().any(|key| key != "iso_storage") {
+            return Err(invalid());
+        }
+        let iso_storage = match map.get("iso_storage") {
+            None => None,
+            Some(Value::String(name)) if identifier(name) => Some(name.clone()),
+            Some(_) => return Err(invalid()),
+        };
+        Ok(Some(Self {
+            iso_storage,
+            ca_pem: String::new(),
+        }))
+    }
+}
+
+/// A CD-ROM holding an ISO from the pool's allowed ISO storage, which a console
+/// owner may attach; it is not a volume the lease owns or must delete.
+pub(crate) fn allowed_cdrom(value: &str, iso_storage: Option<&str>) -> bool {
+    let mut properties = value.split(',');
+    let volume = properties.next().unwrap_or_default();
+    let Some(name) = iso_storage
+        .and_then(|storage| volume.strip_prefix(storage))
+        .and_then(|rest| rest.strip_prefix(":iso/"))
+    else {
+        return false;
+    };
+    !name.is_empty() && !name.contains('/') && !name.starts_with('.') && properties.any(|property| property == "media=cdrom")
+}
+
+pub(crate) fn console_failed() -> Rejected {
+    Rejected::new(
+        "console_provider_failed",
+        "The host helper did not complete the console operation. Retry.",
+        502,
+    )
+}
+
+/// The pool helper's SSH command with `words` in place of its trailing
+/// inventory verb.
+pub(crate) fn helper_command(inventory: &[String], words: &[&str]) -> Option<Vec<String>> {
+    let (last, head) = inventory.split_last()?;
+    if last != "inventory" {
+        return None;
+    }
+    Some(head.iter().cloned().chain(words.iter().map(|word| (*word).to_owned())).collect())
 }
 
 fn invalid() -> Rejected {
@@ -328,14 +443,28 @@ impl DynamicScope {
             Value::String(name) if identifier(name) => Ok(Some(name.clone())),
             _ => Err(invalid()),
         };
-        let template_id = api_id(&settings["template_id"])
-            .filter(|value| *value != api.guest_id)
-            .ok_or_else(invalid)?;
-        let template_name = config_text(settings, "template_name")?.to_owned();
-        let template_uuid = uuid_field(&settings["template_uuid"])
-            .ok_or_else(invalid)?
-            .to_owned();
-        let template_volume = config_text(settings, "template_volume")?.to_owned();
+        let custom = settings.get("custom_images").is_some();
+        let (template_id, template_name, template_uuid, template_volume) = if custom {
+            // Each lease brings its image's template; see `for_image`.
+            if ["template_id", "template_name", "template_uuid", "template_volume", "image", "qualification"]
+                .iter()
+                .any(|key| settings.get(*key).is_some())
+            {
+                return Err(invalid());
+            }
+            Default::default()
+        } else {
+            (
+                api_id(&settings["template_id"])
+                    .filter(|value| *value != api.guest_id)
+                    .ok_or_else(invalid)?,
+                config_text(settings, "template_name")?.to_owned(),
+                uuid_field(&settings["template_uuid"])
+                    .ok_or_else(invalid)?
+                    .to_owned(),
+                config_text(settings, "template_volume")?.to_owned(),
+            )
+        };
         let default: Shape =
             serde_json::from_value(settings["default"].clone()).map_err(|_| invalid())?;
         let maximum: Option<Shape> = match &settings["maximum"] {
@@ -352,8 +481,8 @@ impl DynamicScope {
         let thin = storage_type != "dir";
         let positive = default.vcpus > 0 && default.memory_mib > 0 && default.disk_mib > 0;
         if !identifier(storage)
-            || !identifier(&template_name)
-            || !template_volume.starts_with(&format!("{storage}:"))
+            || (!custom && !identifier(&template_name))
+            || (!custom && !template_volume.starts_with(&format!("{storage}:")))
             || !positive
             || maximum.is_some_and(|maximum| !default.fits(maximum) || maximum.disk_mib % 1024 != 0)
             || default.disk_mib % 1024 != 0
@@ -407,10 +536,25 @@ impl DynamicScope {
                 .map(|value| value.as_bool().ok_or_else(invalid))
                 .transpose()?
                 .unwrap_or(false),
+            console: ConsoleScope::open(&settings["console"])?,
+            custom: None,
         })
     }
 
     pub fn identity(&self, api: &Proxmox) -> Vec<Value> {
+        if let Some(custom) = &self.custom {
+            return vec![
+                json!(api.base()),
+                json!(api.node),
+                json!(api.guest_id),
+                json!(api.identity),
+                json!(self.storage),
+                json!({"custom_images":{"first":custom.first,"last":custom.last,"max_disk_mib":custom.max_disk_mib}}),
+                json!(self.default),
+                json!({"storage_type":self.storage_type,"shared_pool":self.shared_pool}),
+                json!(self.pool),
+            ];
+        }
         let mut binding = vec![
             json!(api.base()),
             json!(api.node),
@@ -536,6 +680,92 @@ impl DynamicScope {
         Ok(())
     }
 
+    /// This pool's scope bound to one lease's image template: clones,
+    /// identity checks and sizing then use that template and its disk.
+    pub fn for_image(&self, pin: &Value) -> Result<Self, Rejected> {
+        let custom = self.custom.ok_or_else(|| {
+            Rejected::new("image_unsupported", "This pool serves only its own image.", 422)
+        })?;
+        let pin = crate::custom_images::template_pin(pin, (custom.first, custom.last), custom.max_disk_mib)?;
+        let text = |key: &str| pin[key].as_str().unwrap_or_default().to_owned();
+        let digest = text("sha256");
+        let template_id = text("template_id");
+        Ok(Self {
+            template_volume: format!("{}:base-{template_id}-disk-0", self.storage),
+            template_id,
+            template_name: text("template_name"),
+            template_uuid: text("template_uuid"),
+            default: Shape {
+                disk_mib: pin["disk_mib"].as_i64().unwrap_or_default(),
+                ..self.default
+            },
+            image: Some(LeaseImage {
+                version: text("template_name"),
+                sha256: digest,
+                file: std::path::PathBuf::new(),
+            }),
+            ..Clone::clone(self)
+        })
+    }
+
+    /// Runs one image verb on the pool's host helper, streaming `input` as
+    /// its standard input, and returns its JSON reply.
+    pub(crate) fn image_helper(
+        &self,
+        words: &[&str],
+        input: Option<&std::fs::File>,
+        timeout: Duration,
+    ) -> Result<Value, Rejected> {
+        let failed = || {
+            Rejected::new(
+                "image_install_failed",
+                "The host helper did not complete the image operation.",
+                502,
+            )
+        };
+        let command = self
+            .inventory_command
+            .as_deref()
+            .and_then(|inventory| helper_command(inventory, words))
+            .ok_or_else(failed)?;
+        let (program, args) = command.split_first().ok_or_else(failed)?;
+        let output = crate::process::bounded(Command::new(program).args(args), input, timeout, 64 * 1024)
+            .map_err(|_| failed())?;
+        if !output.status.success() {
+            return Err(Rejected::new(
+                "image_install_failed",
+                format!(
+                    "The host helper refused the image: {}",
+                    String::from_utf8_lossy(&output.stderr).trim().chars().take(300).collect::<String>()
+                ),
+                502,
+            ));
+        }
+        serde_json::from_slice(&output.stdout).map_err(|_| failed())
+    }
+
+    /// Runs one console verb on the pool's host helper and returns its JSON
+    /// reply. The reply may hold a token secret, so it is never logged.
+    pub(crate) fn helper_reply(&self, words: &[&str]) -> Result<Value, Rejected> {
+        let command = self
+            .inventory_command
+            .as_deref()
+            .and_then(|inventory| helper_command(inventory, words))
+            .ok_or_else(console_failed)?;
+        let (program, args) = command.split_first().ok_or_else(console_failed)?;
+        let output = crate::process::bounded(
+            Command::new(program).args(args),
+            None,
+            Duration::from_secs(30),
+            64 * 1024,
+        )
+        .map_err(|_| console_failed())?;
+        if !output.status.success() {
+            return Err(console_failed());
+        }
+        serde_json::from_slice(&output.stdout).map_err(|_| console_failed())
+    }
+
     fn storage_files(&self, api: &Proxmox) -> Result<BTreeSet<String>, Rejected> {
         let mut command = self
             .inventory_command
@@ -642,6 +872,11 @@ impl DynamicScope {
             }
             if key == "ide2" && volume == expected_cloud {
                 cloud_init = Some(volume);
+                continue;
+            }
+            if let Some(console) = &self.console
+                && value.as_str().is_some_and(|text| allowed_cdrom(text, console.iso_storage.as_deref()))
+            {
                 continue;
             }
             let valid = volume
@@ -904,5 +1139,41 @@ mod tests {
             legacy_json(&value, false),
             "[\"configuration\",{\"a\":\"\\u03bb\\ud83d\\ude04\",\"z\":\"x\"}]"
         );
+    }
+
+    #[test]
+    fn only_a_cdrom_from_the_allowed_iso_storage_is_not_a_foreign_volume() {
+        let isos = Some("lease-isos");
+        assert!(allowed_cdrom("lease-isos:iso/cachyos.iso,media=cdrom,size=3G", isos));
+        assert!(!allowed_cdrom("lease-isos:iso/cachyos.iso,media=cdrom", None));
+        assert!(!allowed_cdrom("lease-isos:iso/cachyos.iso,size=3G", isos));
+        assert!(!allowed_cdrom("local:iso/other.iso,media=cdrom", isos));
+        assert!(!allowed_cdrom("lease-isos:vm-1-disk-0,media=cdrom", isos));
+        assert!(!allowed_cdrom("lease-isos:iso/,media=cdrom", isos));
+        assert!(!allowed_cdrom("lease-isos:iso/../x.iso,media=cdrom", isos));
+        assert!(!allowed_cdrom("/dev/sr0,media=cdrom", isos));
+    }
+
+    #[test]
+    fn a_console_scope_names_at_most_an_iso_storage() {
+        assert!(ConsoleScope::open(&json!(null)).unwrap().is_none());
+        assert_eq!(ConsoleScope::open(&json!({})).unwrap().unwrap().iso_storage, None);
+        assert_eq!(
+            ConsoleScope::open(&json!({"iso_storage":"lease-isos"})).unwrap().unwrap().iso_storage.as_deref(),
+            Some("lease-isos")
+        );
+        for bad in [json!({"iso_storage":""}), json!({"iso_storage":"a b"}), json!({"other":1}), json!(true)] {
+            assert!(ConsoleScope::open(&bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn helper_verbs_replace_only_a_trailing_inventory_verb() {
+        let inventory = ["ssh", "-i", "key", "pool@host", "inventory"].map(String::from);
+        assert_eq!(
+            helper_command(&inventory, &["console-revoke", "ab", "3572"]).unwrap(),
+            ["ssh", "-i", "key", "pool@host", "console-revoke", "ab", "3572"]
+        );
+        assert!(helper_command(&["ssh".into(), "read-dynamic".into()], &["x"]).is_none());
     }
 }

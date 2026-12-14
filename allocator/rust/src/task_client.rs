@@ -146,6 +146,7 @@ struct Response {
 struct Outgoing {
     mime: &'static str,
     body: reqwest::blocking::Body,
+    put: bool,
 }
 
 fn request_to(
@@ -194,6 +195,10 @@ fn request_to(
         .map_err(transport)?;
     let target = format!("{origin}{path}");
     let request = match input {
+        Some(request) if request.put => client
+            .put(target)
+            .header(header::CONTENT_TYPE, request.mime)
+            .body(request.body),
         Some(request) => client
             .post(target)
             .header(header::CONTENT_TYPE, request.mime)
@@ -293,6 +298,7 @@ impl TaskClient {
         let request = payload.map(|payload| Outgoing {
             mime: "application/json",
             body: payload.to_string().into(),
+            put: false,
         });
         let mut response = Vec::new();
         let result = request_to(
@@ -301,6 +307,31 @@ impl TaskClient {
             token.trim(),
             request,
             (20, 8 * 1024 * 1024),
+            &mut response,
+        )?;
+        json_response(response, result.status)
+    }
+}
+
+impl TaskClient {
+    /// Streams a file to the allocator with PUT, allowing an hour for large
+    /// images.
+    pub fn upload(&self, path: &str, file: &Path) -> Result<Value, TaskError> {
+        let token = fs::read_to_string(&self.token_file)?;
+        let input = fs::File::open(file)?;
+        let length = input.metadata()?.len();
+        let request = Outgoing {
+            mime: "application/octet-stream",
+            body: reqwest::blocking::Body::sized(input, length),
+            put: true,
+        };
+        let mut response = Vec::new();
+        let result = request_to(
+            (&self.endpoint, path),
+            &self.ca,
+            token.trim(),
+            Some(request),
+            (3600, 8 * 1024 * 1024),
             &mut response,
         )?;
         json_response(response, result.status)

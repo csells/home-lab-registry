@@ -11,6 +11,8 @@ use serde_json::{Value, json};
 use crate::{
     AcquireRequest, GuestScope, LeasePhase, Ledger, Lifecycle, Provider, ProviderKind,
     ReclaimAction, Rejected, Slot, TaskCredentials, lease_inventory,
+    custom_images::ImageRef,
+    lifecycle::ConsoleState,
     protocol::LINUX,
     provider::unavailable,
     rows::{invalid_data, lease, phase, sqlite_json, stored, text},
@@ -18,8 +20,12 @@ use crate::{
 
 type Generation = Box<dyn FnMut() -> Result<String, Rejected> + Send>;
 
+mod image_registry;
+pub use image_registry::run_image_job;
+
 pub struct Controller {
     ledger: Ledger<Generation>,
+    images: Option<image_registry::ImageStore>,
     provider: Provider,
     slots: BTreeMap<String, Slot>,
     dependencies: Value,
@@ -44,6 +50,30 @@ pub(crate) fn now() -> f64 {
         .as_secs_f64()
 }
 
+/// The slot and every slot of its host pool.
+pub(crate) fn same_pool(slots: &BTreeMap<String, Slot>, slot: &str) -> Vec<String> {
+    match slots.get(slot).and_then(|bound| bound.pool.as_ref()) {
+        Some(pool) => slots
+            .iter()
+            .filter(|(_, other)| other.pool.as_ref() == Some(pool))
+            .map(|(id, _)| id.clone())
+            .collect(),
+        None => vec![slot.to_owned()],
+    }
+}
+
+/// The slot and, for a pool slot, every pool slot on the same node.
+pub(crate) fn same_host(slots: &BTreeMap<String, Slot>, slot: &str) -> Vec<String> {
+    match slots.get(slot).filter(|bound| bound.pool.is_some()) {
+        Some(bound) => slots
+            .iter()
+            .filter(|(_, other)| other.pool.is_some() && other.node == bound.node)
+            .map(|(id, _)| id.clone())
+            .collect(),
+        None => vec![slot.to_owned()],
+    }
+}
+
 fn conflict() -> Rejected {
     Rejected::new(
         "request_key_conflict",
@@ -60,6 +90,11 @@ fn replay_matches(request: &AcquireRequest, row: &Value) -> Result<(), Rejected>
             .as_deref()
             .is_some_and(|recipe| row["recipe"] != recipe)
         || stored(&row["requirements"])? != request.requirements
+        || row["image"].as_str()
+            != request.image.as_ref().map(|image| match image {
+                ImageRef::Name(name) => name.clone(),
+                ImageRef::Digest(digest) => format!("sha256:{digest}"),
+            }).as_deref()
         || row["task"] != request.task
         || row["initial_seconds"] != request.seconds
         || row["ssh_key"] != request.ssh_key
@@ -74,6 +109,11 @@ fn enrolled(row: &Value) -> bool {
     row["reclaim_on_expiry"]
         .as_i64()
         .is_some_and(|value| value != 0)
+}
+
+/// Whether the lease's image is reached only through its console.
+fn console_ready(row: &Value) -> Result<bool, Rejected> {
+    Ok(stored(&row["image_template"])?["readiness"] == "console")
 }
 
 fn rollback_needed() -> Rejected {
@@ -97,7 +137,7 @@ pub(crate) fn provider_shape(row: &Value, action: &str) -> Result<Value, Rejecte
         json!({"action":action,"slot_id":text(row,"slot_id")?,"lease":text(row,"id")?,
         "phase":text(row,"phase")?,"pins":stored(&row["dynamic_guest"])?,"generation":row["generation"],
         "task":row["upstream"],"requirements":allocation_requirements(row)?,
-        "target_disk_mib":row["pending_disk_mib"]}),
+        "target_disk_mib":row["pending_disk_mib"],"image_template":stored(&row["image_template"])?}),
     )
 }
 
@@ -149,6 +189,7 @@ impl Controller {
             .cloned()
             .unwrap_or_else(|| json!({}));
         validate_dependencies(&dependencies)?;
+        let images = image_registry::ImageStore::open(private)?;
         let verify = provider.clone();
         let generation: Generation = Box::new(move || verify.generation());
         let mut ledger = Ledger::open(database, witness, generation)?;
@@ -172,6 +213,7 @@ impl Controller {
         }
         Ok(Self {
             ledger,
+            images,
             provider,
             slots,
             grace: grace as f64,
@@ -252,7 +294,7 @@ impl Controller {
                     continue;
                 }
                 pools.insert(pool.clone());
-                let leased = self.host_slots(id).iter().filter(|other| busy.contains(*other)).count();
+                let leased = same_pool(&self.slots, id).iter().filter(|other| busy.contains(*other)).count();
                 let observation = self.provider.call(json!({"action":"capabilities","slot_id":id,
                     "host_leases":self.host_leases(id)?}));
                 match observation {
@@ -283,7 +325,7 @@ impl Controller {
             if let Some(pool) = &slot.pool
                 && pools.insert(pool.clone())
             {
-                let leased = self.host_slots(id).len();
+                let leased = same_pool(&self.slots, id).len();
                 slots.push(json!({"id":pool,"recipe":slot.recipe,"active_leases":leased,
                     "admission":"full"}));
             }
@@ -346,21 +388,14 @@ impl Controller {
             .map_or_else(|| name.to_owned(), |(id, _)| id.clone())
     }
 
-    /// The slot itself and, for a host pool, every slot of that pool.
+    /// The slot itself and, for a host pool, every pool slot on its node:
+    /// pools on one node share its capacity.
     fn host_slots(&self, slot: &str) -> Vec<String> {
-        match self.slots.get(slot).and_then(|bound| bound.pool.as_ref()) {
-            Some(pool) => self
-                .slots
-                .iter()
-                .filter(|(_, other)| other.pool.as_ref() == Some(pool))
-                .map(|(id, _)| id.clone())
-                .collect(),
-            None => vec![slot.to_owned()],
-        }
+        same_host(&self.slots, slot)
     }
 
-    /// Active leases of the slot's host pool, keyed by their guest ID, so the
-    /// provider can count what each holds before the host shows it.
+    /// Active leases of every pool on the slot's node, keyed by their guest ID,
+    /// so the provider can count what each holds before the host shows it.
     pub(crate) fn host_leases(&self, slot: &str) -> Result<Value, Rejected> {
         let mut leases = serde_json::Map::new();
         if self.slots.get(slot).and_then(|bound| bound.pool.as_ref()).is_none() {
@@ -370,27 +405,34 @@ impl Controller {
             let row: Option<Value> = self
                 .database()
                 .query_row(
-                    "SELECT requirements,allocated_disk_mib,pending_disk_mib,phase FROM lease
+                    "SELECT requirements,allocated_disk_mib,pending_disk_mib,phase,image_template FROM lease
                     WHERE slot_id=? AND phase!='released'",
                     [&id],
                     |row| {
-                        Ok(json!({"requirements":row.get::<_, String>(0)?,
+                        Ok(json!({"slot_id":id,"requirements":row.get::<_, String>(0)?,
                             "allocated_disk_mib":row.get::<_, Option<i64>>(1)?,
                             "pending_disk_mib":row.get::<_, Option<i64>>(2)?,
-                            "phase":row.get::<_, String>(3)?}))
+                            "phase":row.get::<_, String>(3)?,
+                            "image_template":row.get::<_, Option<String>>(4)?}))
                     },
                 )
                 .optional()?;
             if let Some(mut row) = row {
                 row["requirements"] = serde_json::from_str(row["requirements"].as_str().unwrap_or("{}"))
                     .map_err(|_| invalid_data())?;
+                row["image_template"] = stored(&row["image_template"])?;
                 leases.insert(self.slots[&id].guest_id.clone(), row);
             }
         }
         Ok(Value::Object(leases))
     }
 
-    fn select(&self, recipe: &str, requirements: &Value) -> Result<(String, Prepared), Rejected> {
+    fn select(
+        &self,
+        recipe: &str,
+        requirements: &Value,
+        templates: Option<&BTreeMap<String, Value>>,
+    ) -> Result<(String, Prepared), Rejected> {
         let busy = self.busy()?;
         let mut choices = Vec::new();
         let mut reasons = BTreeMap::new();
@@ -405,6 +447,19 @@ impl Controller {
             if decided.contains(&key) {
                 continue;
             }
+            // An image lease goes only to pools that hold its template.
+            let template = match templates {
+                None => Value::Null,
+                Some(templates) => match slot.pool.as_ref().and_then(|pool| templates.get(pool)) {
+                    Some(pin) => pin.clone(),
+                    None => {
+                        reasons.entry(key).or_insert_with(|| {
+                            Rejected::new("image_not_ready", "This pool has no template for the image yet.", 409)
+                        });
+                        continue;
+                    }
+                },
+            };
             if busy.contains(id) {
                 if slot.pool.is_none() {
                     reasons.insert(
@@ -440,7 +495,7 @@ impl Controller {
                 .call(
                     json!({"action":"prepare","slot_id":id,"requirements":requirements,
                 "clean_rollback":previous,"reservations":self.totals(id)?,
-                "host_leases":self.host_leases(id)?}),
+                "host_leases":self.host_leases(id)?,"image_template":template}),
                 )
                 .and_then(|prepared| {
                     serde_json::from_value::<Prepared>(prepared).map_err(|_| unavailable())
@@ -512,15 +567,28 @@ impl Controller {
         let required = &request.requirements;
         let recipe = request.preferred_recipe();
         self.ledger.verify()?;
-        let (slot, prepared) = self.select(recipe, required)?;
+        let image = match &request.image {
+            Some(reference) => Some(self.resolve_image(owner, reference, required["console"] == true)?),
+            None => None,
+        };
+        let (slot, prepared) = self.select(recipe, required, image.as_ref().map(|(_, templates)| templates))?;
+        let pool = self.slots.get(&slot).and_then(|bound| bound.pool.clone());
+        let image_template = image
+            .as_ref()
+            .and_then(|(_, templates)| pool.and_then(|pool| templates.get(&pool)))
+            .map(Value::to_string);
+        let image_name = request.image.as_ref().map(|reference| match reference {
+            ImageRef::Name(name) => name.clone(),
+            ImageRef::Digest(digest) => format!("sha256:{digest}"),
+        });
         let assigned = uuid::Uuid::new_v4().simple().to_string();
         let requested_at = now();
         let prior = serde_json::to_string(&prepared.prior_tasks).map_err(|_| invalid_data())?;
         self.ledger.mutate(|tx|{
             tx.execute("INSERT INTO lease (id,request_key,task,initial_seconds,phase,deadline,prior_tasks,owner,ssh_key,
-                reclaim_on_expiry,requirements,generation,slot_id,recipe) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                reclaim_on_expiry,requirements,generation,slot_id,recipe,image,image_template) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 params![assigned,key,request.task,request.seconds as i64,prepared.phase,requested_at+request.seconds as f64,
-                    prior,owner,request.ssh_key,1,required.to_string(),prepared.generation,slot,recipe])?;
+                    prior,owner,request.ssh_key,1,required.to_string(),prepared.generation,slot,recipe,image_name,image_template])?;
             Ok(())
         })?;
         let row = lease(self.database(), &assigned, Some(owner))?;
@@ -745,22 +813,43 @@ impl Controller {
                         409,
                     ));
                 }
-                let Some(address) = observation["address"].as_str() else {
-                    return self.public(&row, Some("waiting-for-guest-ip"));
+                let (address, host_key) = if console_ready(&row)? {
+                    // An image outside the SSH contract is ready once it runs;
+                    // its owner drives it through the console.
+                    (observation["address"].as_str().map(str::to_owned), None)
+                } else {
+                    let Some(address) = observation["address"].as_str() else {
+                        return self.public(&row, Some("waiting-for-guest-ip"));
+                    };
+                    let mut input = provider_shape(&row, "install-key")?;
+                    input["ssh_key"] = json!(row["ssh_key"].as_str().ok_or_else(|| Rejected::new(
+                        "missing_lease_key",
+                        "The lease has no task SSH key.",
+                        409
+                    ))?);
+                    self.ledger.verify()?;
+                    let installed = self.provider.call(input)?;
+                    let Some(host_key) = installed.as_str() else {
+                        return self.public(&row, Some("waiting-for-guest-ip"));
+                    };
+                    (Some(address.to_owned()), Some(host_key.to_owned()))
                 };
-                let mut input = provider_shape(&row, "install-key")?;
-                input["ssh_key"] = json!(row["ssh_key"].as_str().ok_or_else(|| Rejected::new(
-                    "missing_lease_key",
-                    "The lease has no task SSH key.",
-                    409
-                ))?);
-                self.ledger.verify()?;
-                let installed = self.provider.call(input)?;
-                let Some(host_key) = installed.as_str() else {
-                    return self.public(&row, Some("waiting-for-guest-ip"));
-                };
+                let requested = stored(&row["requirements"])?["console"] == true;
+                if let Some(next) = ConsoleState::open(row["console_state"].as_str())?.before_ready(requested) {
+                    // Record the grant first, so release and expiry delete
+                    // whatever the helper creates even if this call is cut off.
+                    row = self.ledger.mutate(|tx| {
+                        tx.execute("UPDATE lease SET console_state=? WHERE id=?", params![next.as_str(), id])?;
+                        lease(tx, id, Some(owner))
+                    })?;
+                    self.ledger.verify()?;
+                    if self.call(&row, "console-grant")? != true {
+                        return Err(unavailable());
+                    }
+                }
                 row=self.ledger.mutate(|tx|{
-                    tx.execute("UPDATE lease SET phase='ready',upstream=NULL,prior_tasks=NULL,address=?,dynamic_host_key=? WHERE id=?",
+                    tx.execute("UPDATE lease SET phase='ready',upstream=NULL,prior_tasks=NULL,address=?,dynamic_host_key=?,
+                        console_state=CASE WHEN console_state='granting' THEN 'granted' ELSE console_state END WHERE id=?",
                         params![address,host_key,id])?;
                     lease(tx,id,Some(owner))
                 })?;
@@ -790,7 +879,7 @@ impl Controller {
                         lease(tx, id, Some(owner))
                     })?;
                 }
-                if observation["address"].is_null() {
+                if observation["address"].is_null() && !(console_ready(&row)? && observation["status"] == "running") {
                     return self.public(
                         &row,
                         Some(if observation["status"] == "running" {
@@ -885,6 +974,8 @@ impl Controller {
 
 
     fn finish_release(&mut self, row: &Value, rollback: Option<&str>) -> Result<Value, Rejected> {
+        // No lease is released while its console user may remain.
+        let row = &self.revoke_console(row)?;
         let id = text(row, "id")?;
         self.ledger.mutate(|tx|{
             tx.execute("UPDATE lease SET phase='released',clean_rollback=?,upstream=NULL,address=NULL,prior_tasks=NULL,
@@ -958,8 +1049,19 @@ impl Controller {
             "checkpoint",
             "dynamic_guest",
             "dynamic_host_key",
+            "image_template",
         ] {
             result.remove(key);
+        }
+        if let Some(pin) = stored(&row["image_template"])?.as_object() {
+            result.insert(
+                "image_digest".into(),
+                pin.get("sha256").cloned().unwrap_or_default(),
+            );
+            result.insert(
+                "image_readiness".into(),
+                pin.get("readiness").cloned().unwrap_or_default(),
+            );
         }
         let mut result = Value::Object(result);
         let status = status.unwrap_or(text(row, "phase")?);
@@ -993,8 +1095,11 @@ impl Controller {
             } else {
                 row["dynamic_host_key"].as_str()
             };
-            result["ssh"] =
-                json!({"host":address,"user":slot.user,"host_key_alias":alias,"host_key":host_key});
+            // A console-only image has no verified host key and no SSH.
+            if slot.kind == ProviderKind::Fixed || host_key.is_some() {
+                result["ssh"] =
+                    json!({"host":address,"user":slot.user,"host_key_alias":alias,"host_key":host_key});
+            }
             if slot.kind == ProviderKind::Tart {
                 result["workspace"] = json!("/Volumes/My Shared Files/workspace/project");
             }
@@ -1066,6 +1171,8 @@ impl Controller {
             })?;
         }
         let row = lease(self.database(), id, None)?;
+        // The owner's console can start the guest, so it goes before the stop.
+        let row = self.revoke_console(&row)?;
         let mut input = provider_shape(&row, "guest-observation")?;
         input["include_address"] = json!(false);
         if self.provider.call(input)?["status"] == "stopped" {
@@ -1074,6 +1181,41 @@ impl Controller {
         } else {
             self.dispatch(&row, "stopping")
         }
+    }
+
+    /// Deletes a lease's console user, recording the revocation first so an
+    /// interrupted call is retried by the next release, expiry or inspection.
+    fn revoke_console(&mut self, row: &Value) -> Result<Value, Rejected> {
+        if !ConsoleState::open(row["console_state"].as_str())?.needs_revoke() {
+            return Ok(row.clone());
+        }
+        let id = text(row, "id")?;
+        let row = self.ledger.mutate(|tx| {
+            tx.execute("UPDATE lease SET console_state='revoking' WHERE id=?", [id])?;
+            lease(tx, id, None)
+        })?;
+        self.ledger.verify()?;
+        if self.call(&row, "console-revoke")? != true {
+            return Err(unavailable());
+        }
+        self.ledger.mutate(|tx| {
+            tx.execute("UPDATE lease SET console_state='revoked' WHERE id=?", [id])?;
+            lease(tx, id, None)
+        })
+    }
+
+    /// Issues a fresh console token for the owner's ready lease. Asking again
+    /// replaces the previous token; the allocator keeps no secret.
+    pub fn console(&mut self, id: &str, owner: &str) -> Result<Value, Rejected> {
+        let row = lease(self.database(), id, Some(owner))?;
+        let deadline = row["deadline"].as_f64().ok_or_else(invalid_data)?;
+        ConsoleState::open(row["console_state"].as_str())?.token_available(phase(&row)?, deadline, now())?;
+        self.ledger.verify()?;
+        let mut input = provider_shape(&row, "console-token")?;
+        input["console_expires"] = json!((deadline + self.grace).ceil() as u64);
+        let mut reply = self.provider.call(input)?;
+        reply["lease"] = json!(id);
+        Ok(reply)
     }
 
     pub fn advance(&mut self) -> Result<(), Rejected> {
@@ -1197,9 +1339,39 @@ fn validate_dependencies(value: &Value) -> Result<(), Rejected> {
 
 #[cfg(test)]
 mod tests {
-    use super::replay_matches;
-    use crate::{AcquireRequest, protocol::LINUX};
+    use super::{replay_matches, same_host, same_pool};
+    use crate::{AcquireRequest, ProviderKind, Slot, protocol::LINUX};
     use serde_json::json;
+    use std::collections::BTreeMap;
+
+    fn slot(node: &str, pool: Option<&str>, guest: &str) -> Slot {
+        Slot {
+            identity: String::new(),
+            recipe: LINUX.into(),
+            user: "lease-task".into(),
+            host_key: None,
+            name: None,
+            node: node.into(),
+            guest_id: guest.into(),
+            kind: ProviderKind::Dynamic,
+            pool: pool.map(str::to_owned),
+        }
+    }
+
+    #[test]
+    fn pools_on_one_node_share_capacity_but_count_their_own_leases() {
+        let slots = BTreeMap::from([
+            ("deb-1".to_owned(), slot("a", Some("deb"), "1")),
+            ("deb-2".to_owned(), slot("a", Some("deb"), "2")),
+            ("cachy-3".to_owned(), slot("a", Some("cachy"), "3")),
+            ("far-4".to_owned(), slot("b", Some("far"), "4")),
+            ("apple".to_owned(), slot("a", None, "apple-workspace")),
+        ]);
+        assert_eq!(same_host(&slots, "deb-1"), ["cachy-3", "deb-1", "deb-2"]);
+        assert_eq!(same_pool(&slots, "deb-1"), ["deb-1", "deb-2"]);
+        assert_eq!(same_host(&slots, "far-4"), ["far-4"]);
+        assert_eq!(same_host(&slots, "apple"), ["apple"]);
+    }
 
     #[test]
     fn retries_are_bound_to_exact_task_inputs() {
@@ -1211,6 +1383,7 @@ mod tests {
             requirements: json!({"memory_mib":8192}),
             requirements_explicit: true,
             recipe: None,
+            image: None,
             reclaim: true,
             reclaim_explicit: false,
         };
