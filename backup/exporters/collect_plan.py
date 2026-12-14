@@ -269,7 +269,9 @@ def capture_with_reserve(argv, incoming, checkpoint, stream, reserve):
             previous.write(checkpoint)
             previous.seek(0)
         deadline = time.monotonic() + timeout
-        with subprocess.Popen(argv, stdin=previous, stdout=subprocess.PIPE) as process:
+        # Remote errors can include private paths, command arguments and
+        # session text. Report the configured source and exit code instead.
+        with subprocess.Popen(argv, stdin=previous, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as process:
             try:
                 ready.register(process.stdout, selectors.EVENT_READ)
                 while True:
@@ -299,14 +301,9 @@ def collect_one(source: dict, incoming: Path, checkpoint: bytes | None, *, reser
     destination.mkdir()
     with tempfile.TemporaryFile(dir=incoming, buffering=0) as stream:
         previous = (checkpoint or b'{"schema":1,"revisions":{}}') if source.get("incremental") else None
-        if reserve:
-            status = capture_with_reserve(argv, incoming, previous, stream, reserve)
-        elif previous is not None:
-            status = subprocess.run(argv, input=previous, stdout=stream, timeout=3600).returncode
-        else:
-            status = subprocess.run(argv, stdin=subprocess.DEVNULL, stdout=stream, timeout=3600).returncode
+        status = capture_with_reserve(argv, incoming, previous, stream, reserve)
         if status:
-            raise RuntimeError(f"Capture failed for {name} with exit {status}")
+            raise subprocess.CalledProcessError(status, [name])
         stream.seek(0)
         with tarfile.open(fileobj=stream, mode="r:*") as archive:
             seen = set()

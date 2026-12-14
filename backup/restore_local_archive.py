@@ -22,7 +22,7 @@ def output_path(root, name):
     if name.startswith(PREFIX) and HEX.fullmatch(name[len(PREFIX):]):
         return root / name
     if name in {"locations.db", "profiles.json", "reference.json", "local-capture.json",
-                "local-index.json", "daily-marker-reference.json", "config/recoll.conf",
+                "local-index.json", "daily-marker-reference.json", "drive-index.json", "config/recoll.conf",
                 "config/mimemap", "config/mimeconf", "config/ptrans", "config/backends",
                 "config/mimeview", "config/xapiandb/iamglass"}:
         return root / "work" / name

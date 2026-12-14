@@ -109,6 +109,11 @@ def check(config, *, now=None, scheduled=False):
         problems.append("daily capture failed or interrupted")
     if not capture or not report["index"] or capture["capture"] != report["index"]["capture"]:
         problems.append("index behind capture")
+    maintenance = (report["index"] or {}).get("maintenance")
+    if maintenance == "deferred":
+        problems.append("index maintenance deferred for space")
+    elif maintenance == "failed" or (maintenance == "running" and not report["writer_busy"]):
+        problems.append("index maintenance failed or interrupted")
     streams = {}
     if report["index_matches_capture"]:
         streams = coverage(work, Path(config["library"]))
@@ -126,7 +131,7 @@ def check(config, *, now=None, scheduled=False):
         age = (now - observed).total_seconds()
         if not observed <= stamp <= now or age > config[f"max_{name}_age_seconds"]:
             problems.append(f"{name} outside freshness window")
-    return dict(problems=problems, streams=streams, producer_metrics=producer_metrics,
+    return dict(problems=problems, maintenance=maintenance, streams=streams, producer_metrics=producer_metrics,
                 deferred=deferred, free_bytes=free, writer_busy=report["writer_busy"],
                 captured_sources=len(sources), unclassified=capture.get("unclassified", {}),
                 capture=capture.get("capture"), index=(report["index"] or {}).get("capture"),
@@ -138,6 +143,9 @@ if __name__ == "__main__":
     parser.add_argument("config", type=Path)
     parser.add_argument("--scheduled", action="store_true", help="also require explicit producer enrollment")
     args = parser.parse_args()
-    result = check(json.loads(args.config.read_bytes()), scheduled=args.scheduled)
+    try:
+        result = check(json.loads(args.config.read_bytes()), scheduled=args.scheduled)
+    except Exception as error:
+        sys.exit(f"Archive health failed ({type(error).__name__})")
     print(json.dumps(result))
     sys.exit(bool(result["problems"]))

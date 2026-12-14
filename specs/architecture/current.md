@@ -371,7 +371,28 @@ response and verifies the pinned bytes before serving them. The browser reader u
 paged previews with dashboards that omit that capability.
 The December 11 production release removed the single-client gates on
 archive searches and pinned downloads in the [dashboard](../../dashboard/rust/src/backup_browser.rs).
-The local review uses a separate writer. Its [capture job](../../backup/local_capture.py)
+The [Drive-backed staging receiver](../../backup/receive_search_receipt.py)
+extends the existing controller delivery protocol. It verifies the receipt,
+publishes immutable native files and a readable tree, updates search and
+then acknowledges the receipt. The sender also requests maintenance on
+quiet deliveries. A forced-command health check exposes the latest
+applied snapshot and failure categories to the existing alert monitor.
+The reader receives neither producer credentials nor repository access.
+The [offline restore](../../backup/restore_drive.py) reuses a verified
+index checkpoint and fetches each distinct original from encrypted
+snapshots. The [December 13 recovery drill](../research/2026-12-13-drive-reconstruction.md)
+needed an additional pinned mapping for older snapshots because the
+original checkpoint predates a historical repair. A [new encrypted
+checkpoint](../research/2026-12-13-drive-reconstruction.md#encrypted-checkpoint-from-the-permanent-service)
+from the permanent service restored with the original snapshots alone.
+The restored receiver adopts the latest applied receipt, preserving
+the acknowledged cut during conversion to native search. The offline
+audit matched all 65,783 observations and 6,565 searchable paths and
+pins. The staging writer checks both filesystem identities before
+accepting delivery. Permanent placement and recurring verification
+remain open.
+
+The direct collection experiment uses a separate writer. Its [capture job](../../backup/local_capture.py)
 calls `collect` and `commit` to retain source bytes and receipts. It shares
 `register_sources` with the Drive receiver. The [local publisher](../../backup/local_archive.py)
 checks that all previous observations survive, builds a tree of hard links
@@ -402,8 +423,8 @@ compares [stream pins](../../backup/archive_coverage.py) with the locator
 and reports source metrics, receipt age, space and protection separately.
 The scheduled check requires explicit producer reporting policies and
 flags a daily attempt left unfinished before receipt creation. The
-[alert wrapper](../../backup/exporters/archive_alert.py) can classify local
-failures and suppress repeated submissions. Controller checkpoint commands
+[alert wrapper](../../backup/exporters/archive_alert.py) tracks simultaneous
+incidents and groups newly active categories into one message. Controller checkpoint commands
 check the local writer's registry service before exposing a generation.
 
 The local staging [index writer](../../backup/latest_search.py) now builds
@@ -417,8 +438,28 @@ measured write cost and tested consolidation and rollback in scratch.
 The [replay test](../../backup/test_segmented_index.py) checks that
 `publish_latest` preserves survivors of partial replacements and all
 public pins through consolidation. A larger flush setting applies only
-to new segments in staging. Repeated update costs, score drift and
-consolidation on permanent storage remain unverified.
+to new segments in the installed staging writer. The [longer replay](../research/2026-12-12-local-archive.md#successive-updates-and-consolidation)
+measured repeated repacking and changes in top-ten order on subsets of
+real local captures. Full-size costs and ranking on permanent storage
+remain unverified.
+
+Both staging writers publish the latest pins before
+[automatic maintenance](../../backup/index_maintenance.py).
+The initial policy triggers at eight segments or one hidden base location
+per ten published locations. It merges the existing postings into private
+scratch, removes superseded locations and repacks after deletion. It checks
+Xapian integrity and exact location coverage before an atomic directory
+exchange under the reader lock. With a separate index filesystem, only
+the intermediate merge moves to the writer's data disk. The final packed
+copy stays beside the live index. A marker in the new base suppresses duplicate
+segments until the locator transaction commits. A subsequent writer finishes
+an interrupted switch. Checkpoints reject a pending switch. The health
+monitor distinguishes insufficient scratch space from a failed switch.
+The [recurring timer drill](../research/2026-12-12-local-archive.md#recurring-maintenance-and-alerts)
+verified automatic retry after deferral and failure. The [unrestricted
+replay](../research/2026-12-12-local-archive.md#unrestricted-local-replay)
+showed that a few large obsolete streams can change relevance well before
+either trigger fires. Neither trigger currently considers input bytes.
 
 The [complete recovery stream](../../backup/archive_payload.py) adds
 original receipt inputs and library objects by digest. A [local restore](../../backup/restore_local_archive.py)
@@ -437,9 +478,12 @@ object hashes and models block reuse. The [client and storage drill](../research
 verified ranked results, pinned reads, native analysis, historical links
 and reconstruction on a compressed copy. The [compressed update trials](../research/2026-12-12-local-archive.md#compressed-index-updates)
 verified ordered search after pruning and reopening a compacted checkpoint.
-Block sharing was measured offline. The working review still uses ext4.
-Unattended collection and independent encrypted recovery of the local
-format remain open.
+Block sharing was measured offline. The [December 13 review](../research/2026-12-13-archive-reliability.md)
+uses transparent Btrfs compression and the existing index.
+The [Drive-only reconstruction](../research/2026-12-13-drive-reconstruction.md#consolidation-after-independent-recovery)
+verified recovery of the local view, packing, maintenance under concurrent
+reads and restart on separate compressed volumes. The existing controller
+owns daily collection.
 
 In staging, [search_members](../../backup/latest_search.py) narrows the latest
 files to primary session streams, with a fallback for prompt-only and
@@ -452,7 +496,12 @@ across all matching paths before paging. A provider filter selects a
 subsequence of that same ranking across machines. The
 [order check](../../backup/qualify_search_order.py) compares the returned
 paths, pins and counts with Recoll. The [client check](../../backup/qualify_archive_client.py)
-reads verified files from providers beyond the first page.
+reads verified files from providers beyond the first page. Each local hit
+includes a relative `file` for direct inspection under `exec`. When the
+tree has advanced past the indexed revision, the filename points into
+`history/<pin>/`. Use the logical path and pin for an exact read across
+publications. On a review with only imported data, the capture comparison
+is null and the import timestamp gives the cutoff.
 
 The existing production release still keeps the newest
 Codex projection and rendered transcript alongside the native rollout. Claude

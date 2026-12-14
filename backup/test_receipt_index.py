@@ -68,6 +68,11 @@ class ReceiptIndexTests(unittest.TestCase):
                               stamp="2026-12-09", snapshot="earlier", bytes=100)
                 self.assertEqual(list(select_latest([native, prompt])), [native])
                 self.assertEqual(list(search_members([native, prompt])), [native])
+                empty = dict(native, bytes=0)
+                self.assertEqual(list(search_members([empty, prompt])), [prompt])
+                self.assertEqual(list(search_members([prompt, empty])), [prompt])
+                self.assertEqual(list(search_members([empty, prompt, dict(native, stamp="2026-12-11")])),
+                                 [dict(native, stamp="2026-12-11")])
 
     def test_shared_bytes_do_not_create_cross_session_aliases(self):
         checksum = "a" * 64

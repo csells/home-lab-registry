@@ -14,8 +14,8 @@ import tempfile
 from contextlib import closing
 from pathlib import Path
 
-from archive_index import HEX, extra_indexes, segments
-from receive_search_receipt import require_populated_index
+from archive_index import FOLDED, HEX, extra_indexes, segments
+from receive_search_receipt import local_library, require_populated_index
 
 TAG = "agent-session-search-checkpoint"
 NAME = "agent-session-search-checkpoint.tar"
@@ -49,7 +49,8 @@ def members(work):
     files = [work / n for n in ("profiles.json", "reference.json", "config/recoll.conf")]
     capture = work / "local-capture.json"
     index = work / "local-index.json"
-    if (work / "pending").exists():
+    if ((work / "pending").exists() or (work / "drive-pending.json").exists()
+            or (work / "config/xapiandb" / FOLDED).exists()):
         raise ValueError("Cannot checkpoint a pending publication")
     with closing(sqlite3.connect((work / "locations.db").as_uri() + "?mode=ro", uri=True)) as db:
         local = {row[0] for row in db.execute("SELECT snapshot FROM attestations WHERE proof='local'")}
@@ -60,7 +61,7 @@ def members(work):
             raise ValueError("Cannot checkpoint an index behind the local capture")
         # Both the derived checkpoint and the full archive need these heads.
         files.extend((capture, index))
-    for n in ("daily-marker-reference.json", "config/mimemap", "config/mimeconf", "config/ptrans",
+    for n in ("daily-marker-reference.json", "drive-index.json", "config/mimemap", "config/mimeconf", "config/ptrans",
               "config/backends", "config/mimeview"):
         if (work / n).is_file():
             files.append(work / n)
@@ -232,7 +233,10 @@ if __name__ == "__main__":
     else:
         work = Path(config["work"])
         command = os.environ.get("SSH_ORIGINAL_COMMAND", "")
-        with (work / "locations.lock").open("a") as lock:
+        drive = "library" in config and not (work / "local-capture.json").exists()
+        if drive:
+            local_library(config)
+        with (work / "locations.lock").open("r" if drive else "a") as lock:
             fcntl.flock(lock, fcntl.LOCK_SH)
             if args.local_drill:
                 if command or not HEX.fullmatch(args.local_drill) or not stat.S_ISFIFO(os.fstat(1).st_mode):

@@ -4,6 +4,9 @@ import json
 from pathlib import Path
 import shutil
 import sqlite3
+import subprocess
+import sys
+import tarfile
 import tempfile
 import unittest
 
@@ -20,6 +23,33 @@ from unittest.mock import patch
 
 
 class ProducerCoverageTests(unittest.TestCase):
+    def test_same_digest_after_deferral_is_sent_once_including_sqlite(self):
+        with tempfile.TemporaryDirectory() as tmp, closing(sqlite3.connect(Path(tmp) / "data.db")) as db:
+            root = Path(tmp).resolve()
+            shutil.copyfile(__file__, root / "stream")
+            db.execute("PRAGMA journal_mode=WAL")
+            db.execute("CREATE TABLE records(id)")
+            rules = {"file_globs": ["stream"], "sqlite_globs": ["data.db"]}
+            (root / "rules").write_text(json.dumps(rules))
+            for name in ("first", "busy"):
+                (root / name).mkdir()
+            first = session_files.capture(root, root / "first", rules)
+            self.assertFalse(first["deferred"])
+            with patch.object(session_files, "read_exact", side_effect=session_files.Changed):
+                busy = session_files.capture(root, root / "busy", rules, first["revisions"])
+            self.assertCountEqual(busy["deferred"], ["stream", "data.db"])
+            for expected in (["stream", "data.db", "data.db-wal"], []):
+                with tempfile.TemporaryFile() as out:
+                    subprocess.run([sys.executable, "-B", session_files.__file__, "--root", root,
+                                    "--config", root / "rules", "--since", "-"],
+                                   input=json.dumps(busy).encode(), stdout=out, check=True)
+                    out.seek(0)
+                    with tarfile.open(fileobj=out) as tar:
+                        busy = json.load(tar.extractfile("manifest.json"))
+                        self.assertCountEqual(tar.getnames(), [*expected, "manifest.json"])
+                self.assertFalse(busy["deferred"])
+                self.assertEqual(busy["revisions"], first["revisions"])
+
     def test_transfer_reserve_and_retry(self):
         with tempfile.TemporaryDirectory() as tmp, tempfile.TemporaryFile(dir=tmp, buffering=0) as out:
             command = ["cat", __file__]

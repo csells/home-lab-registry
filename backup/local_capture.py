@@ -1,23 +1,28 @@
 #!/usr/bin/env python3
 """Collect verified source deltas locally and advance Recoll in a separate operation."""
 import argparse
-from contextlib import closing
+from contextlib import closing, contextmanager
 from datetime import UTC, datetime
 import fcntl
 import hashlib
 import json
 import os
 from pathlib import Path
+import re
+import shutil
 import sqlite3
+import subprocess
 import sys
 import tempfile
+import traceback
 
 from archive_index import HEX, REPO
 from index_archive_receipts import checked, component, file_digest
+import index_maintenance
 from latest_search import observations, publish_latest, search_members
 from local_archive import check_history, file_under, publish
 from prompt_history import location
-from receive_search_receipt import register_sources, require_populated_index
+from receive_search_receipt import clone, register_sources, require_populated_index, save
 
 # The existing standalone exporter scripts import their siblings by name.
 sys.path.insert(0, str(Path(__file__).resolve().parent / "exporters"))
@@ -27,17 +32,21 @@ from session_files import require_space
 ROOT = Path("/capture")
 
 
-def save(path, value):
-    with tempfile.NamedTemporaryFile(dir=path.parent, mode="w", delete=False) as out:
-        json.dump(value, out, sort_keys=True)
-    Path(out.name).replace(path)
+@contextmanager
+def capture_scratch(work):
+    # A hard stop bypasses TemporaryDirectory cleanup. Mark ownership
+    # before writing any inputs and never infer it from tmp* alone.
+    with tempfile.TemporaryDirectory(dir=work, prefix=".capture-") as tmp:
+        folder = Path(tmp)
+        (folder / ".collecting").touch(exist_ok=False)
+        yield folder
 
 
-def clone(source, target):
-    with closing(sqlite3.connect(source.as_uri() + "?mode=ro", uri=True)) as src, closing(
-        sqlite3.connect(target, timeout=60)
-    ) as dst:
-        src.backup(dst)
+def cleanup_capture(work):
+    for folder in work.glob(".capture-*"):
+        if (re.fullmatch(r"\.capture-[a-z0-9_]{8}", folder.name) and not folder.is_symlink()
+                and (folder / ".collecting").is_file()):
+            shutil.rmtree(folder)
 
 
 def mapping(config, profiles):
@@ -94,8 +103,8 @@ def collect(work, config, profiles):
         prior = receipt["sources"]
         if prior.keys() - {s["id"] for s in sources}:
             raise ValueError("Source missing from the local capture configuration")
-    with tempfile.TemporaryDirectory(dir=work) as tmp:
-        staged = Path(tmp) / "pending"
+    with capture_scratch(work) as tmp:
+        staged = tmp / "pending"
         incoming = staged / ROOT.name
         incoming.mkdir(parents=True)
         descriptions = {}
@@ -170,19 +179,19 @@ def commit(work, library, profiles, catalog, config):
     prior = json.loads(pointer.read_bytes())["capture"] if pointer.exists() else None
     if prior not in (key, receipt["parent"]):
         raise ValueError("Pending capture belongs to a different checkpoint")
-    with tempfile.TemporaryDirectory(dir=work) as tmp:
-        candidate = Path(tmp) / "candidate.db"
+    with capture_scratch(work) as tmp:
+        candidate = tmp / "candidate.db"
         clone(work / "locations.db", candidate)
         gaps = register_sources(work, destination, ROOT, receipt, key, key, receipt["stamp"],
                                 profiles, catalog, proof="local", database=candidate)
         # Keep new paths invisible to listing until every version is readable.
         result = publish(library, candidate, work / "mount", reuse=True)
-        share_members(candidate, folder, library / "objects", Path(tmp))
+        share_members(candidate, folder, library / "objects", tmp)
         clone(candidate, work / "locations.db")
         evidence = dict(capture=key, stamp=receipt["stamp"], unclassified=gaps,
                         sources=receipt["sources"])
         save(work / "local-capture.json", evidence)
-        pending.rename(Path(tmp) / "done")
+        pending.rename(tmp / "done")
         return dict(evidence, publication=result)
 
 
@@ -268,6 +277,34 @@ def preflight(work, config, key):
     return dict(index_generation=generation(work), indexed_files=len(actual), backup_performed=False)
 
 
+def refresh(work, library, config, key):
+    """Publish before maintenance, so a deferred fold never delays visibility."""
+    reserve = config.get("minimum_free_bytes", 0)
+    require_space(work, reserve)
+    counts = publish_latest(work / "locations.db", work / "config", work / "mount",
+                            objects=library / "objects", segmented=config.get("index_segments", True),
+                            flush_mb=config.get("segment_flush_mb"))
+    result = dict(capture=key, stamp=datetime.now(UTC).isoformat(), publication=counts)
+    pointer = work / "local-index.json"
+    if index_maintenance.trigger(counts):
+        result["maintenance"] = dict(state="running")
+        save(pointer, result)
+        try:
+            report = index_maintenance.maintain(work, counts, reserve)
+        except Exception as exc:
+            result["maintenance"] = dict(state="failed", error=type(exc).__name__)
+            save(pointer, result)
+            raise
+        result["maintenance"] = report
+        if report["state"] == "completed":
+            counts.update(segments=0, hidden_base_locations=0,
+                          purged_locations=report["purged_locations"])
+    else:
+        result["maintenance"] = dict(state="idle")
+    save(pointer, result)
+    return result
+
+
 def run(config, op):
     work = Path(config["work"]).resolve(strict=True)
     library = Path(config["library"]).resolve()
@@ -275,6 +312,9 @@ def run(config, op):
         raise ValueError("Keep local captures and archive objects on the same filesystem")
     with (work / "locations.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
+        if op in ("daily", "index", "capture"):
+            cleanup_capture(work)
+            index_maintenance.cleanup(work / "config")
         if op in ("index", "scrub", "preflight"):
             if (work / "pending").exists():
                 raise ValueError("Finish publishing the pending local capture first")
@@ -286,13 +326,7 @@ def run(config, op):
                 result["verified_objects"] = scrub_objects(library)
                 return result
             require_populated_index(work)
-            require_space(work, config.get("minimum_free_bytes", 0))
-            counts = publish_latest(work / "locations.db", work / "config", work / "mount",
-                                    objects=library / "objects", segmented=config.get("index_segments"),
-                                    flush_mb=config.get("segment_flush_mb"))
-            result = dict(capture=key, stamp=datetime.now(UTC).isoformat(), publication=counts)
-            save(work / "local-index.json", result)
-            return result
+            return refresh(work, library, config, key)
         attempt = work / "daily-in-progress.json"
         if op == "daily":
             # An exporter can fail before pending/ exists. Persist the attempt
@@ -323,4 +357,20 @@ if __name__ == "__main__":
     parser.add_argument("op", choices=("capture", "daily", "index", "scrub", "preflight"))
     args = parser.parse_args()
     os.umask(0o027)
-    print(json.dumps(run(json.loads(args.config.read_bytes()), args.op)))
+    try:
+        print(json.dumps(run(json.loads(args.config.read_bytes()), args.op)))
+    except Exception as error:
+        detail = type(error).__name__
+        # A code location distinguishes validation failures without
+        # logging private exception messages, paths or command arguments.
+        source = Path(__file__).resolve().parent
+        for frame in reversed(traceback.extract_tb(error.__traceback__)):
+            module = Path(frame.filename)
+            if module.parent in (source, source / "exporters"):
+                detail += f", {module.name}:{frame.lineno} in {frame.name}"
+                break
+        if isinstance(error, subprocess.CalledProcessError):
+            detail += f", child exit {error.returncode}"
+        elif isinstance(error, OSError):
+            detail += f", errno {error.errno}"
+        sys.exit(f"Archive {args.op} failed ({detail})")

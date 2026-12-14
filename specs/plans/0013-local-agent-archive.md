@@ -1,6 +1,6 @@
 # Local agent archive
 
-Status: active in disposable staging, reconciled 2026-12-13 UTC. The
+Status: active in disposable staging, reconciled 2026-12-14 UTC. The
 [architecture](../architecture/current.md#agent-conversation-archive)
 distinguishes the stable encrypted reader from the local candidate.
 [Staging evidence](../research/2026-12-12-local-archive.md) covers the
@@ -12,21 +12,128 @@ remains excluded from the backup schedule.
 
 Keep native files, pinned history and relevance order. Separate coverage
 of source bytes, locator observations, search results and conversations.
-Defer semantic ranking until evidence shows a retrieval gap.
+Return real filenames in relevance order. Make the current file directly
+usable with ordinary tools on the archive host. Keep the pin for exact
+versions. Avoid normalized messages, provider-specific search commands
+and mandatory decoding steps. Defer semantic ranking until evidence
+shows a retrieval gap.
 
 The [segmented review](../research/2026-12-12-local-archive.md#segmented-index-updates)
 verified one live refresh, replay, interrupted publication, relocation
-and local recovery. The [scheduled capture](../research/2026-12-12-local-archive.md#scheduled-capture-and-complete-recovery)
+and local recovery. A [successive replay](../research/2026-12-12-local-archive.md#successive-updates-and-consolidation)
+measured six updates, a retry and physical consolidation on private
+subsets of the real local captures. [Automatic maintenance](../research/2026-12-12-local-archive.md#automatic-index-maintenance)
+runs inside the scheduled index step. A [recurring staging timer](../research/2026-12-12-local-archive.md#recurring-maintenance-and-alerts)
+verified deferral, failure detection, automatic retry and idle behavior.
+The [imported-base drill](../research/2026-12-12-local-archive.md#concurrent-reads-on-the-imported-base)
+verified publication under concurrent searches. The [unrestricted local
+replay](../research/2026-12-12-local-archive.md#unrestricted-local-replay)
+covered all eight local captures on temporary ext4 storage and isolated
+the effect of hidden postings on relevance. Routine collection, indexing,
+consolidation, compaction, retry and reporting must be unattended.
+The [scheduled capture](../research/2026-12-12-local-archive.md#scheduled-capture-and-complete-recovery)
 used operator-assisted delivery. Keep the stable reader and earlier
 Drive chain available until independent recovery is proven.
 
-## Remaining work
+## High-priority reliability work
 
-- [ ] Measure several successive segmented updates and consolidation on
-  the intended filesystem. Include writes to retain unchanged members
-  of partially replaced segments. Track open descriptors, memory, disk
-  growth and query time. Compare top results before and after consolidation
-  to quantify the influence of hidden base postings on relevance.
+The [compressed staging checks](../research/2026-12-13-archive-reliability.md)
+cover the changes below. The search client uses the existing index and
+returns a filename agents can inspect directly with ordinary tools.
+
+- [x] Retry previously deferred files even if their digest returns to
+  the last good value. Retry a whole SQLite group together and verify
+  the next quiet run sends nothing.
+- [x] Preserve safe failure diagnostics for capture, indexing, maintenance
+  and notification. Log the failed step and error class without session
+  contents, source paths or credentials.
+- [x] Remove owned, abandoned capture and index scratch under the writer
+  lock before checking the reserve. Exercise hard stops, automatic retry
+  and continued access to published pins.
+- [x] Recover local prompt-only sessions during repacking. Restore with
+  the original offline, update a sibling twice and verify search and pins.
+- [x] Report newly active alert categories even during an existing incident.
+  Deduplicate continuing problems and preserve uncertain SMTP outcomes.
+- [x] Keep prompt history searchable while the native stream is empty.
+  Prefer the native file as soon as it has content.
+- [x] Check direct file access from ranked results on the compressed
+  review, including a historical pin after a rewrite.
+
+## Unattended operation and recovery
+
+### Decision on December 13
+
+Keep the permanent daily Backrest collector, enrolled producer identities,
+encrypted versioned Google Drive repository, hourly freshness checks and
+existing receipt delivery timer. Drive remains authoritative. The local
+library is a reconstructible copy. There must be one receipt writer and
+no additional producer schedule or second backup of session content.
+The earlier local-first collection and full-export drills remain useful
+experiments. They are superseded as production requirements.
+
+- [x] Confirm the controller collects unattended, checks freshness and
+  delivers verified receipts to search.
+- [x] Extend that receiver to retain native objects, publish the readable
+  tree, maintain incremental search and acknowledge only after both views
+  succeed. Check interruptions, duplicates, rewrites, catch-up and pins.
+- [x] Restore the original encrypted checkpoint, trusted supplemental
+  mapping and Drive originals on a fresh excluded guest. Verify history,
+  prompt content, search, pins and daily catch-up through December 13.
+  Unmapped originals stay in Drive.
+- [x] Check the existing reservation and both disks. Measure consolidation,
+  temporary growth and query latency on a compressed copy. See the
+  [Drive drill and placement evidence](../research/2026-12-13-drive-reconstruction.md).
+- [x] Split temporary consolidation work across two filesystems. The
+  [full-size rehearsal](../research/2026-12-13-drive-reconstruction.md#two-filesystem-consolidation)
+  preserved every pin through an atomic exchange under concurrent reads.
+- [x] Verify [automatic consolidation after independent recovery](../research/2026-12-13-drive-reconstruction.md#consolidation-after-independent-recovery).
+  The 56 GiB index volume needed an offline pack. The receiver then
+  removed 9,875 obsolete locations, preserved all pins and cleared the
+  space warning. All 176 concurrent search checks passed.
+- [ ] Verify the permanent compressed data volume and separate index
+  within the existing reservation. Preserve both historical catalogs
+  and the current reader. Measure daily growth and backing-store reserves.
+- [x] Save a new encrypted index-only checkpoint from the permanent
+  search service. Restore using only that checkpoint and the retained
+  Drive originals. Verify all 88 historical mappings independently after
+  recovery. Keep the legacy checkpoint and correction for rollback.
+  [Recovery evidence](../research/2026-12-13-drive-reconstruction.md#encrypted-checkpoint-from-the-permanent-service)
+  includes the full history and search comparison.
+- [x] Exercise the installed delivery timer, restart, restricted receiver,
+  reader rollback, boot mounts and notification on disposable infrastructure.
+  Verify both missing mount cases. The [staging alert](../research/2026-12-13-drive-reconstruction.md#restart-mount-and-notification-checks)
+  reached the verified mailbox without the Inbox label.
+- [x] Verify delivery of the next scheduled backup and a quiet repeat
+  via the isolated operator transport. Check distinct lag and scratch
+  alerts, restricted file access and rollback of the staged skill route.
+- [ ] Verify the installed controller timer, boot-time mounts, service
+  restart, notification delivery and rollback of both writer and reader
+  on permanent storage. Preserve the original snapshots and reader.
+
+### Production readiness checks
+
+1. Recheck permanent capacity against the measured 15 GiB compressed
+   data footprint, 28.4 GiB temporary merge peak and 11.5 GiB temporary
+   index peak. Account separately for incoming receipts, filesystem
+   overhead and growth. Verify boot order and both UUIDs on that placement.
+2. Verify recurring delivery, checkpoint readback, maintenance and alerts
+   with permanent restricted credentials and no operator relay. Check
+   failure and recovery, including where messages arrive in the mailbox.
+3. Reconcile intervening receipts. Verify the writer and reader can
+   return together to their original routes without losing a capture.
+   Compare the restored and serving audits at the same acknowledged cut.
+
+### Further qualification
+
+- [ ] Evaluate an automatic trigger based on hidden input bytes alongside
+  location and segment counts. The unrestricted replay left 41.8% of
+  original input bytes obsolete without reaching either count trigger.
+  Compare changes in ranking, maintenance frequency and writes using
+  the same real capture sequence. Avoid repeated folds of hot streams.
+- [ ] Repeat the [capture replay](../../backup/qualify_segment_replay.py)
+  on the intended filesystem. Verify a complete consolidation of the
+  imported base there. Include repacking, writes per byte reclaimed,
+  descriptors, memory, peak disk growth and latency under contention.
 - [ ] Measure read latency, capture cost, peak temporary space, ordinary
   daily growth and index regrowth on the intended storage before sizing
   production. Two 61-minute staged refreshes issued at least 270 GB and
@@ -35,7 +142,13 @@ Drive chain available until independent recovery is proven.
   pruning. Repeat the complete change set on permanent storage before
   choosing a reserve or tuning the writer. Preserve space for both
   generations during compaction.
-- [ ] Schedule compaction only when measurements justify the scratch space.
+- [ ] Qualify the automatic maintenance triggers against daily traffic
+  and permanent storage. Verify recovery and alert delivery through the
+  permanent recurring service with its own credentials. The staging drill
+  used an operator relay for one verified deferral email and checked the
+  distinct failure alert locally. Check whether separating frequently
+  changing streams reduces repeated copying of unchanged files without
+  opening too many indexes.
   Keep block sharing optional. The [storage drill](../research/2026-12-12-local-archive.md#compressed-client-and-block-sharing)
   saved another 4.04 GiB. Measure the impact on later captures,
   fragmentation and recovery before considering a recurring job.
@@ -44,31 +157,31 @@ Drive chain available until independent recovery is proven.
   the warnings until these inputs exist. Qualify Copilot and Pi worker
   folder discovery with live sessions when available.
 - [ ] Finish producer qualification. Check cross-machine moves, aliases,
-  missing or inaccessible inputs and capture from hooks alone. Verify
-  recurring collection with dedicated permanent source credentials.
-  The staging run used temporary launchd and systemd jobs with an
-  operator-side handoff. Verify operation across logout and restart.
-- [ ] Schedule independent encrypted central backups on an eligible source.
-  Report the last successful backup, known omissions and failures separately
-  from restore evidence. Prove catch-up after interruption,
-  rewrites and source deletion. Keep the previous complete view usable.
+  missing or inaccessible inputs and capture from hooks alone. Keep
+  the existing producer credentials on the controller. Check the
+  delivery path across logout and restart. Alert on missing receipts,
+  delayed application and omitted sources separately from restore evidence.
 - [ ] Measure cold and warm latency, throughput and memory on permanent
   storage. Check daily changes under normal contention and unattended
   alert delivery from the installed timer on capture failure, stale
   protection and low space.
-- [ ] Verify off-host recovery of history, metadata and working files on a
-  fresh VM. Validate index reuse or independent reconstruction after loss.
-  Compare historical pins, raw sources, search and the next update with
-  the original offline.
-  Verify the original Drive recovery path and capture pipeline remain
+- [ ] Verify the original Drive recovery path and capture pipeline remain
   available for rollback. After review and approved promotion, reconcile
   intervening captures, verify stable operation and remove dedicated staging.
-  Retire superseded delivery and restore-on-read jobs only after cutover
+  Keep automatic delivery. Retire restore-on-read only after cutover
   evidence, including a scheduled backup and restore, is recorded.
 
-- [ ] Retest unprompted routing with both skills available on new questions
-  as the skill evolves. The [three full answers](../research/2026-12-12-local-archive.md#full-answers-with-both-skills)
-  verified the cited examples. Continue to check source bias and mirrors.
+- [x] Retest routing on the compressed review with both skills visible.
+  [Four fresh agents](../research/2026-12-13-compressed-archive-agents.md)
+  used the index and native files. One consulted additional sources.
+  All 11 archive references passed independent checks.
+- [x] Distinguish a review with only imported data from a stale local
+  index. Show the import cutoff and return a null comparison until the
+  first local capture.
+- [ ] If native parsing failures persist, add short examples for the
+  observed record variants. Use new questions to check evidence unique
+  to other providers, mirrored requests and outside lookups when
+  evaluating a change to retrieval or coverage.
 
 ## Carried from archived plan 0011
 
@@ -114,8 +227,8 @@ apply. The archived plan keeps the evidence gathered for each item.
   and locator off-host through the existing backup pipeline. Verify an
   independent VM can open a saved checkpoint and apply only subsequent receipts
   with all source agents offline. Keep temporary decrypted inputs bounded and
-  avoid a second permanent plaintext conversation collection. The December 10
-  timed drill was inconclusive; use a worker with directly attached scratch.
+  avoid a second permanent plaintext conversation collection. Follow the
+  [reconstruction procedure](../../backup/README.md#drive-backed-delivery-and-reconstruction).
 - [ ] Discover provider profile overrides and new readable database stores on
   enrolled accounts. Report metadata-only and inaccessible stores separately.
 - [ ] Measure headroom for index growth and working files during real updates.

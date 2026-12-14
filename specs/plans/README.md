@@ -12,7 +12,7 @@ the public repository and this index.
 | Plan | Current state |
 | --- | --- |
 | [0005 Inventory coverage and change delivery](0005-inventory-coverage-and-change-delivery.md) | One closing item: enroll the user-service publisher, whose candidate passed staging. |
-| [0013 Local agent archive](0013-local-agent-archive.md) | Staging verified segmented updates, native stream repair, restricted reads, catch-up, producer reports, local recovery and inbox delivery. Sustained update costs, hook and worker recording, permanent storage and routing, unattended operation and independent encrypted recovery remain open. |
+| [0013 Local agent archive](0013-local-agent-archive.md) | Keep daily encrypted Drive collection and deliver to a compressed local reader. A new index checkpoint and Drive originals reproduced the verified history and search in staging. Verify permanent storage, recurring jobs, notifications and rollback. Producer coverage work continues separately. |
 
 ## Archived
 

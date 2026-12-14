@@ -17,6 +17,8 @@ def status(work):
         if name == "capture":
             fields += ("unclassified", "sources")
         result = {k: data[k] for k in fields}
+        if name == "index" and "maintenance" in data:
+            result["maintenance"] = data["maintenance"]["state"]
         if name in ("backup", "verified-restore"):
             protected = db.execute("""
                 SELECT p.stamp FROM publications p JOIN attestations a USING(snapshot)
@@ -33,7 +35,14 @@ def status(work):
             busy = False
         except BlockingIOError:
             busy = True
-        pending = (work / "pending").exists()
+        pending = (work / "pending").exists() or (work / "drive-pending.json").exists()
+        delivery = None
+        path = work / "drive-index.json"
+        if path.exists():
+            head = json.loads(path.read_bytes())
+            delivery = dict(snapshot=head["snapshot"], stamp=head["stamp"],
+                            unclassified=head["unclassified"],
+                            maintenance=head.get("maintenance", {}).get("state", "idle"))
         with closing(sqlite3.connect((work / "locations.db").as_uri() + "?mode=ro", uri=True)) as db:
             captured = receipt("capture")
             indexed = receipt("index")
@@ -43,18 +52,25 @@ def status(work):
                         last_observed=dict(db.execute("""SELECT CASE WHEN EXISTS(
                         SELECT 1 FROM attestations a WHERE a.snapshot=p.snapshot AND a.proof='local')
                         THEN 'review_only' ELSE 'imported' END, max(stamp) FROM publications p GROUP BY 1""")),
-                        writer_busy=busy, pending=pending, capture=captured, index=indexed,
-                        index_matches_capture=bool(not busy and not pending and captured and indexed and
-                                                   indexed["capture"] == captured["capture"]),
+                        writer_busy=busy, pending=pending, delivery=delivery, capture=captured, index=indexed,
+                        index_matches_capture=None if captured is None else bool(
+                            not busy and not pending and indexed and indexed["capture"] == captured["capture"]),
                         backup=receipt("backup"), verified_restore=receipt("verified-restore"))
 
 
 def mark_dashboard(work, result):
     with closing(sqlite3.connect((work / "locations.db").as_uri() + "?mode=ro", uri=True)) as db:
+        db.execute("BEGIN")
         for hit in result["entries"]:
+            # Match local_archive.populate. A new capture can advance the
+            # file tree before its index is published.
+            path, pin = hit["path"], hit["pin"]
+            current, = db.execute("""SELECT f.hash FROM files f JOIN publications p USING(snapshot)
+                WHERE f.path=? ORDER BY p.stamp DESC,f.snapshot DESC,f.member LIMIT 1""", (path,)).fetchone()
+            hit["file"] = ("agent-sessions" if current == pin else "history/" + pin) + path
             hit["dashboard"] = bool(db.execute("""SELECT 1 FROM files f WHERE path=? AND hash=?
                 AND NOT EXISTS(SELECT 1 FROM attestations a WHERE a.snapshot=f.snapshot AND a.proof='local')
-                LIMIT 1""", (hit["path"], hit["pin"])).fetchone())
+                LIMIT 1""", (path, pin)).fetchone())
 
 
 if __name__ == "__main__":

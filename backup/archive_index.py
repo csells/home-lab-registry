@@ -12,6 +12,7 @@ from urllib.parse import unquote, urlsplit
 from browse import PAGE, BrowseError, absolute
 
 REPO = "agent-conversation-archive"
+FOLDED = ".folded-segments"
 HEX = re.compile(r"[0-9a-f]{64}")
 
 
@@ -113,6 +114,10 @@ def index_lock(confdir, *, exclusive=False):
 def search_paths(confdir, text, keys=()):
     from recoll import recoll
 
+    # The replacement base already contains every published segment. This
+    # marker travels with it even if the writer dies before SQLite commits.
+    if (Path(confdir) / "xapiandb" / FOLDED).exists():
+        keys = ()
     with closing(recoll.connect(confdir=str(confdir), extra_dbs=extra_indexes(confdir, keys))) as engine:
         with closing(engine.query()) as query:
             if query.execute(text) < 0:

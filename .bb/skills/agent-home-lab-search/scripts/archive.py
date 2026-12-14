@@ -107,7 +107,9 @@ def linked(result, offset, url=None, collection=None):
         if url and entry.get("dashboard", True):
             query = urlencode(dict(collection=collection, path=path, pin=pin, file="1"))
             link = url._replace(fragment="backups?" + query).geturl()
-        hits.append(dict(path=path, pin=pin, bytes=entry.get("bytes"), url=link))
+        hit = {"file": entry["file"]} if "file" in entry else {}
+        hit.update(path=path, pin=pin, bytes=entry.get("bytes"), url=link)
+        hits.append(hit)
     reply = dict(total=result["total"], offset=offset)
     if "providers" in result:
         reply["providers"] = result["providers"]

@@ -8,15 +8,21 @@ from email.utils import formatdate, make_msgid
 import fcntl
 import json
 import os
+import re
 from pathlib import Path
 import smtplib
 import ssl
 import subprocess
 import sys
+import time
 
 MESSAGES = {
     "space": "The local archive is below its free-space reserve.",
-    "protection": "The local archive lacks recent backup or verified restore evidence.",
+    "scratch": "Search index maintenance needs more temporary space. The writer will retry automatically.",
+    "maintenance": "Search index maintenance failed or stopped early. Check the writer log. The next index job will retry.",
+    "index": "The search index is behind the latest capture.",
+    "backup": "The archive lacks a recent backup.",
+    "restore": "The archive lacks recent independent restore evidence.",
     "stale": "The last verified archive capture is outside the permitted freshness window.",
     "incomplete": "Archive coverage or publication is incomplete. Check the private monitor report.",
     "failed": "The archive capture or health check failed. See the private monitor log.",
@@ -35,7 +41,31 @@ def run(args: argparse.Namespace, *, transport=submission) -> int:
     os.umask(0o077)
     with args.state.with_suffix(".lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        return notify(args, probe_status(args), transport)
+        status = probe_status(args)
+        if args.delivery:
+            status = ({status} if status else set()) | delivery_problems(args.delivery, args.staging)
+        return notify(args, status, transport)
+
+
+def delivery_problems(config, staging):
+    """A fresh backup can still be absent from the search library."""
+    try:
+        delivery = json.loads(config.read_bytes())
+        report = json.loads(subprocess.check_output([*delivery["receiver"], "health"],
+                                                     timeout=60, stderr=subprocess.DEVNULL))
+        latest = staging / "committed-snapshot"
+        snapshot = latest.read_text().strip()
+        grace = delivery.get("delivery_grace_seconds", 0)
+        problems = report["problems"]
+        if (not re.fullmatch("[a-f0-9]{64}", snapshot) or type(grace) is not int or grace < 0
+                or not isinstance(problems, list) or not all(isinstance(p, str) for p in problems)):
+            raise ValueError("Invalid archive delivery state")
+        if report["snapshot"] != snapshot and time.time() - latest.stat().st_mtime >= grace:
+            problems.append("index behind capture")
+    except (KeyError, TypeError, ValueError, OSError, subprocess.SubprocessError) as error:
+        print(f"Archive delivery check failed ({type(error).__name__})", file=sys.stderr)
+        return {"index"}
+    return local_problems(problems) if problems else set()
 
 
 def probe_status(args: argparse.Namespace):
@@ -47,6 +77,7 @@ def probe_status(args: argparse.Namespace):
     try:
         check = subprocess.run(command, capture_output=True, text=True, timeout=2400)
     except subprocess.TimeoutExpired:
+        print("Archive probe failed (TimeoutExpired)", file=sys.stderr)
         return "failed"
     if check.returncode == 0:
         print(check.stdout.strip())
@@ -55,17 +86,13 @@ def probe_status(args: argparse.Namespace):
         try:
             problems = json.loads(check.stdout)["problems"]
         except (ValueError, TypeError, KeyError):
+            # Forward only a bounded exception class from the private probe.
+            match = re.search(r"^Archive health failed \(([a-zA-Z]{1,64})\)$", check.stderr, re.M)
+            cause = match[1] if match else "invalid health report"
+            print(f"Archive health failed ({cause}, exit {check.returncode})", file=sys.stderr)
             return "failed"
         print(check.stdout.strip())
-        if "low disk space" in problems:
-            return "space"
-        if "daily capture failed or interrupted" in problems:
-            return "failed"
-        if "capture outside freshness window" in problems:
-            return "stale"
-        if problems and all(p.startswith(("backup ", "verified_restore ")) for p in problems):
-            return "protection"
-        return "incomplete" if problems else "failed"
+        return local_problems(problems)
     if "freshness window" in check.stderr:
         return "stale"
     if any(reason in check.stderr for reason in
@@ -75,37 +102,75 @@ def probe_status(args: argparse.Namespace):
     return "failed"
 
 
+def local_problems(problems):
+    categories = {
+        "low disk space": "space",
+        "daily capture failed or interrupted": "failed",
+        "capture outside freshness window": "stale",
+        "index behind capture": "index",
+        "index maintenance failed or interrupted": "maintenance",
+        "index maintenance deferred for space": "scratch",
+    }
+    active = set()
+    for problem in problems:
+        if problem.startswith("backup "):
+            active.add("backup")
+        elif problem.startswith("verified_restore "):
+            active.add("restore")
+        else:
+            active.add(categories.get(problem, "incomplete"))
+    return active or {"failed"}
+
+
 def notify(args: argparse.Namespace, status, transport) -> int:
+    # The legacy controller probe reports one category. Local checks can
+    # report several simultaneous incidents in the same submission.
+    active = {status} if isinstance(status, str) else set(status or ())
+    previous = set()
+    existing = None
     if args.state.exists():
         existing = json.loads(args.state.read_bytes())
         if not existing["accepted"]:
             raise RuntimeError("Earlier SMTP submission has an uncertain outcome. Check the delivery queue")
-        if not status:
+        if not active:
             args.state.unlink()
             return 0
-        if (existing["status"], existing["recipient"]) == (status, args.recipient):
-            print(f"Archive check is still {status}; its email was already submitted")
-            return 1
-
-    if not status:
+        if existing["recipient"] == args.recipient:
+            previous = set(existing.get("active", [existing["status"]]))
+            if args.local and status == "failed":
+                # A broken probe cannot tell us which incidents cleared.
+                active.update(previous)
+            if previous - active:
+                previous &= active
+                existing["active"] = sorted(previous)
+                save(args.state, existing)
+    if not active:
         return 0
+    new = sorted(active - previous)
+    if not new:
+        print("All current archive incidents were already reported")
+        return 1
+    status = ", ".join(new)
     with transport(args) as (sender, send):
         message = EmailMessage()
         message["From"] = sender
         message["To"] = args.recipient
-        message["Subject"] = f"{'[Staging test] ' if args.test else ''}Agent archive backup {status}"
+        message["Subject"] = f"{'[Staging test] ' if args.test else ''}Agent archive alert — {status}"
         message["Date"] = formatdate(localtime=False)
         message["Message-ID"] = make_msgid(domain=sender.split("@", 1)[1])
         intro = "This is a staging test of the archive monitor. No action is needed.\n\n" if args.test else ""
-        message.set_content(intro + MESSAGES[status])
-        evidence = {"status": status, "recipient": args.recipient,
+        message.set_content(intro + "\n\n".join(MESSAGES[key] for key in new))
+        evidence = {"status": status, "active": sorted(active), "recipient": args.recipient,
                     "message_id": str(message["Message-ID"]), "accepted": False}
         save(args.state, evidence)
         try:
             send(message)
         except (smtplib.SMTPDataError, smtplib.SMTPSenderRefused, smtplib.SMTPRecipientsRefused):
             # The server explicitly rejected the message. A later run can retry.
-            args.state.unlink()
+            if previous:
+                save(args.state, existing)
+            else:
+                args.state.unlink()
             raise
         evidence["accepted"] = True
         save(args.state, evidence)
@@ -124,6 +189,7 @@ def main() -> int:
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--staging", type=Path)
     mode.add_argument("--local", action="store_true", help="check the local writer and its protection receipts")
+    parser.add_argument("--delivery", type=Path, help="also check the Drive receiver against the committed snapshot")
     for name in ("config", "state", "smtp-credential"):
         parser.add_argument(f"--{name}", required=True, type=Path)
     parser.add_argument("--smtp-host", required=True)
@@ -131,7 +197,10 @@ def main() -> int:
     parser.add_argument("--recipient", required=True)
     parser.add_argument("--max-age-hours", default=30, type=int)
     parser.add_argument("--test", action="store_true", help="label the notifications as staging tests")
-    return run(parser.parse_args())
+    args = parser.parse_args()
+    if args.delivery and args.local:
+        parser.error("--delivery requires the controller's --staging directory")
+    return run(args)
 
 
 if __name__ == "__main__":

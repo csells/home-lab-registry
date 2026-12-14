@@ -48,6 +48,8 @@ def main():
             parser.error("Provide a command")
         run = """set -eu
 umask 077
+exec 9</srv/agent-archive/library
+flock -s 9
 cd /srv/agent-archive/library/current
 scratch=$(mktemp -d)
 export HOME="$scratch" TMPDIR="$scratch"

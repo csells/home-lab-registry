@@ -13,6 +13,8 @@ import tempfile
 
 from archive_index import HEX, extra_indexes, search_paths, segments
 from index_archive_receipts import file_digest
+from latest_search import index_input, observations, search_members
+from prompt_history import VIRTUAL
 from local_archive import file_under, publish
 from local_capture import preflight, verify_checkpoint
 from search_checkpoint import members, verify
@@ -85,6 +87,15 @@ def qualify(config_path, *, restore_index=False, full_archive=False):
                 if archive != expected_map:
                     raise ValueError("Restored archive differs from the published generation")
                 archive_payload.materialize(archive, sources, Path(recovered) / "mount", objects)
+                # Existing postings can mask a missing input until a sibling
+                # changes and the writer repacks this segment.
+                with closing(sqlite3.connect(locator.as_uri() + "?mode=ro", uri=True)) as db:
+                    db.row_factory = sqlite3.Row
+                    prompts = [r for r in search_members(observations(db))
+                               if r["local_capture"] and r["member"].startswith(VIRTUAL)]
+                    for row in prompts:
+                        index_input(Path(recovered) / "mount", row, objects)
+                    checkpoint["restored_prompt_inputs"] = len(prompts)
                 checkpoint.update(raw_members=len(archive["raw"]), distinct_payloads=len(sources),
                                   payload_bytes=sum(p.stat().st_size for p in sources.values()))
             else:

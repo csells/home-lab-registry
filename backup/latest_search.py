@@ -11,8 +11,8 @@ import time
 from contextlib import closing
 from pathlib import Path
 
-from archive_index import HEX, index_lock, search_paths, segments
-from prompt_history import VIRTUAL
+from archive_index import FOLDED, HEX, index_lock, search_paths, segments
+from prompt_history import VIRTUAL, location
 from exporters.session_tree import primary_stream
 
 TEXT_SUFFIXES = {".json", ".jsonl", ".ndjson", ".md", ".txt", ".log", ".yaml", ".yml"}
@@ -64,7 +64,9 @@ def select_latest(rows):
                 continue  # retention hook's content-addressed prior stream
             # Preserve the exporter's provenance key for independently recorded
             # streams. Only alternate names for the same main file compete.
-            if single or prompt_projection or (agent in {"pi", "codex", "claude-code"} and
+            if prompt_projection:
+                leaf = "@prompt"
+            elif single or (agent in {"pi", "codex", "claude-code"} and
                     leaf in {"latest.jsonl", "session.jsonl", "rollout.jsonl"}):
                 leaf = "@primary"
         physical_parts = Path(physical).parts
@@ -89,12 +91,14 @@ def select_latest(rows):
         rank = (revision, not single, physical, path)
         if key not in heads or rank > heads[key][0]:
             heads[key] = rank, single, supplement, row
-    streams = {session for session, leaf in heads if leaf.startswith("streams/")}
+    streams = {session for (session, leaf), (_, _, _, row) in heads.items()
+               if (leaf == "@primary" or leaf.startswith("streams/")) and row["bytes"]
+               and Path(row["path"]).suffix.lower() in TEXT_SUFFIXES}
     for (session, leaf), (rank, single, supplement, row) in heads.items():
-        if session in streams and row["member"].startswith(VIRTUAL):
+        if session in streams and leaf == "@prompt":
             continue
         newest_uses_folder = layouts.get(session, (None, not single))[1]
-        if not supplement and not leaf.startswith("streams/") and newest_uses_folder != (not single):
+        if not supplement and leaf != "@prompt" and not leaf.startswith("streams/") and newest_uses_folder != (not single):
             # A local incremental export may have added only a sibling
             # to an imported singleton. A newer primary wins via heads.
             if session not in local_folders or session[1] == "bb":
@@ -168,9 +172,10 @@ def observations(db):
 def index_input(mount, row, objects):
     source = mount / row["snapshot"] / row["member"].lstrip("/")
     pin = row["hash"]
-    # Imported receipts can outlive their temporary decrypted mounts. Give
-    # Recoll an extension-bearing link to the retained object in that case.
-    if objects is not None and not source.exists() and not row["local_capture"]:
+    # A restore retains prompt objects and their raw aggregates, but not
+    # generated projection scratch. Missing local originals must still fail.
+    if objects is not None and not source.exists() and (
+            not row["local_capture"] or location(row["member"])):
         if not HEX.fullmatch(pin):
             raise ValueError("Invalid object pin")
         folder = mount / "index-inputs"
@@ -240,6 +245,25 @@ def retire_segments(confdir, active):
             shutil.rmtree(child)
 
 
+def finish_fold(db, confdir):
+    """Under the writer and exclusive reader locks, finish a switched base."""
+    marker = confdir / "xapiandb" / FOLDED
+    if marker.exists():
+        if segments(db):
+            with db:
+                db.execute("DELETE FROM search_segments")
+        marker.unlink()
+        sync_directory(marker.parent)
+
+
+def sync_directory(path):
+    fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
 def partition_segments(previous, wanted):
     active, survivors = {}, set()
     for key, locations in previous.items():
@@ -278,6 +302,15 @@ def publish_latest(database, confdir, mount, *, objects=None, segmented=None, fl
     with closing(sqlite3.connect(database, timeout=60)) as db:
         db.row_factory = sqlite3.Row
         rows = list(observations(db))
+        if (confdir / "xapiandb" / FOLDED).exists():
+            expected = {r[0] for r in db.execute("SELECT DISTINCT local FROM search_files")}
+            if not expected or recoll_files(confdir) != expected:
+                raise ValueError("Interrupted consolidation differs from published locations")
+            with index_lock(confdir, exclusive=True):
+                finish_fold(db, confdir)
+            retire_segments(confdir, {})
+            if segmented is None:
+                segmented = True
         previous = segments(db)
         # A missing setting after recovery must not silently trigger a costly
         # consolidation. Existing single-index installations stay unchanged.

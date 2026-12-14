@@ -47,8 +47,9 @@ def import_member(objects, mount, snapshot, member, pin, cache):
     if pin in cache:
         raise ValueError("A previously verified archive object is missing.")
     descriptor = location(member)
-    physical = descriptor["path"] if descriptor else member
-    source = file_under(mount, "/" + snapshot + absolute(physical))
+    # populate() verifies the aggregate before creating its projections.
+    source = (file_under(objects, "/" + descriptor["source_pin"]) if descriptor
+              else file_under(mount, "/" + snapshot + absolute(member)))
     with source.open("rb") as stream, tempfile.NamedTemporaryFile(dir=objects) as temp:
         if descriptor:
             project(stream, temp, descriptor["identity"], descriptor["source_pin"], pin)
@@ -157,7 +158,25 @@ def check_history(current, db):
     return count
 
 
-def publish(root, database, mount, *, reuse=False):
+def retire_generations(root):
+    """Only the Drive writer opts in. Leave unmanaged trees and active readers alone."""
+    fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return
+        current = (root / "current").resolve(strict=True)
+        if current.parent != root or not (current / "manifest.jsonl").is_file():
+            raise ValueError("Invalid published generation")
+        for path in root.glob("generation-*"):
+            if path != current and not path.is_symlink() and (path / ".drive-managed").is_file():
+                shutil.rmtree(path)
+    finally:
+        os.close(fd)
+
+
+def publish(root, database, mount, *, reuse=False, managed=False):
     root.mkdir(parents=True, exist_ok=True)
     with (root / "writer.lock").open("a") as lock, closing(
         sqlite3.connect(database.as_uri() + "?mode=ro", uri=True)
@@ -170,6 +189,8 @@ def publish(root, database, mount, *, reuse=False):
         objects.mkdir(mode=0o700, exist_ok=True)
         generation = Path(tempfile.mkdtemp(dir=root, prefix="generation-"))
         try:
+            if managed:
+                (generation / ".drive-managed").touch()
             verified = objects / ".verified.json"
             cache = json.loads(verified.read_bytes()) if reuse and verified.exists() else {}
             stats, pins = populate(db, mount, objects, generation, cache)
@@ -196,6 +217,15 @@ def publish(root, database, mount, *, reuse=False):
 
 
 def serve(root, request, dest):
+    fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_SH)
+        return serve_current(root, request, dest)
+    finally:
+        os.close(fd)
+
+
+def serve_current(root, request, dest):
     operation = request["op"]
     if operation not in ("collection-preview", "collection-read"):
         raise BrowseError("Unsupported local archive operation.")

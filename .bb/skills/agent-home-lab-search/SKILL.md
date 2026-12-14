@@ -34,7 +34,17 @@ set -o pipefail  # bash or zsh
 python3 "$client" search 'allocator' --limit 10
 ```
 
-Choose the approach that fits the question. Use indexed search for leads, pinned reads for exact versions, and **exec** for arbitrary analysis on the archive VM. Combine them as needed. There is no need to download the whole corpus or to guess every search term.
+Copy a hit's `file` directly into an ordinary command on the archive VM.
+Use the native format and the tools that fit the question.
+
+```sh
+python3 "$client" exec rg -n -i --max-columns 240 --max-columns-preview -- 'allocator' "$file"
+python3 "$client" exec sed -n '35,42p' "$file" | cut -c1-240
+```
+
+Here `$file` is the returned filename, relative to the working directory
+of `exec`. Keep `path` and `pin` for citations. If the tree changed since
+search or the result lacks `file`, use `read "$path" "$pin"` for the exact bytes.
 
 ## Inspect archive coverage
 
@@ -69,8 +79,8 @@ provisional. Check mirrors, aliases and tied revisions before counting sessions.
 
 ## Find and read evidence
 
-The local review returns file references in Recoll relevance order. Open a promising
-hit with `read` or inspect its records with `exec` before refining the query.
+Search returns files in Recoll relevance order. Inspect promising files
+before refining the query.
 Paths alone cannot tell you who asked, what changed or whether work finished.
 For a large file, locate matching records on the VM and inspect their neighbors.
 The [scan example](references/archive-wide-coverage.md#finding-evidence-in-large-files)
@@ -130,7 +140,16 @@ For counts, trends, broad surveys or absence claims, start with the [producer ce
 
 ## Scope and access
 
-Check `status` for imported observations and lease expiry. Check `writer_busy`, `pending` and `index_matches_capture` before comparing files and search. Look at `capture.sources` for actual scope, deferrals and missing attachments. Counts describe changes in that capture. A null `backup` or `verified_restore` means that step has no recorded evidence. The review combines a point-in-time import with test captures. A recent test timestamp alone says nothing about fleet freshness. Production collection excludes staging and Warp and has known gaps. For current equipment or service health, use the home-lab registry skill.
+Check `status` for the import cutoff and lease expiry. For Drive delivery,
+`delivery.stamp` identifies the last applied receipt. Check `pending` and
+`writer_busy` for updates. When `capture` is null there is no separate
+local capture to compare. Use the imported observation time.
+Otherwise check `writer_busy`, `pending`, `index_matches_capture` and
+`capture.sources` for freshness, deferrals and missing attachments.
+Counts describe changes in that capture. A null `backup` or `verified_restore`
+means that step has no recorded evidence. Production collection excludes
+staging and Warp and has known gaps. For current equipment or service
+health, use the home-lab registry skill.
 
 The client discovers the review command and its digest in the live registry. It finds the home-lab registry client in the normal BB, Codex or Claude skill locations, or via `HOME_LAB_REGISTRY_CLIENT`. Run through the authorized Mac operator route if working elsewhere. The client never silently switches sources. An expired lease, failed read, zero matches, empty session and uninspected session have different implications. Ripgrep exits 1 for no matches.
 

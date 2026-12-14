@@ -533,6 +533,264 @@ reproduced the original manifest for 66,122 observations, 21,045 paths
 and 24,172 path-and-digest pairs. All 6,053 local source inputs were
 included, including the 67 without a direct mapping. No backup ran.
 
+### Successive updates and consolidation
+
+On December 13 UTC the [capture replay](../../backup/qualify_segment_replay.py)
+used eight real local captures on the disposable ext4 writer. The first two
+populated a private base. The other six arrived one at a time. The test
+retried the same view and then consolidated it using the legacy in-place writer.
+It cloned the locator and read the original immutable members. Neither the
+published index nor the imported Drive history participated in the replay.
+
+The initial trial admitted paths with no local revision larger than 15 MB.
+It used the installed base settings and 512 MB flushes for change indexes.
+The six updates added 160.47 MB and reindexed 146.94 MB of unchanged files
+in 27.32 seconds. The fourth update repacked 49.32 MB for just 9.93 MB of
+new content. The writer retained three change indexes, and 17 superseded
+locations remained hidden in the base. The retry made no posting edits.
+
+Consolidation took 11.85 seconds and purged all 17 obsolete locations.
+It issued 1,998 MB of guest writes to reclaim 25.49 MB. All six updates
+together had written 402 MB. The final index passed `xapian-check`.
+Every path, pin and size stayed the same. Six content queries kept all
+60 top-ten entries, with two positions exchanged for `allocator`.
+The catch-all `mime:*` query kept three of its first ten while returning
+all 2,364 paths. Its median time fell from 109 to 91 ms.
+
+The second trial admitted paths up to 50 MB per revision and used 512 MB
+flushes for the private base as well. The two trials changed both inputs
+and settings, so they cannot isolate the effect of the flush setting.
+The wider selection included 5,926 of 5,986 local observations.
+An independent comparison with the unrestricted local selection found
+2,352 matching path-and-pin pairs out of 2,368. Removing larger streams
+also admitted 12 alternate files. The two samples therefore have the
+same number of results but different contents.
+
+| Wider replay | New MB | Repacked MB | Guest writes, MB | Seconds | Index MB | Active segments |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Private base | 1,499.5 | 0 | 3,125.1 | 146.71 | 2,708 | 0 |
+| Update 1 | 92.9 | 0 | 92.5 | 6.86 | 2,800 | 1 |
+| Update 2 | 108.5 | 1.1 | 114.6 | 8.41 | 2,822 | 2 |
+| Update 3 | 246.8 | 38.3 | 285.8 | 21.38 | 2,996 | 3 |
+| Update 4 | 138.3 | 149.4 | 290.2 | 20.81 | 3,000 | 3 |
+| Update 5 | 164.3 | 142.9 | 318.7 | 21.47 | 3,029 | 3 |
+| Update 6 | 188.8 | 146.0 | 349.0 | 23.84 | 3,059 | 3 |
+| Retry | 0 | 0 | 0 | 0.33 | 3,059 | 3 |
+| Consolidate | 0 | 0 | 2,816.5 | 34.37 | 3,497 | 0 |
+
+MB is decimal. Writes count Recoll child output blocks at 512 bytes each.
+The six updates took 102.77 seconds and wrote 1,451 MB including the cost
+of reindexing 478 MB of survivors. Consolidation copied 336 MB of already
+published content into the base and purged 17 obsolete locations. Sampled
+temporary growth reached 573 MB. Even after retiring all three segments,
+allocated space **increased by 438 MB**. Removing postings does not ensure
+the database releases blocks to the filesystem. Consolidation here runs
+the regular single-index writer. It does not run `xapian-compact`.
+
+| Query | Three segments plus base, ms | Consolidated, ms | Same top-ten positions |
+| --- | ---: | ---: | ---: |
+| `"Gemini CLI"` | 27.71 | 23.59 | 10 |
+| `YouTube` | 41.85 | 35.82 | 10 |
+| `allocator` | 47.55 | 39.24 | 8 |
+| `archive` | 95.99 | 80.61 | 10 |
+| `compression` | 32.53 | 27.13 | 10 |
+| `migration` | 78.11 | 63.44 | 10 |
+| `mime:*` | 124.13 | 106.94 | 1 |
+
+Times are medians of three first-page searches in fresh processes,
+including the locator join and excluding startup and transport. Each
+content query kept the same top ten. The all-files query retained three.
+All totals and the complete published path, pin and size fingerprint
+matched. `xapian-check` passed. The comparison includes both removing
+stale postings and changing the order of documents across databases.
+It cannot attribute the small ranking change to either factor alone.
+
+Sampled reader descriptors rose from 11 to 15, 19 and 23 with successive
+indexes. They stayed at 23 through update six and returned to 11 after
+consolidation. The largest sampled writer process count was 37 descriptors.
+Individual peak RSS reached 34.4 MiB for queries, 979 MiB during updates
+and 1,326 MiB during consolidation. Separate operator and read-only tests
+on the published archive passed, including verification of 21,945 objects.
+
+The six unrestricted local deltas would introduce 8,349 MB of changed
+content by distinct digest per step. The wider selection included only
+940 MB of this workload by volume. The largest individual revision was
+495 MB. Path counts alone would seriously understate the work excluded.
+The full staged base already occupied 41 GiB while the filesystem had
+about 13 GiB free. These trials leave capacity planning and the cost of
+consolidating that larger base open.
+
+### Automatic index maintenance
+
+The scheduled writer now [evaluates maintenance](../../backup/index_maintenance.py)
+after each publication. Its initial triggers are eight active segments or
+a hidden base count at least 10% of published locations. These are provisional
+heuristics. The longer replay reached three segments and increased sampled
+reader descriptors by four per segment. The chosen thresholds have yet to
+be tuned on the permanent filesystem.
+
+Repeating the 15 MB trial with the new replacement path merged three
+segments and removed all 17 obsolete locations. This benchmark deliberately
+exercised consolidation below the automatic trigger. Allocated index space
+fell from 1,984 to 933 MB. It took 23.36 seconds, wrote 2,362 MB in guest
+child writes and used 2,362 MB of sampled temporary space. The compacted
+index passed Xapian checks and preserved all 2,364 paths, pins and sizes.
+All six content queries retained their top ten, with two positions exchanged
+for `allocator`. The all-files query dropped from 114 to 88 ms.
+
+The [real-stream tests](../../backup/test_segmented_index.py) exercised the
+automatic trigger on retained revisions. They checked a space deferral,
+a later successful fold, termination immediately after the directory
+exchange, reads before recovery, recovery by the next writer and another
+update and fold. A transient systemd timer ran the installed index step on
+the full staging archive. It correctly left one segment and 14 hidden
+locations alone across 6,208 published locations and 6,487 paths. The
+transient units expired. Permanent unattended collection and full-size
+consolidation remain open in [plan 0013](../plans/0013-local-agent-archive.md).
+
+### Recurring maintenance and alerts
+
+A second staging drill installed a temporary systemd timer at a 25-second
+interval. It ran the candidate's index command against an isolated ext4
+volume, using a read-only mount of the original capture files. Nine batches
+of ten retained native streams built the base and eight segments. A probe
+after each run checked every path and pin against the private published
+manifest and ran the scheduled health checks with a fresh operator export
+of the live producer registry.
+
+| Run | Condition | Maintenance | Active segments | Verified pins |
+| --- | --- | --- | ---: | ---: |
+| 1 | Insufficient scratch | Deferred | 8 | 90 |
+| 2 | Same pressure | Deferred | 8 | 90 |
+| 3 | Space restored, scratch creation denied | Failed | 8 | 90 |
+| 4 | Directory access restored | Completed | 0 | 90 |
+| 5 | No further changes | Idle | 0 | 90 |
+
+The reserve plus estimated scratch required 287,252,480 free bytes.
+The first two runs saw 248,475,648 bytes. The monitor selected the space
+deferral alert. The operator relay used the registered controller sender
+and suppressed a duplicate submission. One labeled test reached the
+registered inbox, verified by sender, exact subject and time. The delivered
+Message-ID differed from the submitted ID. The deliberate permission
+failure selected the maintenance failure alert locally. No second email
+was sent. After removing the injected conditions the unchanged timer
+recovered without a writer restart or configuration change. Table bytes
+fell from 77,537,280 to 57,540,608. The temporary timer, mount and test
+volume were removed.
+
+This isolated the scheduled index and health steps. The staging monitor
+still reported missing native retention, worker runs and both independent
+protection receipts. The drill used the existing operator relay and did
+not install permanent producer or delivery credentials.
+
+### Concurrent reads on the imported base
+
+A separate replay mounted the full populated base and its input tree
+read-only on the original staging VM. A private locator selected the
+previous 6,475 paths from 6,196 locations without building postings.
+The writer then applied the latest real receipt. Four concurrent,
+fresh-process reader requests ran in each of 44 batches, with a
+two-second pause between batches. Latency below excludes SSH, process
+startup and transport.
+
+| Query | Previous hits | Updated hits | Median ms during write | Maximum ms |
+| --- | ---: | ---: | ---: | ---: |
+| `mime:*` | 6,475 | 6,487 | 1,042 | 1,204 |
+| `allocator` | 959 | 964 | 191 | 244 |
+| `"Gemini CLI"` | 545 | 546 | 174 | 218 |
+| `YouTube` | 2,079 | 2,080 | 299 | 332 |
+
+All 176 sampled first pages and provider counts matched the previous
+publication. The segment build took 131.92 seconds and issued 3.45 GB of
+guest writes for 1.395 GB of new inputs. The minimum free space sampled
+by the readers was 11.05 GB. The publication added 26 locations, hid 14
+and matched every reference path, digest and size.
+
+The exact first-page order check failed for `mime:*`. Comparing every
+hit against the previously staged publication found three paths in
+different positions among 6,487 equally scored results. Internal document
+IDs differed for 23 paths. The top ten were the same set. All three
+content queries matched in full order. No path, pin or displayed score
+differed for any query. Pagination across different index generations
+can therefore move tied results. This drill left the imported base in
+place and removed the private segment and mounts.
+
+### Unrestricted local replay
+
+On December 13 UTC a second disposable Linux VM provided 64 GiB of
+provisioned disk, 12 GiB of RAM and eight virtual CPUs. It used ext4,
+Recoll 1.43.0 and Xapian 1.4.29. The [replay](../../backup/qualify_segment_replay.py)
+set the path limit to the largest recorded local revision, 495,339,657
+bytes. It admitted all 5,986 local locator observations in eight captures,
+including all 2,368 final searchable paths. It used 512 MB flushes and
+a 6 GiB free-space reserve. Only indexed inputs were transferred. The
+separate imported-base test above covers the wider search collection.
+
+| Phase | New MB | Repacked MB | Guest writes, MB | Seconds | Index MB |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Base | 3,570 | 0 | 12,371 | 228.30 | 6,427 |
+| Update 1 | 980 | 0 | 1,440 | 51.89 | 7,866 |
+| Update 2 | 1,342 | 1 | 2,946 | 80.20 | 8,979 |
+| Update 3 | 1,893 | 38 | 4,905 | 122.03 | 10,087 |
+| Update 4 | 1,149 | 787 | 4,269 | 121.72 | 10,208 |
+| Update 5 | 1,583 | 510 | 4,031 | 134.16 | 10,011 |
+| Update 6 | 1,402 | 782 | 4,666 | 140.61 | 10,628 |
+| Retry | 0 | 0 | 0 | 0.39 | 10,628 |
+| Consolidation | 0 | 0 | 14,967 | 165.84 | 3,689 |
+
+The six updates took 650.61 seconds. They wrote 22.26 GB for 8.35 GB
+of new input, including the cost of reindexing 2.12 GB of surviving
+files. The busiest update temporarily used another 4.20 GB. The largest
+individual update process reached 2.59 GiB RSS. The writer sampled up to
+37 descriptors. The reader reached 23 with three segments and stayed there.
+The retry kept all three segments and 19 obsolete locations in the base.
+MB and GB are decimal. Guest writes are child output block counts and
+exclude physical storage overhead.
+
+The automatic thresholds would have left this selection segmented.
+The replay explicitly exercised the same consolidation code in scratch.
+It required 11.83 GB of temporary growth, wrote 14.97 GB and recovered
+6.94 GB of allocated index space, about 2.16 bytes written per byte
+reclaimed. The replacement passed `xapian-check` and kept all 2,368 paths,
+pins and sizes. The next writer pass found no new or hidden locations.
+Reader descriptors fell from 23 to 11 and the median all-files query
+from 221 to 137 ms. The temporary guest and its disks were released and
+verified absent on the host. The permanent disk had yet to be installed.
+
+#### Isolating the ranking changes
+
+A second merge of the same immutable indexes deliberately kept obsolete
+postings. This control passed Xapian checks and matched the compacted
+index's internal document IDs for all 6,444 documents at live locations.
+Comparing the segmented and merged views isolated changes from database
+ordering. Comparing the two merged views isolated the effect of removing
+obsolete postings while holding document IDs fixed. All three views
+returned the same live locations for each query.
+
+| Query | Before, ms | After, ms | Hits | Ranks moved by merge | Ranks moved by pruning | Top-ten positions changed by pruning |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `"Gemini CLI"` | 31.17 | 22.40 | 145 | 0 | 66 | 2 |
+| `YouTube` | 46.64 | 37.48 | 477 | 26 | 228 | 0 |
+| `allocator` | 77.32 | 57.86 | 483 | 47 | 430 | 2 |
+| `archive` | 168.67 | 123.49 | 1,303 | 390 | 1,004 | 2 |
+| `compression` | 39.23 | 31.16 | 315 | 0 | 154 | 2 |
+| `migration` | 114.79 | 90.54 | 947 | 203 | 611 | 2 |
+
+Times are medians of three first-page queries before and after the whole
+operation. Counts compare full result orders in the two separate steps.
+Merging left all 60 content-query top-ten positions unchanged. Pruning
+moved ten positions but kept every top-ten member. It changed the displayed
+relevance for 1,947 of 3,670 query hits, counting a file once per matching
+query. For `mime:*`, merging moved 2,367 positions at equal displayed
+scores. Pruning moved none.
+
+Only 19 hidden locations remained against 2,368 published locations
+(0.8%). They accounted for 1.49 GB of the original 3.57 GB of indexed
+input (41.8%). Location count alone missed substantial stale content.
+Evaluate a byte-based trigger alongside segment count and measured costs.
+These comparisons measure ranking drift. They cannot establish which
+ordering is more useful to a person.
+
 ### Raw inputs outside session search
 
 Across ten local captures the count rose from 48 to 56 observations

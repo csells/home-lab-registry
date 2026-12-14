@@ -16,14 +16,14 @@ import tempfile
 
 from browse import BrowseError
 from local_archive import publish
-from local_capture import clone, commit, run, verify_checkpoint
+from local_capture import clone, collect, commit, run, verify_checkpoint
 
 
-def interrupt(cfg, statement):
+def interrupt(cfg, statement, target=commit):
     pid = os.fork()
     if pid == 0:
         def stop(frame, event, arg):
-            if frame.f_code == commit.__code__ and event == "line":
+            if frame.f_code == target.__code__ and event == "line":
                 if linecache.getline(frame.f_code.co_filename, frame.f_lineno).strip().startswith(statement):
                     os._exit(77)
             return stop
@@ -53,6 +53,15 @@ def full_disk(cfg):
     if (not is_tmpfs or shutil.disk_usage(tmp).total > 128 * 1024**2
             or not work.is_relative_to(tmp) or not library.is_relative_to(tmp)):
         raise ValueError("Run with a private tmpfs of at most 128 MiB as TMPDIR")
+    segments = work / "config/segments"
+    segments.mkdir(parents=True, exist_ok=True)
+    abandoned = Path(tempfile.mkdtemp(prefix=".building-", dir=segments))
+    with (abandoned / "unfinished").open("wb") as stream:
+        os.posix_fallocate(stream.fileno(), 0, shutil.disk_usage(tmp).free - 12 * 1024**2)
+    run(dict(cfg, minimum_free_bytes=16 * 1024**2), "daily")
+    if abandoned.exists():
+        raise AssertionError("Failed build still consumes the reserve")
+    print("Verified automatic reclamation before the daily reserve check")
     before = (library / "current").resolve(strict=True)
     pointer = (work / "local-capture.json").read_bytes()
     # The writer has verified and staged this receipt. Leave no room for a
@@ -106,8 +115,12 @@ def qualify(config, database, objects, *, exhaust=False):
         attempt = work / "daily-in-progress.json"
         if not attempt.exists() or (work / "pending").exists() or (library / "current").resolve() != before:
             raise AssertionError("Early collection failure was hidden or changed the previous view")
+        for statement in ("collect_one(", "staged.rename("):
+            interrupt(cfg, statement, collect)
+            if (work / "pending").exists() or len(list(work.glob(".capture-*"))) != 1:
+                raise AssertionError("Expected only one abandoned collection")
         run(cfg, "daily")
-        if attempt.exists():
+        if attempt.exists() or list(work.glob(".capture-*")):
             raise AssertionError("Successful daily capture did not resolve the failed attempt")
         print("Verified early failure detection and daily recovery")
         for statement in ("receipt = checked", "share_members(", "clone(candidate,", "save(work /", "pending.rename("):

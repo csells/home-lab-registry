@@ -470,7 +470,8 @@ under review. Production still uses the encrypted reader described above.
 The candidate's `search_members` indexes primary provider streams and falls
 back to a surviving projection, rendered transcript or prompt history when
 necessary. Inventory and folder browsing include all retained files. Follow
-search results by path and SHA-256 pin and read the native records. Search
+the returned `file` with ordinary tools in `exec`. Keep the logical path
+and SHA-256 pin for citations or exact reads across updates. Search
 preserves Recoll's order, including across pages. Aliases sharing a posting
 are ordered by path. Directory listings keep their alphabetical order.
 
@@ -486,8 +487,7 @@ conversations. The encrypted dashboard route only supports path scoping.
 
 Before changing selection, save a consistent copy of the locator, index
 configuration, Xapian database and receipt state with the writer stopped
-or locked. Compare the proposed paths and pins with `search_files`. Run
-`python3 local_capture.py CONFIG index` on the populated review copy.
+or locked. Compare the proposed paths and pins with `search_files`. Apply the next verified receipt on the populated review copy.
 This reuses unchanged postings and prunes excluded locations. Allow time
 for deletion on a large index. Compare search totals only for identical
 selection rules. Verify with `python3 qualify_search_order.py CONFIG TERM1 TERM2`
@@ -508,19 +508,84 @@ identify which pins are available on the production dashboard. Keep exporter cre
 locator, Recoll files and unfinished captures private to their respective
 services. Use a separate scratch directory for analysis.
 
-1. Copy a consistent populated checkpoint under the receipt writer lock.
-   Include the SQLite backup, Recoll configuration, Xapian files, profiles,
-   reference and applied receipts. Preserve indexed URL strings. Compare
-   published locations with Recoll and validate representative searches.
-   Do not point a recursive index scan at the restored tree.
-2. Restore members into a private `MOUNT/<full snapshot id>/<member>` tree.
-   Restore the original prompt aggregate for projected members. Run
-   `python3 local_archive.py LIBRARY publish WORK/locations.db MOUNT`.
-   Imports can resume with existing objects. Publication verifies SHA-256
-   and size, refuses to drop observations, then atomically switches
-   `LIBRARY/current`. A repeat with identical links leaves the pointer alone.
-   Each prior generation uses hard links to the same objects. Keep earlier
-   generations through review and while any reader may still be using them.
+#### Drive-backed delivery and reconstruction
+
+Keep the central daily Backrest plan, its producer credentials, the encrypted
+Drive snapshots, the freshness monitor and the existing delivery timer.
+Only one receiver writes each index. The local tree contains verified mapped
+files and original prompt aggregates. Unmapped source inputs stay in the
+original snapshots. Preserve these snapshots and the derived index
+checkpoint together. The checkpoint alone contains no native file library.
+
+1. Start with an empty private recovery directory on the destination.
+   Provision `ROOT/library` with the reader group and mode 2750. Keep
+   `ROOT/work` private to the writer. Use the same filesystem for both.
+   Install the complete Python bundle and Recoll/Xapian dependencies.
+   Look up the snapshot and generation together in the permanent search
+   service's verified checkpoint record. Preserve the legacy snapshot
+   and its separate digest for rollback.
+2. Run the following from the controller with shell pipe failure propagation.
+   `writer` represents the pinned administrative SSH command on this trusted
+   offline destination. Run the commands with private output and temporary
+   directory permissions. The operator controls the restore plan. Never
+   accept arbitrary member lists from untrusted clients. Keep the repository
+   credentials on the controller. Choose a disk-backed scratch directory
+   with enough space for a batch and normal jobs.
+
+   Use the generation containing the repaired locator. Allow room for
+   the full uncompressed checkpoint unless you have measured compression
+   on this filesystem. Limit recovery to one disk-backed stream
+   at a time on a memory-constrained controller and budget the recovery
+   process separately from production jobs.
+
+   ```sh
+   set -euo pipefail
+   umask 077
+   RESTIC_WRAPPER dump "$snapshot" /agent-session-search-checkpoint.tar |
+     writer python3 -B restore_drive.py checkpoint ROOT --generation "$generation"
+   writer python3 -B restore_drive.py plan ROOT |
+     python3 -B restore_drive.py fetch --scratch-directory /var/tmp --scratch-bytes "$budget" |
+     writer python3 -B restore_drive.py ingest ROOT
+   writer python3 -B restore_drive.py publish ROOT --compact
+   writer python3 -B restore_drive.py audit ROOT
+   ```
+
+   For legacy rollback only, replace `--generation "$generation"` with
+   `--sha256 "$digest"` and run
+   `writer python3 -B restore_drive.py mappings ROOT --sha256 "$repair_digest" < "$repair_manifest"`
+   before `plan`. The original export predates 88 historical mappings.
+   Verify both digests against trusted inventory.
+
+   For a split installation, run `checkpoint` with the empty index
+   volume as its target. Before `plan`, create a private `ROOT/work`
+   on the data volume. Move every restored entry except `config` into
+   it and verify the transferred files. Bind the restored `config` at
+   `ROOT/work/config` and verify both UUIDs. Keep that mount through
+   publication and normal operation. An empty mount point must never
+   substitute for the index. Keep the recovery tree offline until the
+   audit passes.
+
+   The December 13 index is fragmented. Allow space for a second copy
+   during `--compact`. Skipping that step on the tested 56 GiB volume
+   left too little free space for automatic consolidation. Omit it for
+   an already packed base. It preserves document IDs.
+
+   The [recovery command](restore_drive.py) verifies the locator, deduplicates
+   by content digest and reconstructs prompt slices from their original
+   aggregates. A failed transfer can resume at `plan`. Each complete object
+   is verified before linking. Publication checks Xapian, reopens Recoll
+   with the local mount setting and verifies the full library. Preserve
+   absolute URLs inside existing postings. No recursive index scan is needed.
+   For a checkpoint that predates the local library, publication takes
+   the latest acknowledged receipt from the restored locator and reapplies
+   main-stream selection. Quiet delivery retries this step if interrupted.
+   Before enabling catch-up, compare the audit's observation counts,
+   history and searchable path and digest pairs with the trusted report
+   for the same cut. The audit verifies every object, link and required
+   native stream. Keep reports in private storage.
+   Watch memory and disk consumption on the controller and recovery host.
+   Run one restore stream at a time on small controllers.
+
 3. Run `ARCHIVE_REVIEW_ROOT=LIBRARY python3 -m unittest test_local_archive`
    from this directory as the read-only account. The suite reads and hashes
    every unique file. Use `current/agent-sessions` for the most recently
@@ -535,7 +600,62 @@ services. Use a separate scratch directory for analysis.
    use local files exclusively. Other backup folders continue to use
    `files`. Keep the dashboard's authentication and the client's final
    digest check. Test both incorrect pins and missing bytes.
-5. For new captures, use one local writer and a dedicated copy of the work
+5. Configure the [receiver](receive_search_receipt.py) with absolute
+   `work`, `library` and `capture_root`, the trusted `reference_sha256`,
+   `expected_source_ids` and a measured `minimum_free_bytes`. Use the
+   directory restored above. Check the source profiles against enrollment.
+   If the index has its own filesystem, relocate all of `work/config`
+   together while offline. Verify the copy and mount it at that path.
+   Set `separate_index` to true. Pin `work_uuid` and `index_uuid` to the
+   expected filesystem UUIDs, independently verified against the volume
+   records. Check each with `findmnt -no UUID -T PATH`. Configure boot
+   mounts by UUID and order the index mount after the data mount.
+   Require both mounts before starting the service. Test a missing
+   mount while offline and confirm status and maintenance fail without
+   populating the underlying directories. Remount and repeat the audit. Check
+   the reserve on each volume. Keep `work/mount` and `library/objects`
+   on one filesystem so replacement segments can reuse immutable files.
+   Restrict its SSH key to this program. It accepts only `status`,
+   `receive`, `maintain` and `health`. Keep that key distinct from the
+   recovery administrator and the read-only operator.
+6. Enable `local_library` in the existing [delivery configuration](search_receipt_feed.py).
+   Preserve the verified import boundary in `after`, the existing capture root
+   and applied marker IDs. The sender checks for missed receipts on each
+   run. The receiver adds native files and their historical links, publishes
+   the index and acknowledges the receipt last. After catch-up the sender
+   calls maintenance even on quiet runs. The writer reclaims only retired
+   managed directories when it can lock out readers. Update the read and
+   exec programs together before enabling reclamation.
+7. Add `--delivery DELIVERY_CONFIG` to the existing controller alert command.
+   Set `delivery_grace_seconds` to reflect the timer and measured processing
+   time. The monitor compares the committed snapshot to the published
+   snapshot and reports low space and maintenance failures separately.
+   Preserve the original delivery configuration, reader, index and applied
+   markers for rollback. Restore the old route and its sole writer together
+   if necessary, then verify receipt catch-up and a pinned read.
+
+Schedule [index-only checkpoints](systemd/agent-session-search-checkpoint.timer)
+on the central controller. Use a separate forced-command key for
+`search_checkpoint.py`. Give it the receiver's `work`, `library` and
+mount checks, the permanent writer's `service_id` and a read-only
+`producer_inventory.registry_list_command`. Check the returned service
+identity, lifecycle, capabilities and lease state before enrollment.
+Keep `restic_command` and `reader_command` in the controller's private
+checkpoint configuration. Use the same repository as the original
+snapshots and retain the verified snapshot ID and generation together.
+The [checkpoint job](systemd/agent-session-search-checkpoint.service)
+shares the delivery lock so heavy repository operations do not compete
+on the controller. Queries and file reads remain independent. Verify the
+saved generation by restoring it without the legacy manifest. Do not
+enroll a disposable guest for backup or schedule another collection job
+on a Drive-backed receiver.
+
+#### Earlier direct collection experiment
+
+The next procedure applies only to isolated direct collection experiments.
+Use a separate directory. Never combine these pointers with Drive delivery.
+
+1. For new captures, use one local writer and a dedicated copy of the work
    directory. Stop competing receipt delivery to that copy. Run
    `python3 local_capture.py CONFIG capture` and independently
    `python3 local_capture.py CONFIG index`. The private configuration supplies
@@ -565,9 +685,10 @@ recoverable during migration.
 
 #### Smaller index writes in staging
 
-Install the matching reader, writer and checkpoint tools together. For a
-populated local archive, set `index_segments` to `true` in the writer's
-private configuration. Staging also sets `segment_flush_mb` to 512. This
+Install the matching reader, writer, [maintenance module](index_maintenance.py)
+and checkpoint tools together, including `xapian-compact` and `xapian-check`.
+The local writer uses segmented updates by default on a populated archive.
+Staging also sets `segment_flush_mb` to 512. This
 applies only to building new indexes and used about 2.5 GiB of RAM in
 the [comparison](../specs/research/2026-12-12-local-archive.md#segmented-index-updates).
 Omit the flush setting to use the existing Recoll configuration. Use a
@@ -590,11 +711,41 @@ and can influence relevance statistics until consolidation. They cannot
 return a superseded pin through the published search. Back up every
 active segment together with the base and locator.
 
-To consolidate, allow space and time for the original in-place writer,
-set `index_segments` explicitly to `false` and run the normal index job.
-Verify the published search and restore before reverting any binaries.
-Omitting the setting preserves active segments. An installation with
-no segments continues to use the single index by default.
+The [scheduled index step](systemd/local-agent-archive.service) decides
+whether to consolidate after each successful publication, even a retry
+with no new postings. Initial triggers are eight active segments or a
+hidden base location count at least one tenth of the published location
+count. These are provisional scheduling choices. They do not restrict
+clients, captures or publication. The older receipt importer retains its
+single-index default. Explicit `index_segments: false` selects the legacy
+in-place path and bypasses automatic maintenance.
+
+The writer checks for `minimum_free_bytes` plus one logical index size
+per temporary copy. Pruning requires two copies. When `work/config`
+is a separate filesystem, the first merge and removal use private
+`work/.fold-*` scratch and the packed replacement uses
+`work/config/.fold-*`. Otherwise both copies use the index filesystem.
+The preflight checks each distinct filesystem. The tools can consume
+more than the input size, so provision for measured peaks and growth.
+The writer samples free space while each tool runs, checks Xapian
+and verifies the entire set of
+published locations before exchanging directories on Linux. The filesystem
+must support `renameat2(RENAME_EXCHANGE)`. Readers use the published view
+while the replacement builds. A marker in the new base tells readers
+to ignore redundant segments until SQLite commits. The writer finishes
+interrupted switches and reclaims abandoned scratch on subsequent runs.
+Before checking the reserve, the next capture or index job removes
+marked collection and consolidation directories, unfinished segment
+builds and segments absent from the committed locator. The writer holds
+the writer lock and waits for readers before removing retired segments.
+It preserves pending receipts for replay.
+
+The index receipt records `maintenance.state`. The scheduled monitor
+reports deferred work, failures and interruptions through archive alerts.
+Each later index job reevaluates maintenance against current disk space
+and search state. No separate maintenance timer or configuration toggle
+is required. Leave headroom for allocation between samples and keep the
+writer, reader and checkpoint code on the same version.
 
 On a disposable writer, run the [segment replay](test_segmented_index.py)
 from this directory with `ARCHIVE_REVIEW_CONFIG=CONFIG python3 -B -m
@@ -602,6 +753,35 @@ unittest test_segmented_index`. It reads two real retained Codex streams
 with multiple versions, clones the locator into private scratch, then
 checks replacement, repacking, retry and consolidation. Use
 [the page comparison](qualify_search_order.py) for the full published view.
+
+For a longer [capture replay](qualify_segment_replay.py), use a disposable
+Linux writer with Recoll, Xapian tools and at least four retained local
+captures. Set `TMPDIR` to private scratch on the filesystem being measured.
+For example, from this directory:
+
+```sh
+python3 -B qualify_segment_replay.py CONFIG --max-path-mb 15 --reserve-gib 5
+```
+
+The replay clones the locator and builds a private base from the first two
+selected captures. It includes a path only if every local revision fits the
+specified decimal MB limit. It replays later captures in order, retries the
+last view, exercises the replacement even below the automatic thresholds
+and runs `xapian-check`. The installed index stays
+untouched. Change indexes use a 512 MB flush setting. Supply
+`--base-flush-mb 512` to override the initial private base setting as well.
+The free-space guard samples the filesystem during each subprocess. Leave
+room for writes between samples. Neither example value configures the service.
+
+Save the JSON lines and check the exit status. Compare the final path, pin
+and size fingerprint, hit counts and top-ten overlap across consolidation.
+Each query runs three times in fresh processes. Times exclude process startup.
+The descriptor count samples the Python worker. RSS is the largest individual
+high-water mark of that worker and its children. Multiply the Recoll
+`output_blocks` counters by 512 for guest write bytes during updates.
+The consolidation step reports child writes in `write_bytes`. The [staging
+measurements](../specs/research/2026-12-12-local-archive.md#successive-updates-and-consolidation)
+describe the limits of extrapolating from these subsets.
 
 #### Recreate the review route
 
@@ -648,9 +828,9 @@ dashboard availability. Both citation forms resolve against one generation's
 manifest using the project client. Recheck after installation with
 `python3 backup/qualify_archive_client.py -v` from the checkout on the
 operator Mac. This suite needs retained T3, BB, Gas City, ambiguous heads
-and a review-only file. It does not generate conversation data.
+and, on a direct writer, a review-only file. It uses retained data.
 
-#### Fleet collection and health
+#### Direct collection experiment and health
 
 The optional `bootstrap` object contains `snapshot` and `directory`. Use
 the complete snapshot ID of the newest imported fleet capture. Put its
@@ -714,7 +894,10 @@ even when the deferred count is zero. The [stream audit](archive_coverage.py)
 compares current pins to the locator. Run `qualify_search_order.py CONFIG
 allocator 'mime:*'` to check the underlying search engine as well.
 An earlier deferred input stays outstanding until a later manifest for
-the same source, kind and scope includes that exact file. A deferred
+the same source, kind and scope includes that exact file. The native
+exporter retries a deferred file on the next incremental run even if
+its digest matches the last good copy. SQLite retries include the
+database and present journal files together. A deferred
 worker directory requires a sealed run with matching event digest and
 retained launch and exit pins. Reconcile renames and deletions explicitly.
 Unclassified inputs are counted separately. The existing notification
@@ -729,7 +912,10 @@ as `local-agent-archive-health.service.d/notify.conf`. Put `SMTP_HOST` and
 credential through the site's secret service. The unit reads the protected
 credential through systemd and keeps incident state outside the library.
 Use separate state for staging and production. Confirm delivery in the
-recipient mailbox and verify repeat suppression. Check the queue before
+recipient mailbox and verify repeat suppression. A check sends one
+message for newly active categories. Existing incidents stay suppressed
+until they clear. A failed probe cannot clear a previous incident.
+Check the queue before
 clearing an uncertain submission, even if the probe has since recovered.
 
 The central controller owns encrypted backup and independent recovery.
@@ -742,7 +928,7 @@ The status reader validates the capture against the local locator and the
 health check measures the age of the protected data. The writer never
 creates either receipt.
 
-#### Complete encrypted recovery
+#### Direct writer recovery experiment
 
 Keep the existing index-only checkpoint job separate. For an eligible
 persistent local writer, configure the central controller's
@@ -879,8 +1065,9 @@ To exercise a genuine out-of-space error, add `--full-disk` to the
 first command inside a disposable systemd service with
 `TemporaryFileSystem=/tmp:rw,nosuid,nodev,size=96M,mode=1777` and
 `TMPDIR=/tmp`. Use only a small real sample. The drill fills the private
-tmpfs during publication, checks the old view and retries the pending
-receipt after releasing the space.
+tmpfs first with abandoned segment scratch to check automatic reclamation,
+then during publication to check the old view and retry the pending receipt
+after releasing the space.
 
 The recovery exercise holds a shared lock for its duration. It hashes
 original inputs, streams the restricted checkpoint export directly to the

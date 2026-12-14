@@ -223,17 +223,18 @@ def capture_cloned_group(root: Path, output: Path, before: dict, previous: dict,
 
 
 def capture_group(root: Path, output: Path, required: set[Path], optional: set[Path], previous: dict,
-                  clone: bool):
+                  clone: bool, *, force=False):
     previous = {rel.as_posix(): previous[rel.as_posix()] for rel in required | optional
                 if rel.as_posix() in previous}
     for attempt in range(3):
         try:
             before = states(root, required, optional)
             if clone:
-                files, revisions = capture_cloned_group(root, output, before, previous, required, optional)
+                files, revisions = capture_cloned_group(root, output, before, {} if force else previous,
+                                                       required, optional)
                 return files, revisions, False
             revisions = {rel.as_posix(): read_exact(root / rel, state) for rel, state in before.items()}
-            changed = revisions != previous
+            changed = force or revisions != previous
             files = []
             for rel, state in before.items():
                 checksum = read_exact(root / rel, state, output / rel if changed else None)
@@ -267,7 +268,8 @@ def sqlite_source_copy(source: Path, scratch: Path | None = None):
         yield output / database
 
 
-def capture(root: Path, output: Path, rules: dict, previous: dict | None = None, *, prior_retention=None) -> dict:
+def capture(root: Path, output: Path, rules: dict, previous: dict | None = None, *,
+            prior_retention=None, retry=()) -> dict:
     required, databases, coverage = discover(root, rules)
     projection = rules.get("codex_projection_database")
     projection = relative_path(projection) if projection is not None else None
@@ -308,8 +310,11 @@ def capture(root: Path, output: Path, rules: dict, previous: dict | None = None,
         explicit.add(projection.as_posix())
     for rel in sorted(normal | databases):
         clone = sys.platform == "darwin" and rel in databases
-        prior = {} if rel == projection and not prior_projection else previous
-        files, revisions, deferred = capture_group(root, output, {rel}, groups.get(rel, set()), prior, clone)
+        # A deferred input needs a fresh receipt even if it settled back
+        # to the same bytes. Compare the whole SQLite group together.
+        force = rel.as_posix() in retry or (rel == projection and not prior_projection)
+        files, revisions, deferred = capture_group(root, output, {rel}, groups.get(rel, set()), previous, clone,
+                                                  force=force)
         if deferred:
             if rel.as_posix() in explicit:
                 raise Changed(f"Required input could not be captured consistently: {rel}")
@@ -540,16 +545,18 @@ def main() -> int:
     }
     previous = None
     prior_retention = None
+    retry = set()
     if args.since is not None:
         checkpoint = json.load(sys.stdin) if args.since == Path("-") else json.loads(args.since.read_bytes())
         if checkpoint.get("schema") != 1 or not isinstance(checkpoint.get("revisions"), dict):
             raise ValueError("Expected a previous capture manifest with revision digests")
         previous = checkpoint["revisions"]
+        retry = set(checkpoint.get("deferred", []))
         prior_retention = checkpoint.get("coverage", {}).get("native_retention")
     root = args.root.resolve(strict=True)
     with tempfile.TemporaryDirectory() as directory:
         output = Path(directory)
-        manifest = capture(root, output, rules, previous, prior_retention=prior_retention)
+        manifest = capture(root, output, rules, previous, prior_retention=prior_retention, retry=retry)
         (output / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
         with tarfile.open(fileobj=sys.stdout.buffer, mode="w|") as archive:
             for entry in manifest["files"]:

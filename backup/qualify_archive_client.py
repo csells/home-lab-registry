@@ -28,7 +28,12 @@ class ClientTests(unittest.TestCase):
     def test_inventory_and_status(self):
         status = self.status
         self.assertFalse(status["pending"] or status["writer_busy"])
-        self.assertTrue(status["index_matches_capture"])
+        if status["capture"] is None:
+            self.assertIsNone(status["index_matches_capture"])
+            self.assertIn("imported", status["last_observed"])
+            self.assertGreater(status["indexed_files"], 0)
+        else:
+            self.assertTrue(status["index_matches_capture"])
         self.assertEqual(status["logical_paths"], len(self.rows))
         self.assertEqual(len({r["path"] for r in self.rows}), len(self.rows))
         self.assertTrue(all(r["current"] in r["versions"] for r in self.rows))
@@ -41,8 +46,11 @@ class ClientTests(unittest.TestCase):
 
     def test_citations_and_failed_pins(self):
         tied = next(r for r in self.rows if r["ambiguous"])
-        local = next(r for r in self.rows if r["versions"][r["current"]]["origins"] == ["local"])
-        for row in (tied, local):
+        # Exercise a local-only pin when a capture exists. On an import
+        # use a different retained file for the wrong-path checks.
+        other = next(r for r in self.rows if r["current"] not in tied["versions"] and
+                     (not self.status["capture"] or r["versions"][r["current"]]["origins"] == ["local"]))
+        for row in (tied, other):
             for pin, version in row["versions"].items():
                 single = json.loads(call("cite", row["path"], pin))["entries"][0]
                 batch = json.loads(call("cite", "--stdin", payload=json.dumps(single).encode()))["entries"][0]
@@ -50,7 +58,7 @@ class ClientTests(unittest.TestCase):
                 on_dashboard = self.status["archive"] == "local-production" or "restic" in version["origins"]
                 self.assertEqual(bool(single["url"]), on_dashboard)
         for op in ("read", "preview", "cite"):
-            self.assertFalse(call(op, tied["path"], local["current"], success=False))
+            self.assertFalse(call(op, tied["path"], other["current"], success=False))
 
     def test_t3_originals_and_roles(self):
         roles = Counter()
@@ -78,6 +86,7 @@ class ClientTests(unittest.TestCase):
         self.assertGreater(result["total"], len(entries))
         self.assertNotEqual([r["path"] for r in entries], sorted(r["path"] for r in entries))
         small = min(entries, key=lambda r: r["bytes"])
+        self.assertEqual(call("exec", "sha256sum", "--", small["file"]).split()[0].decode(), small["pin"])
         data = call("read", small["path"], small["pin"])
         self.assertEqual(hashlib.sha256(data).hexdigest(), small["pin"])
         self.assertEqual(len(data), small["bytes"])
@@ -97,6 +106,7 @@ class ClientTests(unittest.TestCase):
             self.assertEqual(scoped["provider"], provider)
             self.assertEqual({e["path"].split("/")[2] for e in scoped["entries"]}, {provider})
             hit = min(scoped["entries"], key=lambda e: e["bytes"])
+            self.assertEqual(call("exec", "sha256sum", "--", hit["file"]).split()[0].decode(), hit["pin"])
             raw = call("read", hit["path"], hit["pin"])
             self.assertEqual(hashlib.sha256(raw).hexdigest(), hit["pin"])
         print("Providers on page one, verified overall and beyond page one:",
