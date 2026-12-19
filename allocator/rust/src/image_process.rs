@@ -55,6 +55,13 @@ impl Waiters {
             feeder: new()?,
         })
     }
+
+    fn prepare<T>(&self, claim: impl FnOnce() -> T) -> Option<T> {
+        if self.ssh.busy.load(Ordering::Acquire) || self.feeder.busy.load(Ordering::Acquire) {
+            return None;
+        }
+        Some(claim())
+    }
 }
 
 struct Group<'a>(Option<Child>, &'a Reaper);
@@ -160,19 +167,29 @@ fn reply(mut pipe: ChildStdout, end: Instant, limit: usize) -> io::Result<Vec<u8
     }
 }
 
-pub(crate) fn run(
-    command: Command,
-    upload: Option<(String, File)>,
-    timeout: Duration,
-    limit: usize,
-) -> io::Result<Output> {
+fn with_waiters<T>(use_slots: impl FnOnce(&Waiters) -> io::Result<T>) -> io::Result<T> {
     static WORKER: Mutex<Option<Waiters>> = Mutex::new(None);
     let mut guard = WORKER.try_lock().map_err(|_| io::ErrorKind::WouldBlock)?;
     if guard.is_none() {
         *guard = Some(Waiters::reserve(Reaper::new)?);
     }
     let waiters = guard.as_ref().ok_or(io::ErrorKind::Other)?;
-    supervised(waiters, command, upload, timeout, limit)
+    use_slots(waiters)
+}
+
+/// Only the serial image worker launches these helpers. After its previous
+/// job, a cancelled process can still hold a permit until it is reaped.
+pub(crate) fn prepare_install<T>(claim: impl FnOnce() -> T) -> io::Result<Option<T>> {
+    with_waiters(|waiters| Ok(waiters.prepare(claim)))
+}
+
+pub(crate) fn run(
+    command: Command,
+    upload: Option<(String, File)>,
+    timeout: Duration,
+    limit: usize,
+) -> io::Result<Output> {
+    with_waiters(|waiters| supervised(waiters, command, upload, timeout, limit))
 }
 
 fn supervised(
@@ -300,6 +317,49 @@ mod tests {
         .unwrap();
         assert!(!result.status.success());
         assert!(result.stderr.is_empty());
+    }
+
+    #[test]
+    fn a_pending_feeder_allows_reconciliation_but_defers_the_next_claim() {
+        let waiters = Waiters::reserve(Reaper::new).unwrap();
+        // Hold A's feeder permit through a successful SSH-only command.
+        let feeder = Group::spawn(shell("exec sleep 10"), &waiters.feeder).unwrap();
+        let result = supervised(
+            &waiters,
+            Command::new("/bin/true"),
+            None,
+            Duration::from_secs(5),
+            1024,
+        )
+        .unwrap();
+        assert!(result.status.success());
+
+        let db = rusqlite::Connection::open_in_memory().unwrap();
+        db.execute_batch(
+            "CREATE TABLE custom_image(sha256 TEXT, state TEXT);
+             CREATE TABLE image_blob(sha256 TEXT);
+             CREATE TABLE image_import(sha256 TEXT);
+             INSERT INTO custom_image VALUES ('B','installing');
+             INSERT INTO image_blob VALUES ('B');",
+        )
+        .unwrap();
+        let claim = || db.execute("INSERT INTO image_import VALUES ('B')", []).unwrap();
+        assert!(waiters.prepare(claim).is_none());
+        let counts = || {
+            db.query_row(
+                "SELECT (SELECT COUNT(*) FROM image_import),
+                        (SELECT COUNT(*) FROM image_blob JOIN custom_image USING(sha256)
+                         WHERE state='installing')",
+                [],
+                |row| Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?)),
+            )
+            .unwrap()
+        };
+        assert_eq!(counts(), (0, 1));
+        drop(feeder);
+        reaped(&waiters.feeder);
+        assert_eq!(waiters.prepare(claim), Some(1));
+        assert_eq!(counts(), (1, 1));
     }
 
     #[test]

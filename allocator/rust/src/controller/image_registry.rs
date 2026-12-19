@@ -708,36 +708,44 @@ impl Controller {
                     // A removal in flight finishes before the template is rebuilt.
                     Some(_) => complete = false,
                     None => {
-                        // Snapshot the remaining physical budget under the same
-                        // controller lock as acquire, grow and reservations.
-                        let observed = self.provider.call(json!({"action":"image-budget","slot_id":slot,
-                            "reservations":self.totals(slot)?, "host_leases":self.host_leases(slot)?}))?;
-                        let budget = observed["disk_mib"]
-                            .as_i64()
-                            .and_then(|mib| mib.checked_mul(crate::capacity::MIB))
-                            .ok_or_else(store_unavailable)?;
-                        let held = observed["held_bytes"]
-                            .as_i64()
-                            .filter(|n| *n >= 0)
-                            .ok_or_else(store_unavailable)?;
-                        let node = &self.slots[slot].node;
-                        self.ledger.verify()?;
-                        self.ledger.mutate(|tx| {
-                            tx.execute(
-                                "INSERT INTO image_import(node,pool,sha256) VALUES(?,?,?)",
-                                params![node, pool, digest],
-                            )?;
-                            Ok(())
-                        })?;
-                        return Ok(Some(ImageJob::Install {
-                            budget,
-                            held,
-                            digest: digest.clone(),
-                            pool: pool.clone(),
-                            slot: slot.clone(),
-                            path: directory.join(format!("{digest}.raw.zst")),
-                            display,
-                        }));
+                        // Reconcile any earlier intent first, even if its local
+                        // feeder is still being reaped. Defer a new install
+                        // before claiming it so its registration stays active
+                        // and its blob cannot be collected as a failed job.
+                        return crate::image_process::prepare_install(|| -> Result<_, Rejected> {
+                            // Snapshot the remaining physical budget under the same
+                            // controller lock as acquire, grow and reservations.
+                            let observed = self.provider.call(json!({"action":"image-budget","slot_id":slot,
+                                "reservations":self.totals(slot)?, "host_leases":self.host_leases(slot)?}))?;
+                            let budget = observed["disk_mib"]
+                                .as_i64()
+                                .and_then(|mib| mib.checked_mul(crate::capacity::MIB))
+                                .ok_or_else(store_unavailable)?;
+                            let held = observed["held_bytes"]
+                                .as_i64()
+                                .filter(|n| *n >= 0)
+                                .ok_or_else(store_unavailable)?;
+                            let node = &self.slots[slot].node;
+                            self.ledger.verify()?;
+                            self.ledger.mutate(|tx| {
+                                tx.execute(
+                                    "INSERT INTO image_import(node,pool,sha256) VALUES(?,?,?)",
+                                    params![node, pool, digest],
+                                )?;
+                                Ok(())
+                            })?;
+                            Ok(ImageJob::Install {
+                                budget,
+                                held,
+                                digest: digest.clone(),
+                                pool: pool.clone(),
+                                slot: slot.clone(),
+                                path: directory.join(format!("{digest}.raw.zst")),
+                                display,
+                            })
+                        })
+                        .map_err(|_| store_unavailable())?
+                        .transpose();
                     }
                 }
             }
