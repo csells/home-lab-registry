@@ -17,7 +17,7 @@ contract:
   `/etc/ssh/lease_authorized_keys`, which the allocator writes through the
   guest agent;
 - the firewall admits inbound SSH on port 22;
-- the disk boots with SeaBIOS and is at most the pool's image limit.
+- the disk boots with SeaBIOS and fits the measured scratch and pool space.
 
 An image that skips any of these can still be leased, but only with a
 console. Register it with `--readiness console`.
