@@ -155,11 +155,12 @@ fn memory_available(
     }
     let mut committed = 0_i64;
     let mut outstanding = 0_i64;
-    let mut charge = |limit: i64, used: i64| {
-        committed = committed.checked_add(limit).ok_or_else(unverified)?;
-        outstanding = outstanding
-            .checked_add(limit - used)
+    let mut charge = |pending: i64, used: i64| {
+        committed = committed
+            .checked_add(used)
+            .and_then(|sum| sum.checked_add(pending))
             .ok_or_else(unverified)?;
+        outstanding = outstanding.checked_add(pending).ok_or_else(unverified)?;
         Ok::<(), Rejected>(())
     };
     for (id, guest) in guests {
@@ -176,15 +177,21 @@ fn memory_available(
             continue;
         }
         let used = nonnegative(&guest["mem"])?;
-        let limit = match guest["type"].as_str() {
-            Some("lxc") if held == 0 => used,
-            Some("qemu") => positive(&guest["maxmem"])?.max(held),
-            _ => return Err(unverified()),
-        };
-        if used > limit || used > total {
+        if used > total {
             return Err(unverified());
         }
-        charge(limit, used)?;
+        let pending = match guest["type"].as_str() {
+            Some("lxc") if held == 0 => 0,
+            Some("qemu") => {
+                // Proxmox can report more host usage than configured guest
+                // RAM. Keep all usage in the total-memory bound. Only guest
+                // RAM can satisfy a larger, still pending lease commitment.
+                let configured = positive(&guest["maxmem"])?;
+                configured.max(held) - used.min(configured)
+            }
+            _ => return Err(unverified()),
+        };
+        charge(pending, used)?;
     }
     for (id, lease) in leases {
         if !guests.contains_key(id) {
@@ -1260,7 +1267,7 @@ mod tests {
             )
             .unwrap();
         assert_eq!(seen.memory, 45 * GIB);
-        for invalid in [Value::Null, json!(-1), json!(5 * GIB)] {
+        for invalid in [Value::Null, json!(-1), json!(62 * GIB + 1)] {
             rows[0]["mem"] = invalid;
             assert!(
                 pool.measure_pool(
@@ -1274,6 +1281,69 @@ mod tests {
                 )
                 .is_err()
             );
+        }
+    }
+
+    #[test]
+    fn qemu_host_usage_above_guest_ram_neither_creates_credit_nor_blocks_the_pool() {
+        let pool = pool_host();
+        let (mut facts, mut rows, store, volumes) = host();
+        // Two observations from different hosts, replayed together.
+        let (first, second) = (8_632_844_288_i64, 6_479_548_416_i64);
+        rows[0]["maxmem"] = json!(8 * GIB);
+        rows[0]["mem"] = json!(first);
+        rows[1]["maxmem"] = json!(6 * GIB);
+        rows[1]["mem"] = json!(second);
+        let request = shape(1, 16, 8);
+        for free in [16 * GIB - 1, 16 * GIB, 60 * GIB] {
+            facts["memory"]["available"] = json!(free);
+            let seen = pool
+                .measure_pool(
+                    "node-a",
+                    &facts,
+                    rows.clone(),
+                    &store,
+                    &volumes,
+                    Some(request),
+                    &BTreeMap::new(),
+                )
+                .unwrap();
+            assert_eq!(seen.memory, free.min(62 * GIB - first - second) - 16 * GIB);
+            assert_eq!(
+                pool.admit_request(&seen, request, [0, 0]).is_ok(),
+                free >= 16 * GIB
+            );
+        }
+    }
+
+    #[test]
+    fn qemu_overhead_cannot_settle_a_larger_lease() {
+        let guests = BTreeMap::from([(
+            "3100".to_owned(),
+            json!({"type":"qemu", "status":"running", "maxmem":512 * MIB, "mem":562_245_632}),
+        )]);
+        let leases = BTreeMap::from([(
+            "3100".to_owned(),
+            Commitment {
+                memory_mib: 1024,
+                ..Default::default()
+            },
+        )]);
+        let check = |free| memory_available(2 * GIB, free, &guests, &BTreeSet::new(), &leases).unwrap();
+        assert_eq!(check(GIB), 512 * MIB);
+        assert_eq!(check(2 * GIB), 2 * GIB - 562_245_632 - 512 * MIB);
+    }
+
+    #[test]
+    fn qemu_overhead_still_requires_valid_limits_and_checked_totals() {
+        for limit in [Value::Null, json!(0), json!(-1), json!(i64::MAX)] {
+            let guests = BTreeMap::from([
+                ("1".into(), json!({"type":"qemu","status":"running","mem":2,"maxmem":1})),
+                ("2".into(), json!({"type":"qemu","status":"running","mem":1,"maxmem":limit})),
+            ]);
+            let err = memory_available(GIB, GIB, &guests, &BTreeSet::new(), &BTreeMap::new())
+                .unwrap_err();
+            assert_eq!(err.code(), "capacity_unverified");
         }
     }
 
