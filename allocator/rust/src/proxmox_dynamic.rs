@@ -238,6 +238,45 @@ fn invalid() -> Rejected {
     )
 }
 
+fn image_operation_failed() -> Rejected {
+    // SSH and helper stderr may contain private data. The reason is persisted
+    // in the image registry and returned to clients.
+    Rejected::new(
+        "image_install_failed",
+        "The host helper did not complete the image operation.",
+        502,
+    )
+}
+
+fn image_command(
+    inventory: &[String],
+    words: &[&str],
+    uploading: bool,
+) -> Result<Vec<String>, Rejected> {
+    match (words, uploading) {
+        (["custom-install-v2", _, _, _, _], true)
+        | (["custom-fence-v2" | "custom-page" | "custom-remove", _], false) => {
+            helper_command(inventory, words).ok_or_else(image_operation_failed)
+        }
+        _ => Err(image_operation_failed()),
+    }
+}
+
+fn image_stream(ticket: String, file: std::fs::File) -> impl Read + Send {
+    // The fence reply has already passed uuid_field. Exactly 36 ASCII bytes
+    // and LF precede the original compressed bytes, outside the digest.
+    let mut prefix = ticket.into_bytes();
+    prefix.push(b'\n');
+    std::io::Cursor::new(prefix).chain(file)
+}
+
+fn image_reply(output: std::process::Output) -> Result<Value, Rejected> {
+    if !output.status.success() {
+        return Err(image_operation_failed());
+    }
+    serde_json::from_slice(&output.stdout).map_err(|_| image_operation_failed())
+}
+
 fn template_changed(reason: &str) -> Rejected {
     Rejected::new("template_identity_changed", reason, 409)
 }
@@ -693,40 +732,32 @@ impl DynamicScope {
         })
     }
 
-    /// Runs one image verb on the pool's host helper, streaming `input` as
-    /// its standard input, and returns its JSON reply.
+    /// Only install accepts input. Keep the ticket out of both SSH and sudo argv.
     pub(crate) fn image_helper(
         &self,
         words: &[&str],
-        input: Option<&std::fs::File>,
+        upload: Option<(String, std::fs::File)>,
         timeout: Duration,
     ) -> Result<Value, Rejected> {
-        let failed = || {
-            Rejected::new(
-                "image_install_failed",
-                "The host helper did not complete the image operation.",
-                502,
-            )
-        };
-        let command = self
+        let inventory = self
             .inventory_command
             .as_deref()
-            .and_then(|inventory| helper_command(inventory, words))
-            .ok_or_else(failed)?;
-        let (program, args) = command.split_first().ok_or_else(failed)?;
-        let output = crate::process::bounded(Command::new(program).args(args), input, timeout, 64 * 1024)
-            .map_err(|_| failed())?;
-        if !output.status.success() {
-            return Err(Rejected::new(
-                "image_install_failed",
-                format!(
-                    "The host helper refused the image: {}",
-                    String::from_utf8_lossy(&output.stderr).trim().chars().take(300).collect::<String>()
-                ),
-                502,
-            ));
+            .ok_or_else(image_operation_failed)?;
+        let command = image_command(inventory, words, upload.is_some())?;
+        let (program, args) = command.split_first().ok_or_else(image_operation_failed)?;
+        let mut child = Command::new(program);
+        child.args(args);
+        let output = match upload {
+            Some((ticket, file)) => crate::process::bounded_stream(
+                &mut child,
+                image_stream(ticket, file),
+                timeout,
+                64 * 1024,
+            ),
+            None => crate::process::bounded(&mut child, None, timeout, 64 * 1024),
         }
-        serde_json::from_slice(&output.stdout).map_err(|_| failed())
+        .map_err(|_| image_operation_failed())?;
+        image_reply(output)
     }
 
     /// Runs one console verb on the pool's host helper and returns its JSON
@@ -1170,6 +1201,66 @@ mod tests {
         for bad in [json!({"iso_storage":""}), json!({"iso_storage":"a b"}), json!({"other":1}), json!(true)] {
             assert!(ConsoleScope::open(&bad).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn install_header_and_binary_body_use_only_the_input_pipe() {
+        use std::io::{Seek, Write};
+
+        let inventory = ["ssh", "pool@host", "inventory"].map(String::from);
+        let words = ["custom-install-v2", "digest", "serial0", "1000", "0"];
+        let command = image_command(&inventory, &words, true).unwrap();
+        assert_eq!(command[2..], words);
+        assert!(image_command(&inventory, &words, false).is_err());
+        assert!(image_command(&inventory, &["custom-fence", "digest"], false).is_err());
+        for verb in ["custom-install", "custom-install-v2"] {
+            let extra = [verb, "digest", "serial0", "1000", "0", "extra"];
+            assert!(image_command(&inventory, &extra, true).is_err());
+        }
+        let ticket = uuid::Uuid::new_v4().to_string();
+        let body = [0x28, 0xb5, 0x2f, 0xfd, 0, b'\n', 0xff].repeat(32 * 1024);
+        let mut file = tempfile::tempfile().unwrap();
+        file.write_all(&body).unwrap();
+        file.rewind().unwrap();
+        let output = crate::process::bounded_stream(
+            &mut Command::new("/bin/cat"),
+            image_stream(ticket.clone(), file),
+            Duration::from_secs(10),
+            body.len() as u64 + 37,
+        )
+        .unwrap();
+        assert!(output.status.success() && output.stderr.is_empty());
+        assert!(output.stdout.starts_with(ticket.as_bytes()));
+        assert_eq!(output.stdout[36], b'\n');
+        assert!(output.stdout.get(37..) == Some(body.as_slice()));
+    }
+
+    #[test]
+    fn helper_errors_and_malformed_replies_never_reach_the_image_record() {
+        use std::os::unix::process::ExitStatusExt;
+
+        for status in [0, 1 << 8] {
+            let error = image_reply(std::process::Output {
+                status: std::process::ExitStatus::from_raw(status),
+                stdout: b"private malformed reply".to_vec(),
+                stderr: b"private diagnostic".to_vec(),
+            })
+            .unwrap_err();
+            assert_eq!(error.code(), "image_install_failed");
+            assert_eq!(error.reason(), image_operation_failed().reason());
+        }
+    }
+
+    #[test]
+    fn an_unread_upload_cannot_block_the_command_deadline() {
+        let error = crate::process::bounded_stream(
+            Command::new("/bin/sleep").arg("10"),
+            std::io::repeat(0),
+            Duration::from_millis(100),
+            1024,
+        )
+        .unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::TimedOut);
     }
 
     #[test]

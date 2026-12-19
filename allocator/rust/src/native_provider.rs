@@ -1044,7 +1044,7 @@ impl Linux {
             .filter(|digest| crate::custom_images::sha256(digest));
         let fenced = |digest: &str| {
             let reply =
-                scope.image_helper(&["custom-fence", digest], None, std::time::Duration::from_secs(60))?;
+                scope.image_helper(&["custom-fence-v2", digest], None, std::time::Duration::from_secs(60))?;
             let ticket = uuid_field(&reply["ticket"])
                 .ok_or_else(unavailable)?
                 .to_owned();
@@ -1098,14 +1098,13 @@ impl Linux {
                             .ok_or_else(unavailable)?;
                         scope.image_helper(
                             &[
-                                "custom-install",
+                                "custom-install-v2",
                                 digest,
                                 display,
                                 &budget.to_string(),
                                 &held.to_string(),
-                                &ticket,
                             ],
-                            Some(&file),
+                            Some((ticket, file)),
                             std::time::Duration::from_secs(3600),
                         )?
                     }

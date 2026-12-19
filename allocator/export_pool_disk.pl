@@ -18,9 +18,10 @@
 #       UUID, bridge and display, so every pool clones the same versioned image.
 #       The display defaults to the serial console; a desktop recipe pins a
 #       graphical one.
-#   custom-fence SHA256              (locked digest lookup and one-use install ticket)
+#   custom-fence-v2 SHA256           (locked digest lookup and one-use install ticket)
 #   custom-page FIRST                (bounded inventory for reconciliation)
-#   custom-install SHA256 DISPLAY AVAILABLE_BYTES HELD_BYTES TICKET
+#   custom-install-v2 SHA256 DISPLAY AVAILABLE_BYTES HELD_BYTES
+#       stdin starts with a canonical ticket UUID and LF, then image bytes.
 #   custom-remove SHA256             (pinned TEMPLATES=A-B, BRIDGE and CLONE grants)
 #   custom-list
 #       Manage a custom-image pool's per-digest templates, which live in the
@@ -106,13 +107,27 @@ if ($mode eq 'console') {
     exit 0;
 }
 if ($mode eq 'custom') {
+    # Read just the fixed header before taking the storage lock. Never put
+    # the ticket in sudo arguments, diagnostics or a scratch file.
+    my $ticket;
+    if ($verb eq 'custom-install-v2') {
+        die "Invalid custom image request\n" unless @request == 4;
+        binmode(STDIN) or die "Cannot open image stream\n";
+        my $frame = '';
+        while (length($frame) < 37) {
+            my $count = sysread(STDIN, $frame, 37 - length($frame), length($frame));
+            die "Incomplete image header\n" unless $count;
+        }
+        ($ticket) = $frame =~ /\A([a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})\n\z/;
+        die "Invalid image header\n" unless defined $ticket;
+    }
     # Serialize inventory and mutation on the pinned storage across SSH
     # disconnects. Keep the lock inherited by foreground import processes.
     sysopen(my $lock, "/run/lease-pool-$store.lock", O_CREAT | O_RDWR | O_NOFOLLOW, 0600)
         or die "Cannot open image lock\n";
     flock($lock, LOCK_EX | LOCK_NB) or die "An image operation is still in progress\n";
     fcntl($lock, F_SETFD, 0) or die "Cannot retain image lock\n";
-    custom_request($lock);
+    custom_request($lock, $ticket);
     exit 0;
 }
 if ($mode eq 'image') {
@@ -483,11 +498,11 @@ sub custom_request {
     # Each fenced listing invalidates any install still delayed in SSH.
     # The lock is shared across this storage. Bind its ticket to the exact
     # enrolled range and consume it before reading any image bytes.
-    my ($lock) = @_;
-    my $scope = "$first-$last:$templates_first-$templates_last";
-    if ($verb eq 'custom-fence') {
+    my ($lock, $ticket) = @_;
+    my $scope = "v2:$first-$last:$templates_first-$templates_last";
+    if ($verb eq 'custom-fence-v2') {
         die "Invalid custom image request\n" unless @request == 1;
-        my $ticket = read_line('/usr/bin/cat', '/proc/sys/kernel/random/uuid');
+        $ticket = read_line('/usr/bin/cat', '/proc/sys/kernel/random/uuid');
         die "Cannot create ticket\n" unless $ticket =~ /^[a-f0-9-]{36}$/;
         my $record = "$scope:$request[0]:$ticket";
         truncate($lock, 0) && syswrite($lock, $record) == length($record)
@@ -495,7 +510,7 @@ sub custom_request {
         print encode_json({ templates => \@held, ticket => $ticket }), "\n";
         return;
     }
-    my ($sha, $display, $budget, $held_bytes, $ticket) = @request;
+    my ($sha, $display, $budget, $held_bytes) = @request;
     die "Invalid custom image request\n" unless defined $sha && $sha =~ /^[a-f0-9]{64}$/;
     my ($existing) = grep { $_->{sha256} eq $sha } @held;
     if ($verb eq 'custom-remove') {
@@ -510,7 +525,7 @@ sub custom_request {
         print encode_json({ removed => JSON::PP::true }), "\n";
         return;
     }
-    die "Invalid custom image request\n" unless $verb eq 'custom-install' && @request == 5 && $ticket =~ /^[a-f0-9-]{36}$/ && $held_bytes =~ /^[0-9]+$/ && $budget =~ /^[1-9][0-9]*$/ &&
+    die "Invalid custom image request\n" unless $verb eq 'custom-install-v2' && @request == 4 && defined $ticket && $held_bytes =~ /^[0-9]+$/ && $budget =~ /^[1-9][0-9]*$/ &&
         $display =~ /^(serial0|std|virtio)$/;
     my $record = <$lock> // '';
     die "Stale image install ticket\n" unless $record eq "$scope:$sha:$ticket" && truncate($lock, 0);
@@ -539,10 +554,13 @@ sub custom_request {
     my $limit = $scratch->();
     my $work = tempdir('lease-image-XXXXXX', DIR => '/var/tmp', CLEANUP => 1);
     open(my $out, '>', "$work/image.raw.zst") or die "Cannot stage the image\n";
-    binmode(STDIN); binmode($out);
+    binmode($out);
     my $digest = Digest::SHA->new(256);
     my $read = 0;
-    while (my $count = read(STDIN, my $chunk, 1 << 20)) {
+    while (1) {
+        my $count = sysread(STDIN, my $chunk, 1 << 20);
+        die "Cannot read image stream\n" unless defined $count;
+        last unless $count;
         $read += $count;
         die "The compressed image exceeds available scratch space\n" if $read > $limit;
         $digest->add($chunk);

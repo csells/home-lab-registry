@@ -681,8 +681,10 @@ ledger snapshot and its matching witness as evidence. Keep credentials private.
    Keep all active slots, reservations and held guests bound to the same IDs.
 2. Stop the controller. Replace `lease-pool-ssh` and `export_pool_disk.pl`
    together under the existing restricted account. Verify `inventory capacity`
-   and a scoped VMID read. A legacy helper lacks capacity telemetry and
-   `custom-fence`. A new helper rejects the old short install command.
+   and a scoped VMID read. Check that the controller, forced command,
+   sudoers scope and host helper all support the same image protocol.
+   Older helpers lack the versioned verbs. The new wrapper rejects
+   unversioned fence and install commands and unexpected arguments.
    Do not admit work during a mixed-version interval.
 3. Retain enrolled `dynamic.maximum` and `custom_images.max_disk_mib` fields
    exactly for binding identity and rollback. Linux ignores their limits
@@ -701,13 +703,25 @@ ledger snapshot and its matching witness as evidence. Keep credentials private.
    files. Restart removes only owned registered partials and rehashes
    registered final blobs missing a witnessed record. Unmatched files stay
    untouched for reconciliation.
-6. Each import holds its node in the ledger. A locked `custom-fence SHA256`
+6. Each import holds its node in the ledger. A locked `custom-fence-v2 SHA256`
    invalidates older install tickets and checks one digest. `custom-page FIRST`
    bounds each inventory reply. The helper consumes one ticket per install,
    bounds decompression by scratch space and net pool capacity, and rechecks
    reservations before import. Verify template identity, boot volume, lock
    state and both clone grants before adoption. Keep incomplete templates
    held for investigation. Never remove a guest by ID alone.
+   `custom-install-v2 SHA256 DISPLAY AVAILABLE_BYTES HELD_BYTES` receives
+   the one-use ticket over standard input as a 36-byte lowercase UUID and
+   LF followed immediately by the compressed bytes. The digest covers only
+   the image. The fence reply and the root-only storage lock contain private
+   ticket data. A new successful fence supersedes the previous ticket.
+   Verify that neither SSH nor sudo records these input or output streams.
+   If policy requires recording them, keep imports disabled pending a
+   separately reviewed transport. Preserve normal command auditing.
+   Never forward a ticket via arguments, environment, shell tracing or
+   diagnostic output. Check both ends using counts only. Test skew, stale
+   and consumed tickets, short and malformed headers, and interruption
+   before allowing uploads. Do not retry via an older protocol.
 7. For rollback, keep admission fenced. Require no queued jobs and an empty
    `image_import` table. Check both active image pins and ready templates
    against each old `max_disk_mib`. Drain anything the old build cannot
