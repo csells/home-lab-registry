@@ -595,7 +595,8 @@ impl ProviderSlot {
             Worker::Tart(tart) => tart.capacity(allow_running, reserved.unwrap_or_default()),
             Worker::Linux(host) => {
                 let mut result = if host.capacity.pool.is_some() {
-                    let leases = host.commitments(request)?;
+                    let LinuxMode::Dynamic(scope) = &host.mode else { return Err(unavailable()) };
+                    let leases = commitments(scope.default, request)?;
                     let result = host.capacity.observe_pool(&host.api, shape, &leases)?;
                     if let Some(reservations) = reserved {
                         host.capacity
@@ -709,6 +710,60 @@ impl ProviderSlot {
     }
 }
 
+/// Account for every sibling before measuring the host, including growth
+/// already dispatched but not yet confirmed by the guest.
+pub(crate) fn commitments(default: Shape, request: &Value) -> Result<BTreeMap<String, Commitment>, Rejected> {
+    let mut leases = BTreeMap::new();
+    let Some(rows) = request["host_leases"].as_object() else {
+        return Ok(leases);
+    };
+    for (guest, row) in rows {
+        let shape = lease_shape(default, row).for_request(&row["requirements"])?;
+        let disk = shape.disk_mib.max(row["allocated_disk_mib"].as_i64().unwrap_or_default());
+        let pending_growth_mib = match &row["pending_disk_mib"] {
+            Value::Null if row["phase"] != "resizing-active" => 0,
+            target => target.as_i64().filter(|size| *size >= disk).ok_or_else(unavailable)? - disk,
+        };
+        // A released lease never starts again. Until its disk is deleted it
+        // holds only storage; a guest still shutting down is counted from
+        // what the host reports.
+        let winding_down = matches!(
+            row["phase"].as_str(),
+            Some("stopping" | "export-stopping" | "awaiting-export" | "resetting" | "deleting")
+        );
+        let (vcpus, memory_mib) = if winding_down {
+            (0, 0)
+        } else {
+            (shape.vcpus, shape.memory_mib)
+        };
+        leases.insert(
+            guest.clone(),
+            Commitment {
+                vcpus,
+                memory_mib,
+                disk_mib: disk,
+                pending_growth_mib,
+            },
+        );
+    }
+    Ok(leases)
+}
+
+
+pub(crate) fn admit_growth(
+    capacity: &Capacity,
+    default: Shape,
+    request: &Value,
+    delta: i64,
+    observe: impl FnOnce(Shape, &BTreeMap<String, Commitment>) -> Result<Observation, Rejected>,
+) -> Result<(), Rejected> {
+    let leases = commitments(default, request)?;
+    let grow = Shape { disk_mib: delta, ..Default::default() };
+    let [_, storage] = reservations(request)?;
+    let measured = observe(grow, &leases)?;
+    capacity.admit_request(&measured, grow, [0, storage])
+}
+
 impl Linux {
     fn pool(&self) -> Pool<'_> {
         match &self.mode {
@@ -776,50 +831,6 @@ impl Linux {
                 Ok(Some(scope.within_limit(scope.default.for_request(requirements)?)?))
             }
         }
-    }
-
-    /// Ledger commitments of active leases in this host pool, keyed by guest ID.
-    fn commitments(
-        &self,
-        request: &Value,
-    ) -> Result<BTreeMap<String, Commitment>, Rejected> {
-        let LinuxMode::Dynamic(scope) = &self.mode else {
-            return Err(unavailable());
-        };
-        let mut leases = BTreeMap::new();
-        let Some(rows) = request["host_leases"].as_object() else {
-            return Ok(leases);
-        };
-        for (guest, row) in rows {
-            let shape = lease_shape(scope.default, row).for_request(&row["requirements"])?;
-            let disk = shape.disk_mib.max(row["allocated_disk_mib"].as_i64().unwrap_or_default());
-            let pending_growth_mib = match &row["pending_disk_mib"] {
-                Value::Null if row["phase"] != "resizing-active" => 0,
-                target => target.as_i64().filter(|size| *size >= disk).ok_or_else(unavailable)? - disk,
-            };
-            // A released lease never starts again. Until its disk is deleted it
-            // holds only storage; a guest still shutting down is counted from
-            // what the host reports.
-            let winding_down = matches!(
-                row["phase"].as_str(),
-                Some("stopping" | "export-stopping" | "awaiting-export" | "resetting" | "deleting")
-            );
-            let (vcpus, memory_mib) = if winding_down {
-                (0, 0)
-            } else {
-                (shape.vcpus, shape.memory_mib)
-            };
-            leases.insert(
-                guest.clone(),
-                Commitment {
-                    vcpus,
-                    memory_mib,
-                    disk_mib: disk,
-                    pending_growth_mib,
-                },
-            );
-        }
-        Ok(leases)
     }
 
     fn prepare(
@@ -1213,16 +1224,9 @@ impl Linux {
                 if delta > 0 && self.capacity.pool.is_some() {
                     // This target is not in the ledger until preflight succeeds.
                     // Charge the new delta as a request, not a replacement disk.
-                    let leases = self.commitments(request)?;
-                    let grow = Shape {
-                        vcpus: 0,
-                        memory_mib: 0,
-                        disk_mib: delta,
-                    };
-                    let measured = self.capacity.observe_pool(api, Some(grow), &leases)?;
-                    // Memory reservations cannot refuse a disk-only change.
-                    let [_, storage] = reservations(request)?;
-                    self.capacity.admit_request(&measured, grow, [0, storage])?;
+                    admit_growth(&self.capacity, scope.default, request, delta, |grow, leases| {
+                        self.capacity.observe_pool(api, Some(grow), leases)
+                    })?;
                 } else if delta > 0 {
                     let [memory, storage] = reservations(request)?;
                     let storage = storage.checked_add(delta).ok_or_else(unavailable)?;

@@ -1061,6 +1061,34 @@ mod tests {
     }
 
     #[test]
+    fn provider_preflight_counts_sibling_pending_growth_and_explicit_reservations() {
+        let pool = pool_host();
+        let (facts, mut rows, mut store, mut volumes) = host();
+        store["avail"] = json!(90 * GIB);
+        let mut request = json!({"reservations":[100000, 5 * 1024], "host_leases":{}});
+        for id in [3100, 3101] {
+            rows.push(json!({"node":"node-a","vmid":id,"status":"running","maxcpu":1,"maxmem":GIB,"mem":GIB}));
+            volumes.push(json!({"device":"scsi0","vmid":id,"size":8 * GIB}));
+            request["host_leases"][id.to_string()] = json!({"phase":"ready","requirements":{}});
+        }
+        let sibling = &mut request["host_leases"]["3101"];
+        sibling["phase"] = json!("resizing-active");
+        sibling["default_shape"] = json!(shape(1, 1, 4));
+        sibling["allocated_disk_mib"] = json!(8 * 1024);
+        sibling["pending_disk_mib"] = json!(18 * 1024);
+        let check = |delta| crate::native_provider::admit_growth(&pool, shape(1, 1, 8), &request,
+            delta * 1024, |grow, leases| {
+                assert_eq!(grow, shape(0, 0, delta));
+                assert_eq!(leases["3101"].pending_growth_mib, 10 * 1024);
+                pool.measure_pool("node-a", &facts, rows.clone(), &store, &volumes, Some(grow), leases)
+            });
+        check(35).unwrap();
+        // 90 - 10 pending - 5 explicitly reserved - 37 < 38.9 GiB floor.
+        assert_eq!(check(37).unwrap_err().code(), "host_storage_headroom");
+        assert_eq!(check(100).unwrap_err().code(), "host_storage_headroom");
+    }
+
+    #[test]
     fn placed_growth_and_a_sibling_racing_it_each_count_once() {
         let pool = pool_host();
         let (facts, mut rows, mut store, mut volumes) = host();
