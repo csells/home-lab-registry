@@ -6,18 +6,69 @@ use std::{
     io::{self, Read, Write},
     os::{fd::AsRawFd, unix::process::CommandExt},
     process::{Child, ChildStdout, Command, ExitStatus, Output, Stdio},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    },
     time::{Duration, Instant},
 };
 
-use wait_timeout::ChildExt;
+// The controller has a single serial image worker. Reserve one independent
+// waiter per child role before launch. A feeder stuck in kernel I/O must
+// not consume the SSH waiter's capacity for reconciliation.
+struct Reaper {
+    sender: mpsc::SyncSender<Child>,
+    busy: Arc<AtomicBool>,
+}
 
-struct Group(Option<Child>);
+impl Reaper {
+    fn new() -> io::Result<Self> {
+        let (sender, receiver) = mpsc::sync_channel::<Child>(1);
+        let busy = Arc::new(AtomicBool::new(false));
+        let pending = Arc::clone(&busy);
+        std::thread::Builder::new().spawn(move || {
+            while let Ok(mut child) = receiver.recv() {
+                loop {
+                    match child.wait() {
+                        Ok(_) => break,
+                        Err(e) if e.raw_os_error() == Some(libc::ECHILD) => break,
+                        Err(_) => std::thread::sleep(Duration::from_millis(10)),
+                    }
+                }
+                pending.store(false, Ordering::Release);
+            }
+        })?;
+        Ok(Self { sender, busy })
+    }
+}
 
-impl Group {
-    fn spawn(mut command: Command) -> io::Result<Self> {
+struct Waiters {
+    ssh: Reaper,
+    feeder: Reaper,
+}
+
+impl Waiters {
+    fn reserve(new: impl Fn() -> io::Result<Reaper>) -> io::Result<Self> {
+        Ok(Self {
+            ssh: new()?,
+            feeder: new()?,
+        })
+    }
+}
+
+struct Group<'a>(Option<Child>, &'a Reaper);
+
+impl<'a> Group<'a> {
+    fn spawn(mut command: Command, owner: &'a Reaper) -> io::Result<Self> {
+        if owner.busy.swap(true, Ordering::AcqRel) {
+            return Err(io::ErrorKind::WouldBlock.into());
+        }
+        let mut group = Self(None, owner);
         // Drop the command's copies of all pipe ends at function return.
         let child = command.process_group(0).stderr(Stdio::null()).spawn()?;
-        Ok(Self(Some(child)))
+        group.0 = Some(child);
+        Ok(group)
     }
 
     fn child(&mut self) -> &mut Child {
@@ -25,28 +76,42 @@ impl Group {
     }
 
     fn wait(&mut self, end: Instant) -> io::Result<ExitStatus> {
-        let status = self.child().wait_timeout(remaining(end)?)?
-            .ok_or(io::ErrorKind::TimedOut)?;
-        // wait_timeout reaped the leader. Never signal this numeric ID again.
-        self.0.take();
-        Ok(status)
+        loop {
+            let left = remaining(end)?;
+            match self.child().try_wait() {
+                Ok(Some(status)) => {
+                    // try_wait reaped the leader. Never signal this ID again.
+                    self.0.take();
+                    return Ok(status);
+                }
+                Err(e) if e.raw_os_error() == Some(libc::ECHILD) => {
+                    self.0.take();
+                    return Err(e);
+                }
+                Err(e) => return Err(e),
+                Ok(None) => {}
+            }
+            std::thread::sleep(left.min(Duration::from_millis(10)));
+        }
     }
 }
 
-impl Drop for Group {
+impl Drop for Group<'_> {
     fn drop(&mut self) {
-        let Some(mut child) = self.0.take() else { return };
+        let Some(mut child) = self.0.take() else {
+            self.1.busy.store(false, Ordering::Release);
+            return;
+        };
         // The leader is still ours, even if a wrapper exited and a descendant
         // kept a pipe open. Signal before transferring sole wait ownership.
         // SAFETY: spawn created a private group whose unreaped leader has this ID.
         if unsafe { libc::killpg(child.id() as libc::pid_t, libc::SIGKILL) } != 0 {
             let _ = child.kill();
         }
-        // A feeder in uninterruptible filesystem I/O may not be reapable
-        // immediately. Never strand the controller on a synchronous wait.
-        std::thread::spawn(move || {
-            let _ = child.wait();
-        });
+        // This role has one permit and its already-running receiver cannot
+        // exit while this group borrows the sender. No allocation or spawn.
+        drop(child.stdout.take());
+        let _ = self.1.sender.try_send(child);
     }
 }
 
@@ -68,7 +133,11 @@ fn reply(mut pipe: ChildStdout, end: Instant, limit: usize) -> io::Result<Vec<u8
     }
     loop {
         let millis = remaining(end)?.as_millis().clamp(1, i32::MAX as u128) as i32;
-        let mut event = libc::pollfd { fd, events: libc::POLLIN, revents: 0 };
+        let mut event = libc::pollfd {
+            fd,
+            events: libc::POLLIN,
+            revents: 0,
+        };
         // SAFETY: one initialized pollfd, valid through this call.
         let ready = unsafe { libc::poll(&mut event, 1, millis) };
         if ready < 0 {
@@ -92,12 +161,33 @@ fn reply(mut pipe: ChildStdout, end: Instant, limit: usize) -> io::Result<Vec<u8
 }
 
 pub(crate) fn run(
+    command: Command,
+    upload: Option<(String, File)>,
+    timeout: Duration,
+    limit: usize,
+) -> io::Result<Output> {
+    static WORKER: Mutex<Option<Waiters>> = Mutex::new(None);
+    let mut guard = WORKER.try_lock().map_err(|_| io::ErrorKind::WouldBlock)?;
+    if guard.is_none() {
+        *guard = Some(Waiters::reserve(Reaper::new)?);
+    }
+    let waiters = guard.as_ref().ok_or(io::ErrorKind::Other)?;
+    supervised(waiters, command, upload, timeout, limit)
+}
+
+fn supervised(
+    waiters: &Waiters,
     mut command: Command,
     upload: Option<(String, File)>,
     timeout: Duration,
     limit: usize,
 ) -> io::Result<Output> {
-    let end = Instant::now().checked_add(timeout).ok_or(io::ErrorKind::InvalidInput)?;
+    let end = Instant::now()
+        .checked_add(timeout)
+        .ok_or(io::ErrorKind::InvalidInput)?;
+    if upload.is_some() && waiters.feeder.busy.load(Ordering::Acquire) {
+        return Err(io::ErrorKind::WouldBlock.into());
+    }
     let mut feed = None;
     let stdin = if let Some((ticket, file)) = upload {
         // uuid_field already checked the reply. Preload only the 37-byte
@@ -118,8 +208,10 @@ pub(crate) fn run(
         Stdio::null()
     };
     command.stdin(stdin).stdout(Stdio::piped());
-    let mut ssh = Group::spawn(command)?;
-    let mut feeder = feed.map(Group::spawn).transpose()?;
+    let mut ssh = Group::spawn(command, &waiters.ssh)?;
+    let mut feeder = feed
+        .map(|cmd| Group::spawn(cmd, &waiters.feeder))
+        .transpose()?;
     let pipe = ssh.child().stdout.take().expect("piped image reply");
     let stdout = reply(pipe, end, limit)?;
     // Keep SSH unreaped until the entire upload has drained. A partial spawn,
@@ -130,12 +222,29 @@ pub(crate) fn run(
         return Err(io::ErrorKind::BrokenPipe.into());
     }
     let status = ssh.wait(end)?;
-    Ok(Output { status, stdout, stderr: Vec::new() })
+    Ok(Output {
+        status,
+        stdout,
+        stderr: Vec::new(),
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn attempt(command: Command, timeout: Duration) -> io::Result<Output> {
+        let waiters = Waiters::reserve(Reaper::new)?;
+        supervised(&waiters, command, upload(), timeout, 1024)
+    }
+
+    fn reaped(owner: &Reaper) {
+        let end = Instant::now() + Duration::from_secs(5);
+        while owner.busy.load(Ordering::Acquire) {
+            assert!(Instant::now() < end);
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
 
     fn upload() -> Option<(String, File)> {
         let file = tempfile::tempfile().unwrap();
@@ -157,32 +266,71 @@ mod tests {
             "exec 3<&0; sleep 10 <&3 >/dev/null & exit 0",
         ] {
             let start = Instant::now();
-            let error = run(shell(script), upload(), Duration::from_millis(250), 1024)
-                .unwrap_err();
+            let waiters = Waiters::reserve(Reaper::new).unwrap();
+            let error = supervised(
+                &waiters,
+                shell(script),
+                upload(),
+                Duration::from_millis(250),
+                1024,
+            )
+            .unwrap_err();
             assert_eq!(error.kind(), io::ErrorKind::TimedOut);
             assert!(start.elapsed() < Duration::from_secs(5));
+            reaped(&waiters.ssh);
+            reaped(&waiters.feeder);
         }
     }
 
     #[test]
     fn early_exit_and_oversized_output_never_acknowledge_an_upload() {
         let timeout = Duration::from_secs(5);
-        let error = run(shell("echo '{}'; exit 0"), upload(), timeout, 1024).unwrap_err();
+        let error = attempt(shell("echo '{}'; exit 0"), timeout).unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::BrokenPipe);
-        let error = run(Command::new("/bin/cat"), upload(), timeout, 1024).unwrap_err();
+        let error = attempt(Command::new("/bin/cat"), timeout).unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::InvalidData);
     }
 
     #[test]
     fn failure_after_receiving_the_entire_body_is_not_success() {
-        let result = run(
+        let result = attempt(
             shell("cat >/dev/null && echo '{}'; echo private >&2; exit 1"),
-            upload(),
             Duration::from_secs(5),
-            1024,
         )
         .unwrap();
         assert!(!result.status.success());
         assert!(result.stderr.is_empty());
+    }
+
+    #[test]
+    fn missing_second_waiter_fails_before_launch() {
+        let calls = std::cell::Cell::new(0);
+        let result = Waiters::reserve(|| {
+            calls.set(calls.get() + 1);
+            if calls.get() == 2 {
+                Err(io::ErrorKind::WouldBlock.into())
+            } else {
+                Reaper::new()
+            }
+        });
+        assert_eq!(result.err().unwrap().kind(), io::ErrorKind::WouldBlock);
+        assert_eq!(calls.get(), 2);
+    }
+
+    #[test]
+    fn failed_second_spawn_reaps_first_group_and_releases_pipes() {
+        let waiters = Waiters::reserve(Reaper::new).unwrap();
+        let (mut reader, writer) = io::pipe().unwrap();
+        let launch = || -> io::Result<()> {
+            let mut command = shell("exec sleep 10");
+            command.stdout(writer);
+            let _ssh = Group::spawn(command, &waiters.ssh)?;
+            let _feed = Group::spawn(Command::new("/dev/null/no-such-cat"), &waiters.feeder)?;
+            Ok(())
+        };
+        assert!(launch().is_err());
+        reaped(&waiters.ssh);
+        reaped(&waiters.feeder);
+        assert_eq!(reader.read(&mut [0]).unwrap(), 0);
     }
 }
