@@ -40,6 +40,7 @@ pub(crate) struct Commitment {
     pub vcpus: i64,
     pub memory_mib: i64,
     pub disk_mib: i64,
+    pub pending_growth_mib: i64,
 }
 
 #[derive(Debug)]
@@ -425,7 +426,7 @@ pub(crate) fn configured_volumes(
                 })
                 .transpose()?
                 .unwrap_or(0);
-            volumes.push(json!({"volid":volume,"vmid":id,"size":size,"created":created}));
+            volumes.push(json!({"volid":volume,"vmid":id,"size":size,"created":created,"device":key}));
         }
     }
     Ok(volumes)
@@ -629,21 +630,30 @@ impl Capacity {
         // Thin storage is counted at what it physically holds: the pool's free
         // space already reflects every guest's use. A lease whose guest has no
         // volume on the pool yet (still cloning) is counted at its whole disk.
-        let mut placed = BTreeSet::new();
+        // Only a boot disk settles the initial allocation. A cloud-init
+        // volume can appear before the boot disk. A live grow remains
+        // outstanding until the guest confirms filesystem growth, even when
+        // Proxmox already shows the larger virtual disk.
+        let mut boot = BTreeMap::new();
         for volume in volumes {
-            volume["size"]
-                .as_i64()
-                .filter(|size| *size >= 0)
-                .ok_or_else(|| unverified_because(format!("volume {} has no size", volume["volid"])))?;
-            if let Some(owner) = api_id(&volume["vmid"]) {
-                placed.insert(owner);
+            if volume["device"] != "scsi0" {
+                continue;
+            }
+            let owner = api_id(&volume["vmid"]).ok_or_else(unverified)?;
+            if leases.contains_key(&owner)
+                && boot.insert(owner, positive(&volume["size"])?).is_some()
+            {
+                return Err(unverified());
             }
         }
-        let pending: i64 = leases
-            .iter()
-            .filter(|(id, _)| !placed.contains(*id))
-            .map(|(_, leased)| leased.disk_mib * MIB)
-            .sum();
+        let mut pending = 0_i64;
+        for (id, lease) in leases {
+            let bytes = lease.disk_mib.checked_mul(MIB).ok_or_else(unverified)?;
+            let missing = (bytes - boot.get(id).copied().unwrap_or(0)).max(0);
+            let growth = lease.pending_growth_mib.checked_mul(MIB).ok_or_else(unverified)?;
+            pending = pending.checked_add(missing)
+                .and_then(|size| size.checked_add(growth)).ok_or_else(unverified)?;
+        }
         let storage_floor = self.storage_floor.max(pool_size / 100 * self.storage_percent);
 
         let cpu_limit = threads * pool.vcpu_percent / 100;
@@ -670,7 +680,8 @@ impl Capacity {
             ));
         }
         let memory_headroom = free.min(total - memory) - self.other_memory - request.memory_mib * MIB;
-        let storage_headroom = pool_free - pending - request.disk_mib * MIB;
+        let storage_headroom = request.disk_mib.checked_mul(MIB)
+            .and_then(|size| (pool_free - pending).checked_sub(size)).ok_or_else(unverified)?;
         let shape = match requested {
             Some(shape) => shape,
             None => Shape {
@@ -802,7 +813,7 @@ mod tests {
         let (facts, rows, store, volumes) = host();
         let leases = BTreeMap::from([(
             "3100".to_owned(),
-            Commitment { vcpus: 8, memory_mib: 40 * 1024, disk_mib: 200 * 1024 },
+            Commitment { pending_growth_mib: 0, vcpus: 8, memory_mib: 40 * 1024, disk_mib: 200 * 1024 },
         )]);
         let seen = pool
             .measure_pool("node-a", &facts, rows, &store, &volumes, Some(shape(8, 16, 60)), &leases)
@@ -821,10 +832,10 @@ mod tests {
         let pool = pool_host();
         let (facts, mut rows, store, mut volumes) = host();
         rows.push(json!({"node":"node-a","vmid":3101,"status":"running","maxcpu":4,"maxmem":8 * GIB}));
-        volumes.push(json!({"volid":"local-lvm:vm-3101-disk-0","vmid":"3101","size":40 * GIB}));
+        volumes.push(json!({"volid":"local-lvm:vm-3101-disk-0","vmid":"3101","device":"scsi0","size":40 * GIB}));
         let leases = BTreeMap::from([(
             "3101".to_owned(),
-            Commitment { vcpus: 4, memory_mib: 8 * 1024, disk_mib: 32 * 1024 },
+            Commitment { pending_growth_mib: 0, vcpus: 4, memory_mib: 8 * 1024, disk_mib: 32 * 1024 },
         )]);
         let seen = pool
             .measure_pool("node-a", &facts, rows, &store, &volumes, Some(shape(1, 1, 8)), &leases)
@@ -842,7 +853,7 @@ mod tests {
         rows.push(json!({"node":"node-a","vmid":3102,"status":"unknown","lock":"clone"}));
         let leases = BTreeMap::from([(
             "3102".to_owned(),
-            Commitment { vcpus: 4, memory_mib: 8 * 1024, disk_mib: 16 * 1024 },
+            Commitment { pending_growth_mib: 0, vcpus: 4, memory_mib: 8 * 1024, disk_mib: 16 * 1024 },
         )]);
         let seen = pool
             .measure_pool("node-a", &facts, rows.clone(), &store, &volumes, Some(shape(1, 1, 8)), &leases)
@@ -868,7 +879,7 @@ mod tests {
         assert!(error.reason().contains("16 hardware threads"));
         let leases = BTreeMap::from([(
             "3100".to_owned(),
-            Commitment { vcpus: 16, memory_mib: 1024, disk_mib: 8192 },
+            Commitment { pending_growth_mib: 0, vcpus: 16, memory_mib: 1024, disk_mib: 8192 },
         )]);
         let error = pool
             .measure_pool("node-a", &facts, rows, &store, &volumes, Some(shape(16, 1, 8)), &leases)
@@ -961,11 +972,11 @@ mod tests {
         let (facts, mut rows, mut store, mut volumes) = host();
         // Guests provisioned at 600 GiB on a 389 GiB pool that has 200 GiB free.
         rows.push(json!({"node":"node-a","vmid":3101,"status":"running","maxcpu":2,"maxmem":4 * GIB}));
-        volumes.push(json!({"volid":"local-lvm:vm-3101-disk-0","vmid":"3101","size":576 * GIB}));
+        volumes.push(json!({"volid":"local-lvm:vm-3101-disk-0","vmid":"3101","device":"scsi0","size":576 * GIB}));
         store["avail"] = json!(200 * GIB);
         let leases = BTreeMap::from([(
             "3101".to_owned(),
-            Commitment { vcpus: 2, memory_mib: 4 * 1024, disk_mib: 576 * 1024 },
+            Commitment { pending_growth_mib: 0, vcpus: 2, memory_mib: 4 * 1024, disk_mib: 576 * 1024 },
         )]);
         let seen = pool
             .measure_pool("node-a", &facts, rows, &store, &volumes, Some(shape(2, 4, 60)), &leases)
@@ -1030,7 +1041,7 @@ mod tests {
             "maxmem":16 * GIB,"mem":2 * GIB}));
         rows.push(json!({"node":"node-a","vmid":4130,"type":"qemu","status":"stopped","maxcpu":2,
             "maxmem":6 * GIB,"mem":0}));
-        volumes.push(json!({"volid":"local-lvm:vm-3101-disk-0","vmid":"3101","size":64 * GIB,"created":1000}));
+        volumes.push(json!({"volid":"local-lvm:vm-3101-disk-0","vmid":"3101","device":"scsi0","size":64 * GIB,"created":1000}));
         volumes.push(json!({"volid":"local-lvm:vm-4130-disk-0","vmid":"4130","size":4 * MIB,"created":900}));
         volumes.push(json!({"volid":"local-lvm:vm-4130-disk-1","vmid":"4130","size":38 * GIB,"created":900}));
         let held = pool.held_guests("node-a", &rows, &store, &volumes).unwrap();
@@ -1050,13 +1061,46 @@ mod tests {
     }
 
     #[test]
+    fn placed_growth_and_a_sibling_racing_it_each_count_once() {
+        let pool = pool_host();
+        let (facts, mut rows, mut store, mut volumes) = host();
+        store["avail"] = json!(90 * GIB);
+        rows.push(json!({"node":"node-a","vmid":3100,"status":"running","maxcpu":1,"maxmem":GIB,"mem":GIB}));
+        volumes.push(json!({"device":"scsi0","vmid":"3100","size":8 * GIB}));
+        let mut leases = BTreeMap::from([("3100".to_owned(), Commitment {
+            memory_mib: 1024, disk_mib: 8192, ..Default::default()
+        })]);
+        for delta in [400, 100, 10] {
+            let grow = shape(0, 0, delta);
+            let seen = pool.measure_pool("node-a", &facts, rows.clone(), &store, &volumes, Some(grow), &leases).unwrap();
+            assert_eq!(seen.storage, (90 - delta) * GIB);
+            if delta > 90 {
+                assert_eq!(pool.admit_request(&seen, grow, [0, 0]).unwrap_err().code(), "host_storage_headroom");
+            } else {
+                pool.admit_request(&seen, grow, [0, 0]).unwrap();
+            }
+        }
+        leases.get_mut("3100").unwrap().pending_growth_mib = 10 * 1024;
+        for size in [8, 18] {
+            volumes.last_mut().unwrap()["size"] = json!(size * GIB);
+            let sibling = shape(1, 1, 81);
+            let seen = pool.measure_pool("node-a", &facts, rows.clone(), &store, &volumes, Some(sibling), &leases).unwrap();
+            assert_eq!(seen.storage, -GIB);
+            assert_eq!(pool.admit_request(&seen, sibling, [0, 0]).unwrap_err().code(), "host_storage_headroom");
+        }
+        volumes.last_mut().unwrap()["device"] = json!("ide2");
+        let seen = pool.measure_pool("node-a", &facts, rows, &store, &volumes, None, &leases).unwrap();
+        assert_eq!(seen.storage, 72 * GIB);
+    }
+
+    #[test]
     fn a_disk_grow_is_checked_only_against_disk() {
         let pool = pool_host();
         let (facts, rows, store, volumes) = host();
         // The lease already over-commits CPU and memory; neither can refuse a disk grow.
         let leases = BTreeMap::from([(
             "3100".to_owned(),
-            Commitment { vcpus: 40, memory_mib: 56 * 1024, disk_mib: 100 * 1024 },
+            Commitment { pending_growth_mib: 0, vcpus: 40, memory_mib: 56 * 1024, disk_mib: 100 * 1024 },
         )]);
         let seen = pool
             .measure_pool("node-a", &facts, rows, &store, &volumes, None, &leases)

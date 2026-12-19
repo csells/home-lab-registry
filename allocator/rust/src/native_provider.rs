@@ -595,7 +595,7 @@ impl ProviderSlot {
             Worker::Tart(tart) => tart.capacity(allow_running, reserved.unwrap_or_default()),
             Worker::Linux(host) => {
                 let mut result = if host.capacity.pool.is_some() {
-                    let leases = host.commitments(request, None)?;
+                    let leases = host.commitments(request)?;
                     let result = host.capacity.observe_pool(&host.api, shape, &leases)?;
                     if let Some(reservations) = reserved {
                         host.capacity
@@ -779,11 +779,9 @@ impl Linux {
     }
 
     /// Ledger commitments of active leases in this host pool, keyed by guest ID.
-    /// `grow` replaces this slot's own disk with a pending larger size.
     fn commitments(
         &self,
         request: &Value,
-        grow: Option<i64>,
     ) -> Result<BTreeMap<String, Commitment>, Rejected> {
         let LinuxMode::Dynamic(scope) = &self.mode else {
             return Err(unavailable());
@@ -794,15 +792,11 @@ impl Linux {
         };
         for (guest, row) in rows {
             let shape = lease_shape(scope.default, row).for_request(&row["requirements"])?;
-            let recorded = ["allocated_disk_mib", "pending_disk_mib"]
-                .iter()
-                .filter_map(|key| row[*key].as_i64())
-                .max()
-                .unwrap_or_default();
-            let mut disk = shape.disk_mib.max(recorded);
-            if let Some(next) = grow.filter(|_| guest == &self.api.guest_id) {
-                disk = disk.max(next);
-            }
+            let disk = shape.disk_mib.max(row["allocated_disk_mib"].as_i64().unwrap_or_default());
+            let pending_growth_mib = match &row["pending_disk_mib"] {
+                Value::Null if row["phase"] != "resizing-active" => 0,
+                target => target.as_i64().filter(|size| *size >= disk).ok_or_else(unavailable)? - disk,
+            };
             // A released lease never starts again. Until its disk is deleted it
             // holds only storage; a guest still shutting down is counted from
             // what the host reports.
@@ -821,6 +815,7 @@ impl Linux {
                     vcpus,
                     memory_mib,
                     disk_mib: disk,
+                    pending_growth_mib,
                 },
             );
         }
@@ -1216,15 +1211,15 @@ impl Linux {
                 scope.verify_shape(api, id, &request["pins"], current)?;
                 let delta = next.disk_mib - current.disk_mib;
                 if delta > 0 && self.capacity.pool.is_some() {
-                    let leases = self.commitments(request, Some(next.disk_mib))?;
-                    // The lease's commitment already holds the larger disk, so the
-                    // grow is checked as a disk-only request of the added size.
-                    let measured = self.capacity.observe_pool(api, None, &leases)?;
+                    // This target is not in the ledger until preflight succeeds.
+                    // Charge the new delta as a request, not a replacement disk.
+                    let leases = self.commitments(request)?;
                     let grow = Shape {
                         vcpus: 0,
                         memory_mib: 0,
                         disk_mib: delta,
                     };
+                    let measured = self.capacity.observe_pool(api, Some(grow), &leases)?;
                     // Memory reservations cannot refuse a disk-only change.
                     let [_, storage] = reservations(request)?;
                     self.capacity.admit_request(&measured, grow, [0, storage])?;
