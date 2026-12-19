@@ -326,7 +326,7 @@ mod tests {
         let feeder = Group::spawn(shell("exec sleep 10"), &waiters.feeder).unwrap();
         let result = supervised(
             &waiters,
-            Command::new("/bin/true"),
+            shell("exit 0"),
             None,
             Duration::from_secs(5),
             1024,
