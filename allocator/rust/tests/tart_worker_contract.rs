@@ -51,6 +51,20 @@ fn preflight_checks_the_pinned_recipe_and_refuses_unresolved_work() {
     }
     #[cfg(not(target_os = "macos"))]
     assert!(!out.status.success());
+    let mut physical = settings.clone();
+    physical["capacity_version"] = json!(2);
+    let v2 = preflight(&physical);
+    #[cfg(target_os = "macos")]
+    {
+        assert!(v2.status.success(), "{}", String::from_utf8_lossy(&v2.stderr));
+        let report: Value = serde_json::from_slice(&v2.stdout).unwrap();
+        assert_eq!(report["capacity"]["capacity_version"], 2);
+        assert_eq!(report["capacity"]["allocation"]["memory_mib"], 2);
+    }
+    #[cfg(not(target_os = "macos"))]
+    assert!(!v2.status.success());
+    physical["capacity_version"] = json!(3);
+    assert!(!preflight(&physical).status.success());
     fs::write(template.join("config.json"), b"changed").unwrap();
     assert!(String::from_utf8_lossy(&preflight(&settings).stderr).contains("pinned and stopped"));
     fs::write(template.join("config.json"), recipe).unwrap();

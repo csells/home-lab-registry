@@ -383,7 +383,8 @@ async fn upload(
         return Err(too_large());
     }
     let failed = || Rejected::new("image_store_failed", "The image could not be stored.", 503);
-    let mut file = std::fs::File::create(&part).map_err(|_| failed())?;
+    let mut file = std::fs::File::create_new(&part).map_err(|_| failed())?;
+    let _transfer = crate::controller::Partial(Some(part.clone()));
     let mut context = ring::digest::Context::new(&ring::digest::SHA256);
     let mut size = 0u64;
     let mut body = request.into_body();
@@ -407,18 +408,11 @@ async fn upload(
     };
     let outcome = outcome.and_then(|()| tokio::task::block_in_place(|| file.sync_all()).map_err(|_| failed()));
     drop(file);
-    if let Err(error) = outcome {
-        let _ = std::fs::remove_file(&part);
-        return Err(error);
-    }
+    outcome?;
     let digest: String = context.finish().as_ref().iter().map(|byte| format!("{byte:02x}")).collect();
     let mut held = controller.lock().await;
-    let result = reauthorize(&mut held)
-        .and_then(|()| tokio::task::block_in_place(|| held.finish_upload(&owner, &name, &part, size, &digest)));
-    if result.is_err() {
-        let _ = std::fs::remove_file(&part);
-    }
-    result
+    reauthorize(&mut held)?;
+    tokio::task::block_in_place(|| held.finish_upload(&owner, &name, &part, size, &digest))
 }
 
 fn dispatch(

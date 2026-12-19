@@ -14,6 +14,7 @@ const LEASE_COLUMNS: &[(&str, &str)] = &[
     ("restore_completed_at", "REAL"),
     ("resume_point", "TEXT"),
     ("requirements", "TEXT NOT NULL DEFAULT '{}'"),
+    ("request_sized", "INTEGER NOT NULL DEFAULT 0"),
     ("allocated_disk_mib", "INTEGER"),
     ("pending_disk_mib", "INTEGER"),
     ("resize_result", "TEXT"),
@@ -95,6 +96,9 @@ const TABLES: &str = "
   CREATE TABLE IF NOT EXISTS image_blob (
     sha256 TEXT PRIMARY KEY, size INTEGER NOT NULL, stored_at REAL NOT NULL
   );
+  CREATE TABLE IF NOT EXISTS image_import (
+    node TEXT PRIMARY KEY, pool TEXT NOT NULL, sha256 TEXT NOT NULL
+  );
   CREATE TABLE IF NOT EXISTS image_template (
     sha256 TEXT NOT NULL, pool TEXT NOT NULL, template_id TEXT NOT NULL,
     template_name TEXT NOT NULL, template_uuid TEXT NOT NULL, disk_mib INTEGER NOT NULL,
@@ -167,6 +171,7 @@ pub(crate) fn needs_migration(db: &Connection) -> Result<bool, Rejected> {
         "custom_image",
         "image_blob",
         "image_template",
+        "image_import",
         "one_lease_per_slot",
     ] {
         if !exists(db, name)? {

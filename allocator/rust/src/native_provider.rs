@@ -2,6 +2,7 @@ use std::{
     borrow::Cow,
     collections::{BTreeMap, BTreeSet},
     net::Ipv4Addr,
+    sync::Arc,
 };
 
 use reqwest::Method;
@@ -9,17 +10,17 @@ use serde_json::{Value, json};
 
 use crate::{
     ProviderKind, Rejected, Slot,
-    capacity::{Capacity, Commitment, Observation, Pool},
+    capacity::{Capacity, Commitment, GuestRanges, Observation, Pool},
+    custom_images::IMAGE_RECIPE,
     protocol::{APPLE, LINUX, public_key},
     provider::unavailable,
     proxmox::{
-        ControllerVm, CudaDevice, GuestPin, Proxmox, TaskKind, api_id,
-        config_text, escape, task_matches, uuid_field,
+        ControllerVm, CudaDevice, GuestPin, Proxmox, TaskKind, api_id, config_text, escape,
+        task_matches, uuid_field,
     },
     proxmox_dynamic::{CustomImages, DynamicScope, Shape, legacy_json},
-    custom_images::IMAGE_RECIPE,
     request::canonical_requirements,
-    tart::{Tart, operation as tart_operation},
+    tart::{Contract, Tart, operation as tart_operation},
     tokens::hex,
 };
 
@@ -100,7 +101,7 @@ fn different_generation() -> Rejected {
     )
 }
 
-fn guest_in(id: &str, pool: Option<(&String, &BTreeSet<String>)>) -> bool {
+fn guest_in(id: &str, pool: Option<(&String, &Arc<GuestRanges>)>) -> bool {
     pool.is_some_and(|(_, guests)| guests.contains(id))
 }
 
@@ -139,13 +140,16 @@ pub(crate) fn pool_recipe(definition: &Value) -> Result<String, Rejected> {
 
 /// The guest IDs of a host pool that hold leases: the whole range, less the
 /// template IDs a custom-image pool keeps at its top.
-pub(crate) fn pool_slots(definition: &Value) -> Result<Vec<u64>, Rejected> {
+pub(crate) fn pool_slots(definition: &Value) -> Result<std::ops::RangeInclusive<u64>, Rejected> {
     let range = &definition["guest_ids"];
     let (Some(first), Some(last)) = (range["first"].as_u64(), range["last"].as_u64()) else {
         return Err(invalid());
     };
+    if first < 100 || last < first || last > 999_999_999 {
+        return Err(invalid());
+    }
     let custom = CustomImages::open(&definition["dynamic"]["custom_images"], first, last)?;
-    Ok((first..=last).filter(|id| custom.is_none_or(|custom| !custom.holds(*id))).collect())
+    Ok(first..=custom.map_or(last, |custom| custom.first - 1))
 }
 
 /// The guest IDs of every host pool on each Proxmox node. Pools on one node
@@ -153,8 +157,8 @@ pub(crate) fn pool_slots(definition: &Value) -> Result<Vec<u64>, Rejected> {
 /// their guest ranges apart and keep every template outside all of them.
 pub(crate) fn host_groups(
     pools: &serde_json::Map<String, Value>,
-) -> Result<BTreeMap<String, BTreeSet<String>>, Rejected> {
-    let mut groups: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+) -> Result<BTreeMap<String, GuestRanges>, Rejected> {
+    let mut groups: BTreeMap<String, GuestRanges> = BTreeMap::new();
     let mut capacity: BTreeMap<String, Value> = BTreeMap::new();
     let mut templates: BTreeMap<String, Vec<String>> = BTreeMap::new();
     for (name, definition) in pools {
@@ -171,18 +175,24 @@ pub(crate) fn host_groups(
         let node = definition["proxmox"]["node"].as_str().ok_or_else(invalid)?;
         let mut settings = definition["capacity"].clone();
         let fields = settings.as_object_mut().ok_or_else(invalid)?;
-        for legacy in ["minimum_storage_mib", "minimum_storage_percent", "minimum_memory_mib",
-            "other_reserved_memory_mib", "vcpu_commit_percent"] {
+        for legacy in [
+            "minimum_storage_mib",
+            "minimum_storage_percent",
+            "minimum_memory_mib",
+            "other_reserved_memory_mib",
+            "vcpu_commit_percent",
+        ] {
             fields.remove(legacy);
         }
-        if capacity.insert(node.to_owned(), settings.clone()).is_some_and(|old| old != settings) {
+        if capacity
+            .insert(node.to_owned(), settings.clone())
+            .is_some_and(|old| old != settings)
+        {
             return Err(invalid());
         }
         let guests = groups.entry(node.to_owned()).or_default();
-        for id in first..=last {
-            if !guests.insert(id.to_string()) {
-                return Err(invalid());
-            }
+        if !guests.insert(first, last) {
+            return Err(invalid());
         }
         if let Some(template) = api_id(&definition["dynamic"]["template_id"]) {
             templates.entry(node.to_owned()).or_default().push(template);
@@ -258,6 +268,61 @@ pub(crate) fn verify_requirements(
     Ok(())
 }
 
+/// Each slot must retain its own immutable provider and witnessed binding.
+/// Check the actual controller memory before materializing a range, including
+/// both copies of its descriptor. Recheck as variable-size pins are loaded.
+fn bindings_fit(count: u64, identity_len: usize) -> Result<(), Rejected> {
+    let bytes =
+        (size_of::<ProviderSlot>() + size_of::<Linux>() + size_of::<Slot>() + 2 * identity_len)
+            as u64;
+    #[cfg(target_os = "linux")]
+    let available = std::fs::read_to_string("/proc/meminfo")
+        .ok()
+        .and_then(|s| {
+            s.lines().find_map(|line| {
+                line.strip_prefix("MemAvailable:")?
+                    .trim()
+                    .strip_suffix(" kB")?
+                    .parse::<u64>()
+                    .ok()
+            })
+        })
+        .and_then(|n| n.checked_mul(1024))
+        .ok_or_else(unavailable)?;
+    #[cfg(not(target_os = "linux"))]
+    let available = {
+        let pages = unsafe { libc::sysconf(libc::_SC_PHYS_PAGES) };
+        let size = unsafe { libc::sysconf(libc::_SC_PAGESIZE) };
+        u64::try_from(pages)
+            .ok()
+            .and_then(|n| n.checked_mul(u64::try_from(size).ok()?))
+            .ok_or_else(unavailable)?
+    };
+    if count > available / bytes {
+        return Err(Rejected::new(
+            "controller_memory",
+            "The configured guest bindings exceed controller memory.",
+            503,
+        ));
+    }
+    Ok(())
+}
+
+// One physical Apple worker has one identity in both protocols. The same
+// tunnel cannot be enrolled a second time under a different identity either.
+fn unique_workers<'a>(definitions: impl Iterator<Item = &'a Value>) -> Result<(), Rejected> {
+    let mut workers = BTreeSet::new();
+    let mut tunnels = BTreeSet::new();
+    for tart in definitions.filter_map(|slot| slot.get("tart")) {
+        if !workers.insert(config_text(tart, "identity")?)
+            || !tunnels.insert(crate::tart::tunnel(config_text(tart, "url")?)?)
+        {
+            return Err(invalid());
+        }
+    }
+    Ok(())
+}
+
 impl NativeProvider {
     pub fn open(config: &Value) -> Result<Self, Rejected> {
         // A pool-only allocator has no fixed primary slot; an independent
@@ -285,6 +350,7 @@ impl NativeProvider {
                 definitions.insert(id.clone(), value);
             }
         }
+        unique_workers(definitions.values().copied())?;
         let mut slots = BTreeMap::new();
         let mut nodes = BTreeSet::new();
         let mut claimed = BTreeSet::new();
@@ -299,16 +365,23 @@ impl NativeProvider {
         }
         if let Some(pools) = config.get("host_pools") {
             let pools = pools.as_object().ok_or_else(invalid)?;
-            let groups = host_groups(pools)?;
+            let groups: BTreeMap<_, _> = host_groups(pools)?
+                .into_iter()
+                .map(|(node, ids)| (node, Arc::new(ids)))
+                .collect();
             for (name, definition) in pools {
                 let recipe = pool_recipe(definition)?;
                 let node = definition["proxmox"]["node"].as_str().ok_or_else(invalid)?;
                 let shared = &groups[node];
-                for guest in pool_slots(definition)?.into_iter().map(|id| id.to_string()) {
+                let range = pool_slots(definition)?;
+                let last = *range.end();
+                for vmid in range {
+                    let guest = vmid.to_string();
                     let mut expanded = definition.clone();
                     expanded["proxmox"]["guest_id"] = json!(guest);
                     let slot = ProviderSlot::open(&expanded, Some((name, shared, &recipe)))?;
-                    if slot.descriptor.node != node {
+                    bindings_fit(last - vmid + 1, slot.descriptor.identity.len())?;
+                    if slot.descriptor.node != node || nodes.contains(node) {
                         return Err(invalid());
                     }
                     let id = format!("{name}-{guest}");
@@ -416,9 +489,11 @@ impl NativeProvider {
 impl ProviderSlot {
     fn open(
         definition: &Value,
-        pool: Option<(&String, &BTreeSet<String>, &String)>,
+        pool: Option<(&String, &Arc<GuestRanges>, &String)>,
     ) -> Result<Self, Rejected> {
-        let recipe = pool.map_or(LINUX, |(_, _, recipe)| recipe.as_str()).to_owned();
+        let recipe = pool
+            .map_or(LINUX, |(_, _, recipe)| recipe.as_str())
+            .to_owned();
         let pool = pool.map(|(name, guests, _)| (name, guests));
         let user = config_text(definition, "guest_user")?.to_owned();
         let (mut identity, descriptor, worker) = if let Some(config) = definition.get("tart") {
@@ -453,68 +528,68 @@ impl ProviderSlot {
                 }
                 capacity.enable_pool(guests.clone())?;
             }
-            let (mut identity, mode, kind, host_key, name) =
-                if let Some(settings) = definition.get("dynamic") {
-                    let mut scope = DynamicScope::open(settings, &api, &capacity.storage)?;
-                    scope.shared_pool = pool.is_some();
-                    if pool.is_some() {
-                        let range = &definition["guest_ids"];
-                        scope.custom = CustomImages::open(
-                            &settings["custom_images"],
-                            range["first"].as_u64().ok_or_else(invalid)?,
-                            range["last"].as_u64().ok_or_else(invalid)?,
-                        )?;
-                    } else if settings.get("custom_images").is_some() {
-                        return Err(invalid());
-                    }
-                    if let Some(console) = &mut scope.console {
-                        console.ca_pem = std::fs::read_to_string(config_text(config, "ca_file")?)
-                            .map_err(|_| invalid())?;
-                    }
-                    if pool.is_some() && (scope.pool.is_none() || guest_in(&scope.template_id, pool))
-                    {
-                        return Err(invalid());
-                    }
-                    (
-                        scope.identity(&api),
-                        LinuxMode::Dynamic(scope),
-                        ProviderKind::Dynamic,
-                        None,
-                        None,
-                    )
-                } else {
-                    let pin = GuestPin::new(
-                        config_text(config, "guest_name")?,
-                        config_text(config, "guest_uuid")?,
-                        config_text(config, "guest_volume")?,
-                    );
-                    let snapshot = config_text(config, "snapshot")?.to_owned();
-                    let initial_rollback = config["initial_rollback"].as_str().map(str::to_owned);
-                    let key = public_key(&definition["guest_host_key"])?;
-                    let identity = vec![
-                        json!(api.base()),
-                        json!(api.node),
-                        json!(api.guest_id),
-                        json!(pin.uuid),
-                        json!(pin.volume),
-                        json!(pin.name),
-                        json!(snapshot),
-                        json!(api.identity),
-                        json!(capacity.storage),
-                    ];
-                    let name = Some(pin.name.clone());
-                    (
-                        identity,
-                        LinuxMode::Fixed {
-                            pin,
-                            snapshot,
-                            initial_rollback,
-                        },
-                        ProviderKind::Fixed,
-                        Some(key),
-                        name,
-                    )
-                };
+            let (mut identity, mode, kind, host_key, name) = if let Some(settings) =
+                definition.get("dynamic")
+            {
+                let mut scope = DynamicScope::open(settings, &api, &capacity.storage)?;
+                scope.shared_pool = pool.is_some();
+                if pool.is_some() {
+                    let range = &definition["guest_ids"];
+                    scope.custom = CustomImages::open(
+                        &settings["custom_images"],
+                        range["first"].as_u64().ok_or_else(invalid)?,
+                        range["last"].as_u64().ok_or_else(invalid)?,
+                    )?;
+                } else if settings.get("custom_images").is_some() {
+                    return Err(invalid());
+                }
+                if let Some(console) = &mut scope.console {
+                    console.ca_pem = std::fs::read_to_string(config_text(config, "ca_file")?)
+                        .map_err(|_| invalid())?;
+                }
+                if pool.is_some() && (scope.pool.is_none() || guest_in(&scope.template_id, pool)) {
+                    return Err(invalid());
+                }
+                (
+                    scope.identity(&api),
+                    LinuxMode::Dynamic(scope),
+                    ProviderKind::Dynamic,
+                    None,
+                    None,
+                )
+            } else {
+                let pin = GuestPin::new(
+                    config_text(config, "guest_name")?,
+                    config_text(config, "guest_uuid")?,
+                    config_text(config, "guest_volume")?,
+                );
+                let snapshot = config_text(config, "snapshot")?.to_owned();
+                let initial_rollback = config["initial_rollback"].as_str().map(str::to_owned);
+                let key = public_key(&definition["guest_host_key"])?;
+                let identity = vec![
+                    json!(api.base()),
+                    json!(api.node),
+                    json!(api.guest_id),
+                    json!(pin.uuid),
+                    json!(pin.volume),
+                    json!(pin.name),
+                    json!(snapshot),
+                    json!(api.identity),
+                    json!(capacity.storage),
+                ];
+                let name = Some(pin.name.clone());
+                (
+                    identity,
+                    LinuxMode::Fixed {
+                        pin,
+                        snapshot,
+                        initial_rollback,
+                    },
+                    ProviderKind::Fixed,
+                    Some(key),
+                    name,
+                )
+            };
             if let Some(device) = &cuda {
                 identity.push(json!(device));
             }
@@ -561,7 +636,9 @@ impl ProviderSlot {
     fn offers(&self, shape: Shape) -> Value {
         let mut value = json!(shape);
         if let Worker::Tart(tart) = &self.worker {
-            value["disk_scope"] = json!("workspace");
+            if tart.contract == Contract::Physical {
+                value["disk_scope"] = json!("workspace");
+            }
             value["os"] = json!("macos");
             value["architecture"] = json!("arm64");
             value["distribution"] = json!("macos");
@@ -592,23 +669,56 @@ impl ProviderSlot {
         request: &Value,
     ) -> Result<Observation, Rejected> {
         match &self.worker {
-            Worker::Tart(tart) => tart.capacity(&request["requirements"], reserved.is_none(), require && !allow_running, reservations(request)?),
+            Worker::Tart(tart) => {
+                let held = match tart.contract {
+                    Contract::Fixed => reserved.unwrap_or_default(),
+                    Contract::Physical => reservations(request)?,
+                };
+                tart.capacity(
+                    &request["requirements"],
+                    allow_running,
+                    reserved.is_none(),
+                    require && !allow_running,
+                    held,
+                )
+            }
             Worker::Linux(host) => {
                 let result = if host.capacity.pool.is_some() {
-                    let LinuxMode::Dynamic(scope) = &host.mode else { return Err(unavailable()) };
+                    let LinuxMode::Dynamic(scope) = &host.mode else {
+                        return Err(unavailable());
+                    };
                     let leases = commitments(scope.default, request)?;
-                    let result = host.capacity.observe_pool(&host.api, scope, shape, &leases)?;
+                    let result = host
+                        .capacity
+                        .observe_pool(&host.api, scope, shape, &leases)?;
                     if let Some(reservations) = reserved {
-                        host.capacity
-                            .admit_request(&result, shape.unwrap_or_default(), reservations)?;
+                        host.capacity.admit_request(
+                            &result,
+                            shape.unwrap_or_default(),
+                            reservations,
+                        )?;
                     }
                     return Ok(result);
                 } else {
-                    host.capacity
-                        .observe(&host.api, host.pool(), require, allow_running, shape)?
+                    let leases = match &host.mode {
+                        LinuxMode::Dynamic(scope) => commitments(scope.default, request)?,
+                        LinuxMode::Fixed { .. } => BTreeMap::new(),
+                    };
+                    host.capacity.observe(
+                        &host.api,
+                        host.pool(),
+                        require,
+                        allow_running,
+                        shape,
+                        &leases,
+                    )?
                 };
                 if let Some(reservations) = reserved {
-                    let demand = if require { shape.unwrap_or(result.shape) } else { Shape::default() };
+                    let demand = if require && !allow_running {
+                        shape.unwrap_or(result.shape)
+                    } else {
+                        Shape::default()
+                    };
                     host.capacity.admit_request(&result, demand, reservations)?;
                 }
                 Ok(result)
@@ -618,7 +728,7 @@ impl ProviderSlot {
 
     fn call(&self, action: &str, request: &Value, dependencies: &Value) -> Result<Value, Rejected> {
         match action {
-            "capabilities" => {
+            "capabilities" | "image-budget" => {
                 if let Worker::Linux(host) = &self.worker {
                     host.verify_recipe()?
                 }
@@ -626,13 +736,21 @@ impl ProviderSlot {
                 if let Worker::Linux(host) = &self.worker
                     && matches!(host.mode, LinuxMode::Dynamic(_))
                 {
-                    host.capacity.remaining(&mut result, reservations(request)?)?;
+                    host.capacity
+                        .remaining(&mut result, reservations(request)?)?;
+                }
+                if action == "image-budget" {
+                    let held = reservations(request)?[1]
+                        .checked_mul(crate::capacity::MIB)
+                        .and_then(|bytes| bytes.checked_add(result.pending_bytes))
+                        .ok_or_else(unavailable)?;
+                    return Ok(json!({"disk_mib":result.shape.disk_mib, "held_bytes":held}));
                 }
                 Ok(self.offers(result.shape))
             }
             "held-capacity" => match &self.worker {
                 Worker::Linux(host) if host.capacity.pool.is_some() => {
-                    host.capacity.observe_held(&host.api)
+                    host.capacity.observe_held(&host.api, host.scope()?)
                 }
                 _ => Err(unknown_action()),
             },
@@ -645,6 +763,17 @@ impl ProviderSlot {
             }
             "reservation-capacity" => {
                 let active = request["active"] == true;
+                if active
+                    && matches!(&self.worker, Worker::Tart(tart) if tart.contract == Contract::Physical)
+                {
+                    // This exclusive workspace cannot measure the active
+                    // lease's remaining writes or startup demand separately.
+                    return Err(Rejected::new(
+                        "apple_slot_occupied",
+                        "An active lease holds this Apple workspace. Its remaining commitments cannot be measured.",
+                        409,
+                    ));
+                }
                 self.observe(active, active, None, Some(reservations(request)?), request)?;
                 Ok(json!(true))
             }
@@ -672,7 +801,7 @@ impl ProviderSlot {
                     "memory":measured.memory,"storage":measured.storage}),
                 )
             }
-            "custom-install" | "custom-remove" | "custom-list" => {
+            "custom-install" | "custom-remove" | "custom-list" | "custom-fence" => {
                 let Worker::Linux(host) = &self.worker else {
                     return Err(unknown_action());
                 };
@@ -717,17 +846,28 @@ impl ProviderSlot {
 
 /// Account for every sibling before measuring the host, including growth
 /// already dispatched but not yet confirmed by the guest.
-pub(crate) fn commitments(default: Shape, request: &Value) -> Result<BTreeMap<String, Commitment>, Rejected> {
+pub(crate) fn commitments(
+    default: Shape,
+    request: &Value,
+) -> Result<BTreeMap<String, Commitment>, Rejected> {
     let mut leases = BTreeMap::new();
     let Some(rows) = request["host_leases"].as_object() else {
         return Ok(leases);
     };
     for (guest, row) in rows {
-        let shape = lease_shape(default, row).for_request(&row["requirements"])?;
-        let disk = shape.disk_mib.max(row["allocated_disk_mib"].as_i64().unwrap_or_default());
+        let shape = lease_shape(default, row).recorded(row)?;
+        let disk = shape
+            .disk_mib
+            .max(row["allocated_disk_mib"].as_i64().unwrap_or_default());
         let pending_growth_mib = match &row["pending_disk_mib"] {
             Value::Null if row["phase"] != "resizing-active" => 0,
-            target => target.as_i64().filter(|size| *size >= disk).ok_or_else(unavailable)? - disk,
+            target => {
+                target
+                    .as_i64()
+                    .filter(|size| *size >= disk)
+                    .ok_or_else(unavailable)?
+                    - disk
+            }
         };
         // A released lease never starts again. Until its disk is deleted it
         // holds only storage; a guest still shutting down is counted from
@@ -749,7 +889,6 @@ pub(crate) fn commitments(default: Shape, request: &Value) -> Result<BTreeMap<St
     Ok(leases)
 }
 
-
 pub(crate) fn admit_growth(
     capacity: &Capacity,
     default: Shape,
@@ -758,7 +897,10 @@ pub(crate) fn admit_growth(
     observe: impl FnOnce(Shape, &BTreeMap<String, Commitment>) -> Result<Observation, Rejected>,
 ) -> Result<(), Rejected> {
     let leases = commitments(default, request)?;
-    let grow = Shape { disk_mib: delta, ..Default::default() };
+    let grow = Shape {
+        disk_mib: delta,
+        ..Default::default()
+    };
     let [_, storage] = reservations(request)?;
     let measured = observe(grow, &leases)?;
     capacity.admit_request(&measured, grow, [0, storage])
@@ -871,7 +1013,20 @@ impl Linux {
         let digest = request["sha256"]
             .as_str()
             .filter(|digest| crate::custom_images::sha256(digest));
+        let fenced = || {
+            let reply =
+                scope.image_helper(&["custom-fence"], None, std::time::Duration::from_secs(60))?;
+            let ticket = uuid_field(&reply["ticket"])
+                .ok_or_else(unavailable)?
+                .to_owned();
+            let held = reply["templates"]
+                .as_array()
+                .ok_or_else(unavailable)?
+                .clone();
+            Ok::<_, Rejected>((ticket, Value::Array(held)))
+        };
         match (action, digest) {
+            ("custom-fence", None) => Ok(fenced()?.1),
             ("custom-install", Some(digest)) => {
                 let display = request["display"]
                     .as_str()
@@ -879,19 +1034,40 @@ impl Linux {
                     .ok_or_else(invalid)?;
                 // A template already built for this digest is reused without
                 // sending the image again.
-                let held = scope.image_helper(&["custom-list"], None, std::time::Duration::from_secs(60))?;
-                let reply = match held
-                    .as_array()
-                    .and_then(|templates| templates.iter().find(|template| template["sha256"] == digest))
-                {
+                let (ticket, held) = fenced()?;
+                let reply = match held.as_array().and_then(|templates| {
+                    templates
+                        .iter()
+                        .find(|template| template["sha256"] == digest)
+                }) {
                     Some(template) => template.clone(),
                     None => {
-                        let file = std::fs::File::open(request["path"].as_str().ok_or_else(invalid)?)
-                            .map_err(|_| unavailable())?;
-                        let budget = request["budget"].as_i64().filter(|size| *size > 0)
-                            .ok_or_else(|| Rejected::new("host_storage_headroom", "No space for an image template.", 409))?;
+                        let file =
+                            std::fs::File::open(request["path"].as_str().ok_or_else(invalid)?)
+                                .map_err(|_| unavailable())?;
+                        let budget = request["budget"]
+                            .as_i64()
+                            .filter(|size| *size > 0)
+                            .ok_or_else(|| {
+                                Rejected::new(
+                                    "host_storage_headroom",
+                                    "No space for an image template.",
+                                    409,
+                                )
+                            })?;
+                        let held = request["held"]
+                            .as_i64()
+                            .filter(|n| *n >= 0)
+                            .ok_or_else(unavailable)?;
                         scope.image_helper(
-                            &["custom-install", digest, display, &budget.to_string()],
+                            &[
+                                "custom-install",
+                                digest,
+                                display,
+                                &budget.to_string(),
+                                &held.to_string(),
+                                &ticket,
+                            ],
                             Some(&file),
                             std::time::Duration::from_secs(3600),
                         )?
@@ -900,12 +1076,11 @@ impl Linux {
                 let mut pin = reply.clone();
                 pin["sha256"] = json!(digest);
                 pin["readiness"] = json!("ssh");
-                let pin = crate::custom_images::template_pin(
-                    &pin,
-                    (custom.first, custom.last),
-                )?;
-                Ok(json!({"template_id":pin["template_id"],"template_name":pin["template_name"],
-                    "template_uuid":pin["template_uuid"],"disk_mib":pin["disk_mib"]}))
+                let pin = crate::custom_images::template_pin(&pin, (custom.first, custom.last))?;
+                Ok(
+                    json!({"template_id":pin["template_id"],"template_name":pin["template_name"],
+                    "template_uuid":pin["template_uuid"],"disk_mib":pin["disk_mib"]}),
+                )
             }
             ("custom-remove", Some(digest)) => {
                 let reply = scope.image_helper(
@@ -989,13 +1164,10 @@ impl Linux {
                 409,
             ));
         }
-        let current = scope.default.for_request(&request["requirements"])?;
+        let current = scope.default.recorded(request)?;
         let requested = request["target_disk_mib"]
             .as_i64()
-            .filter(|size| {
-                *size >= current.disk_mib
-                    && size % 1024 == 0
-            })
+            .filter(|size| *size >= current.disk_mib && size % 1024 == 0)
             .ok_or_else(|| {
                 Rejected::new(
                     "invalid_resize",
@@ -1142,12 +1314,7 @@ impl Linux {
                     }
                     "resizing" => {
                         let scope = self.dynamic(request)?;
-                        scope.resize(
-                            api,
-                            id,
-                            &request["pins"],
-                            scope.default.for_request(&request["requirements"])?,
-                        )?
+                        scope.resize(api, id, &request["pins"], scope.default.recorded(request)?)?
                     }
                     _ => return Err(unknown_action()),
                 };
@@ -1183,7 +1350,7 @@ impl Linux {
             }
             "shape" | "verify-shape" => {
                 let scope = self.dynamic(request)?;
-                let shape = scope.default.for_request(&request["requirements"])?;
+                let shape = scope.default.recorded(request)?;
                 if action == "verify-shape" {
                     scope.verify_shape(api, id, &request["pins"], shape)?;
                     Ok(json!(true))
@@ -1224,14 +1391,26 @@ impl Linux {
                 if delta > 0 && self.capacity.pool.is_some() {
                     // This target is not in the ledger until preflight succeeds.
                     // Charge the new delta as a request, not a replacement disk.
-                    admit_growth(&self.capacity, scope.default, request, delta, |grow, leases| {
-                        self.capacity.observe_pool(api, &scope, Some(grow), leases)
-                    })?;
+                    admit_growth(
+                        &self.capacity,
+                        scope.default,
+                        request,
+                        delta,
+                        |grow, leases| self.capacity.observe_pool(api, &scope, Some(grow), leases),
+                    )?;
                 } else if delta > 0 {
                     let [_, storage] = reservations(request)?;
                     let storage = storage.checked_add(delta).ok_or_else(unavailable)?;
-                    let measured = self.capacity.observe(api, self.pool(), false, true, None)?;
-                    self.capacity.admit_request(&measured, Shape::default(), [0, storage])?;
+                    let measured = self.capacity.observe(
+                        api,
+                        self.pool(),
+                        false,
+                        true,
+                        None,
+                        &BTreeMap::new(),
+                    )?;
+                    self.capacity
+                        .admit_request(&measured, Shape::default(), [0, storage])?;
                 }
                 Ok(json!({"current_disk_mib":current.disk_mib,
                           "prior_tasks":api.recent_tasks(&api.guest_id, TaskKind::Resize)?}))
@@ -1305,7 +1484,7 @@ fn apple(tart: &Tart, action: &str, id: &str, request: &Value) -> Result<Value, 
     match action {
         "clone" => {
             tart.idle()?;
-            let task = tart.call("dispatch", json!({"lease":id,"operation":"clone","requirements":request["requirements"]}))?;
+            let task = tart.clone_task(id, &request["requirements"])?;
             if !task
                 .as_str()
                 .is_some_and(|task| tart.task_matches(task, "cloning", id))
@@ -1425,13 +1604,40 @@ mod tests {
     fn a_custom_image_pool_keeps_its_top_ids_for_templates() {
         let pool = json!({"guest_ids":{"first":3572,"last":3575},
             "dynamic":{"custom_images":{"templates":2,"max_disk_mib":40960}}});
-        assert_eq!(pool_slots(&pool).unwrap(), vec![3572, 3573]);
-        assert_eq!(pool_slots(&json!({"guest_ids":{"first":3570,"last":3571}})).unwrap(), vec![3570, 3571]);
+        assert_eq!(pool_slots(&pool).unwrap(), 3572..=3573);
+        assert_eq!(
+            pool_slots(&json!({"guest_ids":{"first":3570,"last":3571}})).unwrap(),
+            3570..=3571
+        );
         for templates in [0, 4] {
             let mut full = pool.clone();
             full["dynamic"]["custom_images"]["templates"] = json!(templates);
             assert!(pool_slots(&full).is_err(), "{templates}");
         }
+    }
+
+    #[test]
+    fn changing_slot_or_protocol_does_not_create_a_second_apple_host() {
+        let old = json!({"tart":{"identity":"a".repeat(32),"url":"http://127.0.0.1:8081"}});
+        let mut new = old.clone();
+        new["tart"]["capacity_version"] = json!(2);
+        new["tart"]["url"] = json!("http://127.0.0.1:8082");
+        assert!(super::unique_workers([&old, &new].into_iter()).is_err());
+        new["tart"]["identity"] = json!("b".repeat(32));
+        assert!(super::unique_workers([&old, &new].into_iter()).is_ok());
+        new["tart"]["url"] = old["tart"]["url"].clone();
+        assert!(super::unique_workers([&old, &new].into_iter()).is_err());
+    }
+
+    #[test]
+    fn large_ranges_are_compact_before_provider_binding() {
+        let range = pool("a", 1000, 999_999_999, 999);
+        assert_eq!(pool_slots(&range).unwrap(), 1000..=999_999_999);
+        let pools = json!({"large": range});
+        let groups = host_groups(pools.as_object().unwrap()).unwrap();
+        assert!(groups["a"].contains("999999999") && !groups["a"].contains("999"));
+        assert!(super::bindings_fit(u64::MAX, 0).is_err());
+        assert!(super::bindings_fit(65, 0).is_ok());
     }
 
     #[test]
@@ -1455,7 +1661,8 @@ mod tests {
         assert!(host_groups(different.as_object().unwrap()).is_err());
         let inside = json!({"debian":pool("a",3500,3531,3499),"cachy":pool("a",3532,3563,3510)});
         assert!(host_groups(inside.as_object().unwrap()).is_err());
-        let overlapping = json!({"debian":pool("a",3500,3531,3499),"cachy":pool("a",3531,3563,3498)});
+        let overlapping =
+            json!({"debian":pool("a",3500,3531,3499),"cachy":pool("a",3531,3563,3498)});
         assert!(host_groups(overlapping.as_object().unwrap()).is_err());
     }
 

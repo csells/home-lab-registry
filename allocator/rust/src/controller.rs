@@ -21,6 +21,7 @@ use crate::{
 type Generation = Box<dyn FnMut() -> Result<String, Rejected> + Send>;
 
 mod image_registry;
+pub(crate) use image_registry::Partial;
 pub use image_registry::run_image_job;
 
 pub struct Controller {
@@ -135,7 +136,7 @@ fn allocation_requirements(row: &Value) -> Result<Value, Rejected> {
 pub(crate) fn provider_shape(row: &Value, action: &str) -> Result<Value, Rejected> {
     Ok(
         json!({"action":action,"slot_id":text(row,"slot_id")?,"lease":text(row,"id")?,
-        "phase":text(row,"phase")?,"pins":stored(&row["dynamic_guest"])?,"generation":row["generation"],
+        "phase":text(row,"phase")?,"request_sized":row["request_sized"],"pins":stored(&row["dynamic_guest"])?,"generation":row["generation"],
         "task":row["upstream"],"requirements":allocation_requirements(row)?,
         "target_disk_mib":row["pending_disk_mib"],"image_template":stored(&row["image_template"])?}),
     )
@@ -196,6 +197,9 @@ impl Controller {
         ledger.migrate()?;
         let slots = provider.slots()?;
         let unbound = collect_unbound(ledger.connection(), &slots)?;
+        if let Some(store) = &images {
+            store.recover(ledger.connection())?;
+        }
         for (id, slot) in unbound {
             // A host pool checks each guest ID is free before every clone and
             // skips an occupied one, so a guest someone else placed in its
@@ -360,13 +364,18 @@ impl Controller {
                     continue;
                 }
                 pools.insert(pool.clone());
-                let leased = same_pool(&self.slots, id).iter().filter(|other| busy.contains(*other)).count();
+                let leased = same_pool(&self.slots, id)
+                    .iter()
+                    .filter(|other| busy.contains(*other))
+                    .count();
                 if self.check_import(id).is_err() {
                     slots.push(json!({"id":pool,"admission":"image_import_in_progress"}));
                     continue;
                 }
-                let observation = self.provider.call(json!({"action":"capabilities","slot_id":id,"reservations":self.totals(id)?,
-                    "host_leases":self.host_leases(id)?}));
+                let observation = self.provider.call(
+                    json!({"action":"capabilities","slot_id":id,"reservations":self.totals(id)?,
+                    "host_leases":self.host_leases(id)?}),
+                );
                 match observation {
                     Ok(mut value) if value.is_object() => {
                         value["dependencies"] = json!(names);
@@ -379,7 +388,7 @@ impl Controller {
             }
             let observation = self
                 .provider
-                .call(json!({"action":"capabilities","slot_id":id,"reservations":self.totals(id)?}));
+                .call(json!({"action":"capabilities","slot_id":id,"reservations":self.totals(id)?,"host_leases":self.host_leases(id)?}));
 
             match observation {
                 Ok(mut value) if value.is_object() => {
@@ -428,14 +437,18 @@ impl Controller {
             .collect::<Result<_, _>>()?)
     }
 
-    /// Open capacity reservations on the slot's host. Slots of one host pool
-    /// share its capacity, so their reservations are summed.
     pub(crate) fn check_import(&self, slot: &str) -> Result<(), Rejected> {
-        if let Some(node) = self.images.as_ref().and_then(|store| store.importing_node.as_ref())
-            && self.slots.get(slot).is_some_and(|bound| &bound.node == node)
-        {
-            return Err(Rejected::new("image_import_in_progress",
-                "A template import is writing to this pool. Retry when its size is verified.", 409));
+        let node = &self.slots.get(slot).ok_or_else(unavailable)?.node;
+        if self.database().query_row(
+            "SELECT EXISTS(SELECT 1 FROM image_import WHERE node=?)",
+            [node],
+            |row| row.get::<_, bool>(0),
+        )? {
+            return Err(Rejected::new(
+                "image_import_in_progress",
+                "A template import is writing to this pool. Retry when its size is verified.",
+                409,
+            ));
         }
         Ok(())
     }
@@ -478,14 +491,18 @@ impl Controller {
     /// so the provider can count what each holds before the host shows it.
     pub(crate) fn host_leases(&self, slot: &str) -> Result<Value, Rejected> {
         let mut leases = serde_json::Map::new();
-        if self.slots.get(slot).and_then(|bound| bound.pool.as_ref()).is_none() {
+        if self
+            .slots
+            .get(slot)
+            .is_none_or(|bound| bound.kind != ProviderKind::Dynamic)
+        {
             return Ok(Value::Object(leases));
         }
         for id in self.host_slots(slot) {
             let row: Option<Value> = self
                 .database()
                 .query_row(
-                    "SELECT requirements,allocated_disk_mib,pending_disk_mib,phase,image_template FROM lease
+                    "SELECT requirements,allocated_disk_mib,pending_disk_mib,phase,image_template,request_sized FROM lease
                     WHERE slot_id=? AND phase!='released'",
                     [&id],
                     |row| {
@@ -493,7 +510,7 @@ impl Controller {
                             "allocated_disk_mib":row.get::<_, Option<i64>>(1)?,
                             "pending_disk_mib":row.get::<_, Option<i64>>(2)?,
                             "phase":row.get::<_, String>(3)?,
-                            "image_template":row.get::<_, Option<String>>(4)?}))
+                            "request_sized":row.get::<_,i64>(5)?, "image_template":row.get::<_, Option<String>>(4)?}))
                     },
                 )
                 .optional()?;
@@ -671,7 +688,7 @@ impl Controller {
         let prior = serde_json::to_string(&prepared.prior_tasks).map_err(|_| invalid_data())?;
         self.ledger.mutate(|tx|{
             tx.execute("INSERT INTO lease (id,request_key,task,initial_seconds,phase,deadline,prior_tasks,owner,ssh_key,
-                reclaim_on_expiry,requirements,generation,slot_id,recipe,image,image_template) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                reclaim_on_expiry,requirements,generation,slot_id,recipe,image,image_template,request_sized) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,1)",
                 params![assigned,key,request.task,request.seconds as i64,prepared.phase,requested_at+request.seconds as f64,
                     prior,owner,request.ssh_key,1,required.to_string(),prepared.generation,slot,recipe,image_name,image_template])?;
             Ok(())
@@ -1135,6 +1152,7 @@ impl Controller {
             "checkpoint",
             "dynamic_guest",
             "dynamic_host_key",
+            "request_sized",
             "image_template",
         ] {
             result.remove(key);
@@ -1442,6 +1460,37 @@ mod tests {
             kind: ProviderKind::Dynamic,
             pool: pool.map(str::to_owned),
         }
+    }
+
+    #[test]
+    fn apple_mode_changes_require_an_idle_host_and_a_fresh_slot_binding() {
+        let db = rusqlite::Connection::open_in_memory().unwrap();
+        db.execute_batch(
+            "CREATE TABLE slot_binding(id,identity);
+            CREATE TABLE lease(slot_id,phase,hold_mode);
+            CREATE TABLE capacity_reservation(slot_id,released_at);
+            INSERT INTO slot_binding VALUES ('old','fixed');",
+        )
+        .unwrap();
+        let mut apple = slot("a", None, "apple-workspace");
+        apple.kind = ProviderKind::Tart;
+        apple.identity = "physical".into();
+        let rebound = BTreeMap::from([("old".into(), apple.clone())]);
+        let moved = BTreeMap::from([("new".into(), apple)]);
+        assert!(super::collect_unbound(&db, &rebound).is_err());
+        for phase in ["ready", "stopping", "deleting", "cloning"] {
+            db.execute("INSERT INTO lease VALUES ('old',?,'running')", [phase])
+                .unwrap();
+            assert!(super::collect_unbound(&db, &moved).is_err());
+            db.execute("UPDATE lease SET phase='released',hold_mode=NULL", [])
+                .unwrap();
+        }
+        db.execute("INSERT INTO capacity_reservation VALUES ('old',NULL)", [])
+            .unwrap();
+        assert!(super::collect_unbound(&db, &moved).is_err());
+        db.execute("UPDATE capacity_reservation SET released_at=1", [])
+            .unwrap();
+        assert_eq!(super::collect_unbound(&db, &moved).unwrap().len(), 1);
     }
 
     #[test]

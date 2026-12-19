@@ -17,7 +17,11 @@ pub(crate) const MIB: i64 = 1024 * 1024;
 pub(crate) fn image_room(path: &std::path::Path) -> Result<u64, Rejected> {
     let available = crate::tart_worker::available_bytes(path).map_err(|_| unverified())?;
     if available <= 0 {
-        return Err(Rejected::new("image_storage_exhausted", "The image store is full.", 409));
+        return Err(Rejected::new(
+            "image_storage_exhausted",
+            "The image store is full.",
+            409,
+        ));
     }
     Ok(available as u64)
 }
@@ -31,9 +35,14 @@ pub(crate) fn write_image_chunk(
     static WRITER: std::sync::Mutex<()> = std::sync::Mutex::new(());
     let _writer = WRITER.lock().map_err(|_| unverified())?;
     if data.len() as u64 > image_room(path)? {
-        return Err(Rejected::new("image_storage_exhausted", "Insufficient free space for the image.", 413));
+        return Err(Rejected::new(
+            "image_storage_exhausted",
+            "Insufficient free space for the image.",
+            413,
+        ));
     }
-    file.write_all(data).map_err(|_| Rejected::new("image_store_failed", "The image could not be stored.", 503))
+    file.write_all(data)
+        .map_err(|_| Rejected::new("image_store_failed", "The image could not be stored.", 503))
 }
 
 pub(crate) struct Capacity {
@@ -47,7 +56,41 @@ pub(crate) struct Capacity {
 pub(crate) struct HostPool {
     /// Every guest ID the pool may assign. Their resources are counted from
     /// the ledger and the live host, whichever is larger.
-    pub guests: BTreeSet<String>,
+    pub guests: std::sync::Arc<GuestRanges>,
+}
+
+/// Inclusive ranges shared by all slots on a node. Validating a mistyped
+/// endpoint must not allocate a set with one entry per guest.
+#[derive(Default)]
+pub(crate) struct GuestRanges(BTreeMap<u64, u64>);
+
+impl GuestRanges {
+    pub fn insert(&mut self, first: u64, last: u64) -> bool {
+        if self
+            .0
+            .range(..=last)
+            .next_back()
+            .is_some_and(|(_, end)| *end >= first)
+        {
+            return false;
+        }
+        self.0.insert(first, last);
+        true
+    }
+
+    pub fn contains(&self, id: &str) -> bool {
+        id.parse::<u64>().is_ok_and(|id| {
+            self.0
+                .range(..=id)
+                .next_back()
+                .is_some_and(|(_, end)| *end >= id)
+        })
+    }
+
+    #[cfg(test)]
+    pub fn len(&self) -> u64 {
+        self.0.iter().map(|(first, last)| last - first + 1).sum()
+    }
 }
 
 /// Resources a lease holds on its host, from the ledger.
@@ -63,6 +106,7 @@ pub(crate) struct Observation {
     pub shape: Shape,
     pub memory: i64,
     pub storage: i64,
+    pub pending_bytes: i64,
 }
 
 fn unverified() -> Rejected {
@@ -84,11 +128,16 @@ fn unverified_because(cause: impl std::fmt::Display) -> Rejected {
 }
 
 fn nonnegative(value: &Value) -> Result<i64, Rejected> {
-    value.as_i64().filter(|value| *value >= 0).ok_or_else(unverified)
+    value
+        .as_i64()
+        .filter(|value| *value >= 0)
+        .ok_or_else(unverified)
 }
 
 fn bytes(mib: i64) -> Result<i64, Rejected> {
-    mib.checked_mul(MIB).filter(|value| *value >= 0).ok_or_else(unverified)
+    mib.checked_mul(MIB)
+        .filter(|value| *value >= 0)
+        .ok_or_else(unverified)
 }
 
 /// Available already excludes resident pages. Count only the portion a VM
@@ -98,20 +147,32 @@ fn memory_available(
     total: i64,
     free: i64,
     guests: &BTreeMap<String, Value>,
+    protected: &BTreeSet<String>,
     leases: &BTreeMap<String, Commitment>,
 ) -> Result<i64, Rejected> {
-    if free > total { return Err(unverified()); }
+    if free > total {
+        return Err(unverified());
+    }
     let mut committed = 0_i64;
     let mut outstanding = 0_i64;
     let mut charge = |limit: i64, used: i64| {
         committed = committed.checked_add(limit).ok_or_else(unverified)?;
-        outstanding = outstanding.checked_add(limit - used).ok_or_else(unverified)?;
+        outstanding = outstanding
+            .checked_add(limit - used)
+            .ok_or_else(unverified)?;
         Ok::<(), Rejected>(())
     };
     for (id, guest) in guests {
         let held = bytes(leases.get(id).map_or(0, |lease| lease.memory_mib))?;
         if guest["status"] != "running" {
-            charge(held, 0)?;
+            // A protected guest has an explicit restart obligation. It may
+            // claim its configured memory even while stopped for maintenance.
+            let restart = if protected.contains(id) && !truthy(&guest["template"]) {
+                positive(&guest["maxmem"])?
+            } else {
+                0
+            };
+            charge(held.max(restart), 0)?;
             continue;
         }
         let used = nonnegative(&guest["mem"])?;
@@ -120,7 +181,9 @@ fn memory_available(
             Some("qemu") => positive(&guest["maxmem"])?.max(held),
             _ => return Err(unverified()),
         };
-        if used > limit || used > total { return Err(unverified()); }
+        if used > limit || used > total {
+            return Err(unverified());
+        }
         charge(limit, used)?;
     }
     for (id, lease) in leases {
@@ -133,9 +196,14 @@ fn memory_available(
 
 fn check_cpu(node: &str, threads: i64, request: Shape) -> Result<(), Rejected> {
     if request.vcpus > threads {
-        return Err(Rejected::new("host_cpu", format!(
-            "{node} has {threads} hardware threads. The request asks for {} vCPUs.", request.vcpus
-        ), 409));
+        return Err(Rejected::new(
+            "host_cpu",
+            format!(
+                "{node} has {threads} hardware threads. The request asks for {} vCPUs.",
+                request.vcpus
+            ),
+            409,
+        ));
     }
     Ok(())
 }
@@ -154,17 +222,40 @@ fn storage_available(scope: &DynamicScope, node: &str, store: &Value) -> Result<
     if available > positive(&store["total"])? || store["type"] != scope.storage_type {
         return Err(unverified());
     }
-    if store["type"] == "dir" { return Ok(available); }
-    let report = scope.helper_reply(&["inventory", "capacity"])
-        .map_err(|_| unverified_because(format!("{node} could not verify writable pool data and metadata")))?;
-    if report["node"] != node || report["storage"] != scope.storage || report["type"] != store["type"] {
+    if store["type"] == "dir" {
+        return Ok(available);
+    }
+    let report = scope
+        .helper_reply(&["inventory", "capacity"])
+        .map_err(|_| {
+            unverified_because(format!(
+                "{node} could not verify writable pool data and metadata"
+            ))
+        })?;
+    verified_capacity(node, &scope.storage, store, &report)
+}
+
+fn verified_capacity(
+    node: &str,
+    storage: &str,
+    store: &Value,
+    report: &Value,
+) -> Result<i64, Rejected> {
+    if report["node"] != node || report["storage"] != storage || report["type"] != store["type"] {
         return Err(unverified());
     }
     if store["type"] == "lvmthin"
-        && nonnegative(&report["metadata_free"])? <= nonnegative(&report["metadata_low"])? {
-        return Err(unverified_because("thin metadata reached the kernel low watermark"));
+        && nonnegative(&report["metadata_free"])? <= nonnegative(&report["metadata_low"])?
+    {
+        return Err(unverified_because(
+            "thin metadata reached the kernel low watermark",
+        ));
     }
-    Ok(available.min(nonnegative(&report["available"])?))
+    let observed = nonnegative(&report["available"])?;
+    if observed > positive(&report["total"])? {
+        return Err(unverified());
+    }
+    Ok(nonnegative(&store["avail"])?.min(observed))
 }
 
 impl Capacity {
@@ -195,7 +286,7 @@ impl Capacity {
     }
 
     /// Enables multi-lease admission for the guest IDs of one host pool.
-    pub fn enable_pool(&mut self, guests: BTreeSet<String>) -> Result<(), Rejected> {
+    pub fn enable_pool(&mut self, guests: std::sync::Arc<GuestRanges>) -> Result<(), Rejected> {
         let invalid = || {
             Rejected::new(
                 "provider_configuration_invalid",
@@ -203,18 +294,26 @@ impl Capacity {
                 503,
             )
         };
-        if guests.is_empty() || guests.iter().any(|id| self.protected.contains(id)) {
+        if guests.0.is_empty() || self.protected.iter().any(|id| guests.contains(id)) {
             return Err(invalid());
         }
-        self.pool = Some(HostPool {
-            guests,
-        });
+        self.pool = Some(HostPool { guests });
         Ok(())
     }
 
-    pub fn remaining(&self, seen: &mut Observation, reservations: [i64; 2]) -> Result<(), Rejected> {
-        seen.memory = seen.memory.checked_sub(bytes(reservations[0])?).ok_or_else(unverified)?;
-        seen.storage = seen.storage.checked_sub(bytes(reservations[1])?).ok_or_else(unverified)?;
+    pub fn remaining(
+        &self,
+        seen: &mut Observation,
+        reservations: [i64; 2],
+    ) -> Result<(), Rejected> {
+        seen.memory = seen
+            .memory
+            .checked_sub(bytes(reservations[0])?)
+            .ok_or_else(unverified)?;
+        seen.storage = seen
+            .storage
+            .checked_sub(bytes(reservations[1])?)
+            .ok_or_else(unverified)?;
         seen.shape.memory_mib = seen.memory.max(0) / MIB;
         seen.shape.disk_mib = seen.storage.max(0) / MIB / 1024 * 1024;
         Ok(())
@@ -229,15 +328,35 @@ impl Capacity {
         reservations: [i64; 2],
     ) -> Result<(), Rejected> {
         for (after, reserve, needed, label, code) in [
-            (seen.memory, reservations[0], request.memory_mib, "memory", "host_memory_headroom"),
-            (seen.storage, reservations[1], request.disk_mib, "disk", "host_storage_headroom"),
+            (
+                seen.memory,
+                reservations[0],
+                request.memory_mib,
+                "memory",
+                "host_memory_headroom",
+            ),
+            (
+                seen.storage,
+                reservations[1],
+                request.disk_mib,
+                "disk",
+                "host_storage_headroom",
+            ),
         ] {
             if (needed > 0 || reserve > 0) && after < bytes(reserve)? {
-                let before = after.checked_add(bytes(needed)?).ok_or_else(unverified)?.max(0) / MIB;
+                let before = after
+                    .checked_add(bytes(needed)?)
+                    .ok_or_else(unverified)?
+                    .max(0)
+                    / MIB;
                 let node = &self.node;
-                return Err(Rejected::new(code, format!(
-                    "{node} has {before} MiB of {label} free. Reservations hold {reserve} MiB. The request needs {needed} MiB."
-                ), 409));
+                return Err(Rejected::new(
+                    code,
+                    format!(
+                        "{node} has {before} MiB of {label} free. Reservations hold {reserve} MiB. The request needs {needed} MiB."
+                    ),
+                    409,
+                ));
             }
         }
         Ok(())
@@ -250,11 +369,9 @@ impl Capacity {
         require_slot: bool,
         allow_running: bool,
         requested: Option<Shape>,
+        leases: &BTreeMap<String, Commitment>,
     ) -> Result<Observation, Rejected> {
         let node = format!("/nodes/{}", api.node);
-        let facts = api
-            .audit(&format!("{node}/status"))
-            .map_err(|_| unverified())?;
         let rows = as_list(
             api.audit("/cluster/resources?type=vm")
                 .map_err(|_| unverified())?,
@@ -279,7 +396,6 @@ impl Capacity {
             return Err(unverified());
         }
         let slot = guests.get(&api.guest_id);
-        let threads = positive(&facts["cpuinfo"]["cpus"])?;
         let (dynamic, admission, available) = match kind {
             Pool::Dynamic(scope) => {
                 if let Some(slot) = slot {
@@ -293,7 +409,11 @@ impl Capacity {
                 }
                 scope.preflight_storage(&store)?;
                 let admission = requested.unwrap_or(scope.default);
-                (true, admission, storage_available(scope, &api.node, &store)?)
+                (
+                    true,
+                    admission,
+                    storage_available(scope, &api.node, &store)?,
+                )
             }
             Pool::Fixed(pin) => {
                 let slot = slot.ok_or_else(unverified)?;
@@ -311,6 +431,10 @@ impl Capacity {
                 (false, shape, nonnegative(&store["avail"])?)
             }
         };
+        let facts = api
+            .audit(&format!("{node}/status"))
+            .map_err(|_| unverified())?;
+        let threads = positive(&facts["cpuinfo"]["cpus"])?;
         let total = positive(&facts["memory"]["total"])?;
         let free = nonnegative(&facts["memory"]["available"])?;
         if free > total
@@ -320,18 +444,58 @@ impl Capacity {
         {
             return Err(unverified());
         }
-        if available > positive(&store["total"])? { return Err(unverified()); }
-        let memory = memory_available(total, free, &guests, &BTreeMap::new())?;
-        if require_slot { check_cpu(&api.node, threads, admission)?; }
+        if available > positive(&store["total"])? {
+            return Err(unverified());
+        }
+        let memory = memory_available(total, free, &guests, &self.protected, leases)?;
+        let active = leases.get(&api.guest_id);
+        if require_slot && active.is_none() {
+            check_cpu(&api.node, threads, admission)?;
+        }
+        let disk = if let Some(lease) = active {
+            let placed = if let Some(guest) = slot {
+                if guest["lock"] == "clone" {
+                    0
+                } else {
+                    let config = api.audit(&format!("{node}/qemu/{}/config", api.guest_id))?;
+                    crate::proxmox_dynamic::disk_mib(&config)?
+                }
+            } else {
+                0
+            };
+            bytes(
+                (lease.disk_mib - placed)
+                    .max(0)
+                    .checked_add(lease.pending_growth_mib)
+                    .ok_or_else(unverified)?,
+            )?
+        } else if require_slot {
+            bytes(admission.disk_mib)?
+        } else {
+            0
+        };
         let shape = if dynamic && requested.is_none() {
-            Shape { vcpus: threads, memory_mib: memory.max(0) / MIB,
-                disk_mib: available / MIB / 1024 * 1024 }
-        } else { admission };
-        let starting = require_slot && slot.is_none_or(|row| row["status"] == "stopped");
+            Shape {
+                vcpus: threads,
+                memory_mib: memory.max(0) / MIB,
+                disk_mib: available / MIB / 1024 * 1024,
+            }
+        } else {
+            admission
+        };
+        let starting =
+            require_slot && active.is_none() && slot.is_none_or(|row| row["status"] == "stopped");
         Ok(Observation {
             shape,
-            memory: memory.checked_sub(if starting { bytes(admission.memory_mib)? } else { 0 }).ok_or_else(unverified)?,
-            storage: available - if require_slot { bytes(admission.disk_mib)? } else { 0 },
+            memory: memory
+                .checked_sub(if starting {
+                    bytes(admission.memory_mib)?
+                } else {
+                    0
+                })
+                .ok_or_else(unverified)?,
+            pending_bytes: 0,
+            storage: available - disk,
         })
     }
 }
@@ -406,12 +570,15 @@ pub(crate) fn configured_volumes(
                 .find_map(|part| part.strip_prefix("size="))
                 .map(|size| {
                     disk_size(size).ok_or_else(|| {
-                        unverified_because(format!("guest {id} on {node} has disk size {size:?} in an unknown unit"))
+                        unverified_because(format!(
+                            "guest {id} on {node} has disk size {size:?} in an unknown unit"
+                        ))
                     })
                 })
                 .transpose()?
                 .unwrap_or(0);
-            volumes.push(json!({"volid":volume,"vmid":id,"size":size,"created":created,"device":key}));
+            volumes
+                .push(json!({"volid":volume,"vmid":id,"size":size,"created":created,"device":key}));
         }
     }
     Ok(volumes)
@@ -429,9 +596,6 @@ impl Capacity {
         leases: &BTreeMap<String, Commitment>,
     ) -> Result<Observation, Rejected> {
         let node = format!("/nodes/{}", api.node);
-        let facts = api
-            .audit(&format!("{node}/status"))
-            .map_err(|_| unverified_because(format!("{} did not report its status", api.node)))?;
         let rows = as_list(
             api.audit("/cluster/resources?type=vm")
                 .map_err(|_| unverified_because("the guest inventory could not be read"))?,
@@ -440,27 +604,43 @@ impl Capacity {
         let mut store = api
             .audit(&format!("{node}/storage/{}/status", escape(&self.storage)))
             .map_err(|_| {
-                unverified_because(format!("{} did not report storage {}", api.node, self.storage))
+                unverified_because(format!(
+                    "{} did not report storage {}",
+                    api.node, self.storage
+                ))
             })?;
-        let volumes = configured_volumes(|route| api.audit(route), &api.node, &rows, &self.storage)?;
+        let volumes =
+            configured_volumes(|route| api.audit(route), &api.node, &rows, &self.storage)?;
         store["avail"] = json!(storage_available(scope, &api.node, &store)?);
+        let facts = api
+            .audit(&format!("{node}/status"))
+            .map_err(|_| unverified_because(format!("{} did not report its status", api.node)))?;
         self.measure_pool(&api.node, &facts, rows, &store, &volumes, requested, leases)
     }
 
     /// Reads what each unprotected guest on a pool host holds, for the
     /// held-capacity review. Observation only.
-    pub fn observe_held(&self, api: &Proxmox) -> Result<Value, Rejected> {
+    pub fn observe_held(&self, api: &Proxmox, scope: &DynamicScope) -> Result<Value, Rejected> {
         let rows = as_list(
             api.audit("/cluster/resources?type=vm")
                 .map_err(|_| unverified_because("the guest inventory could not be read"))?,
         )
         .map_err(|_| unverified_because("the guest inventory was not a list"))?;
-        let store = api
-            .audit(&format!("/nodes/{}/storage/{}/status", api.node, escape(&self.storage)))
+        let mut store = api
+            .audit(&format!(
+                "/nodes/{}/storage/{}/status",
+                api.node,
+                escape(&self.storage)
+            ))
             .map_err(|_| {
-                unverified_because(format!("{} did not report storage {}", api.node, self.storage))
+                unverified_because(format!(
+                    "{} did not report storage {}",
+                    api.node, self.storage
+                ))
             })?;
-        let volumes = configured_volumes(|route| api.audit(route), &api.node, &rows, &self.storage)?;
+        let volumes =
+            configured_volumes(|route| api.audit(route), &api.node, &rows, &self.storage)?;
+        store["avail"] = json!(storage_available(scope, &api.node, &store)?);
         self.held_guests(&api.node, &rows, &store, &volumes)
     }
 
@@ -480,27 +660,40 @@ impl Capacity {
         };
         let total = fact(&store["total"], "storage size")?;
         let free = nonnegative(&store["avail"])?;
-        if free > total { return Err(unverified()); }
+        if free > total {
+            return Err(unverified());
+        }
         let mut guests = Vec::new();
         for row in rows.iter().filter(|row| row["node"] == node) {
             let Some(id) = api_id(&row["vmid"]) else {
-                return Err(unverified_because(format!("{node} lists a guest without a valid ID")));
+                return Err(unverified_because(format!(
+                    "{node} lists a guest without a valid ID"
+                )));
             };
             if self.protected.contains(&id) || truthy(&row["template"]) {
                 continue;
             }
-            let mine = volumes.iter().filter(|volume| api_id(&volume["vmid"]).as_ref() == Some(&id));
-            let disk: i64 = mine.clone().filter_map(|volume| volume["size"].as_i64()).sum();
+            let mine = volumes
+                .iter()
+                .filter(|volume| api_id(&volume["vmid"]).as_ref() == Some(&id));
+            let disk: i64 = mine
+                .clone()
+                .filter_map(|volume| volume["size"].as_i64())
+                .sum();
             let created = mine.filter_map(|volume| volume["created"].as_i64()).min();
             let running = row["status"] == "running";
-            guests.push(json!({"id":id,"name":row["name"],"type":row["type"],"status":row["status"],
+            guests.push(
+                json!({"id":id,"name":row["name"],"type":row["type"],"status":row["status"],
                 "pool":pool.guests.contains(&id),"vcpus":row["maxcpu"],
                 "memory_mib":row["maxmem"].as_i64().map(|bytes| bytes / MIB),
                 "used_memory_mib":row["mem"].as_i64().filter(|_| running).map(|bytes| bytes / MIB),
-                "disk_mib":disk / MIB,"created":created}));
+                "disk_mib":disk / MIB,"created":created}),
+            );
         }
-        Ok(json!({"node":node,"storage":{"total_mib":total / MIB,"free_mib":free / MIB},
-            "guests":guests}))
+        Ok(
+            json!({"node":node,"storage":{"total_mib":total / MIB,"free_mib":free / MIB},
+            "guests":guests}),
+        )
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -520,16 +713,19 @@ impl Capacity {
             if row["node"] != node {
                 continue;
             }
-            let id = api_id(&row["vmid"])
-                .ok_or_else(|| unverified_because(format!("{node} lists a guest without a valid ID")))?;
+            let id = api_id(&row["vmid"]).ok_or_else(|| {
+                unverified_because(format!("{node} lists a guest without a valid ID"))
+            })?;
             // Proxmox reports a guest it is still cloning as "unknown" with a
             // clone lock. A pool guest is counted from its ledger commitment
             // until then; any other unknown guest leaves capacity unverified.
-            let cloning = leases.contains_key(&id)
-                && row["status"] == "unknown"
-                && row["lock"] == "clone";
+            let cloning =
+                leases.contains_key(&id) && row["status"] == "unknown" && row["lock"] == "clone";
             if !(matches!(row["status"].as_str(), Some("running" | "stopped")) || cloning) {
-                let lock = row["lock"].as_str().map(|lock| format!(" with lock {lock}")).unwrap_or_default();
+                let lock = row["lock"]
+                    .as_str()
+                    .map(|lock| format!(" with lock {lock}"))
+                    .unwrap_or_default();
                 return Err(unverified_because(format!(
                     "guest {id} on {node} reports status {}{lock}",
                     row["status"]
@@ -572,7 +768,7 @@ impl Capacity {
             )));
         }
 
-        let memory = memory_available(total, free, &guests, leases)?;
+        let memory = memory_available(total, free, &guests, &self.protected, leases)?;
         let request = requested.unwrap_or_default();
         // Thin storage is counted at what it physically holds: the pool's free
         // space already reflects every guest's use. A lease whose guest has no
@@ -588,6 +784,9 @@ impl Capacity {
             }
             let owner = api_id(&volume["vmid"]).ok_or_else(unverified)?;
             if leases.contains_key(&owner)
+                && !guests
+                    .get(&owner)
+                    .is_some_and(|guest| guest["lock"] == "clone")
                 && boot.insert(owner, positive(&volume["size"])?).is_some()
             {
                 return Err(unverified());
@@ -597,14 +796,24 @@ impl Capacity {
         for (id, lease) in leases {
             let bytes = lease.disk_mib.checked_mul(MIB).ok_or_else(unverified)?;
             let missing = (bytes - boot.get(id).copied().unwrap_or(0)).max(0);
-            let growth = lease.pending_growth_mib.checked_mul(MIB).ok_or_else(unverified)?;
-            pending = pending.checked_add(missing)
-                .and_then(|size| size.checked_add(growth)).ok_or_else(unverified)?;
+            let growth = lease
+                .pending_growth_mib
+                .checked_mul(MIB)
+                .ok_or_else(unverified)?;
+            pending = pending
+                .checked_add(missing)
+                .and_then(|size| size.checked_add(growth))
+                .ok_or_else(unverified)?;
         }
         check_cpu(node, threads, request)?;
-        let memory_headroom = memory.checked_sub(bytes(request.memory_mib)?).ok_or_else(unverified)?;
-        let storage_headroom = request.disk_mib.checked_mul(MIB)
-            .and_then(|size| (pool_free - pending).checked_sub(size)).ok_or_else(unverified)?;
+        let memory_headroom = memory
+            .checked_sub(bytes(request.memory_mib)?)
+            .ok_or_else(unverified)?;
+        let storage_headroom = request
+            .disk_mib
+            .checked_mul(MIB)
+            .and_then(|size| (pool_free - pending).checked_sub(size))
+            .ok_or_else(unverified)?;
         let shape = match requested {
             Some(shape) => shape,
             None => Shape {
@@ -617,6 +826,7 @@ impl Capacity {
             shape,
             memory: memory_headroom,
             storage: storage_headroom,
+            pending_bytes: pending,
         })
     }
 }
@@ -639,9 +849,9 @@ mod tests {
             node: "node-a".into(),
             pool: None,
         };
-        pool.enable_pool(
-            (3100..3104).map(|id| id.to_string()).collect(),
-        )
+        pool.enable_pool(std::sync::Arc::new(GuestRanges(BTreeMap::from([(
+            3100, 3103,
+        )]))))
         .unwrap();
         pool
     }
@@ -682,11 +892,13 @@ mod tests {
         assert_eq!(seen.memory, 32 * GIB);
         assert_eq!(seen.storage, 319 * GIB);
         assert!(pool.admit_request(&seen, shape(8, 16, 60), [0, 0]).is_ok());
-        let error = pool.admit_request(&seen, shape(8, 16, 60), [33 * 1024, 0]).unwrap_err();
+        let error = pool
+            .admit_request(&seen, shape(8, 16, 60), [33 * 1024, 0])
+            .unwrap_err();
         assert_eq!(error.code(), "host_memory_headroom");
         assert_eq!(
             error.reason(),
-            "node-a has 32768 MiB of memory free. Reservations hold 33792 MiB. The request needs 16384 MiB."
+            "node-a has 49152 MiB of memory free. Reservations hold 33792 MiB. The request needs 16384 MiB."
         );
     }
 
@@ -696,16 +908,36 @@ mod tests {
         let (facts, rows, store, volumes) = host();
         let leases = BTreeMap::from([(
             "3100".to_owned(),
-            Commitment { pending_growth_mib: 0, memory_mib: 40 * 1024, disk_mib: 200 * 1024 },
+            Commitment {
+                pending_growth_mib: 0,
+                memory_mib: 40 * 1024,
+                disk_mib: 200 * 1024,
+            },
         )]);
         let seen = pool
-            .measure_pool("node-a", &facts, rows, &store, &volumes, Some(shape(8, 16, 60)), &leases)
+            .measure_pool(
+                "node-a",
+                &facts,
+                rows,
+                &store,
+                &volumes,
+                Some(shape(8, 16, 60)),
+                &leases,
+            )
             .unwrap();
         // 48 GiB available less the unseen 40 GiB leaves 8.
         assert_eq!(seen.memory, -8 * GIB);
-        let error = pool.admit_request(&seen, shape(8, 16, 60), [0, 0]).unwrap_err();
+        let error = pool
+            .admit_request(&seen, shape(8, 16, 60), [0, 0])
+            .unwrap_err();
         assert_eq!(error.code(), "host_memory_headroom");
-        assert!(error.reason().starts_with("node-a has 8192 MiB of memory free"), "{}", error.reason());
+        assert!(
+            error
+                .reason()
+                .starts_with("node-a has 8192 MiB of memory free"),
+            "{}",
+            error.reason()
+        );
         // The lease has no volume yet, so its whole disk is still to be written.
         assert_eq!(seen.storage, (379 - 200 - 60) * GIB);
     }
@@ -718,10 +950,22 @@ mod tests {
         volumes.push(json!({"volid":"local-lvm:vm-3101-disk-0","vmid":"3101","device":"scsi0","size":40 * GIB}));
         let leases = BTreeMap::from([(
             "3101".to_owned(),
-            Commitment { pending_growth_mib: 0, memory_mib: 8 * 1024, disk_mib: 32 * 1024 },
+            Commitment {
+                pending_growth_mib: 0,
+                memory_mib: 8 * 1024,
+                disk_mib: 32 * 1024,
+            },
         )]);
         let seen = pool
-            .measure_pool("node-a", &facts, rows, &store, &volumes, Some(shape(1, 1, 8)), &leases)
+            .measure_pool(
+                "node-a",
+                &facts,
+                rows,
+                &store,
+                &volumes,
+                Some(shape(1, 1, 8)),
+                &leases,
+            )
             .unwrap();
         // 62 GiB less 4 + 4 + 8 committed leaves 46; the request takes 1.
         assert_eq!(seen.memory, 45 * GIB);
@@ -736,10 +980,22 @@ mod tests {
         rows.push(json!({"node":"node-a","vmid":3102,"status":"unknown","lock":"clone"}));
         let leases = BTreeMap::from([(
             "3102".to_owned(),
-            Commitment { pending_growth_mib: 0, memory_mib: 8 * 1024, disk_mib: 16 * 1024 },
+            Commitment {
+                pending_growth_mib: 0,
+                memory_mib: 8 * 1024,
+                disk_mib: 16 * 1024,
+            },
         )]);
         let seen = pool
-            .measure_pool("node-a", &facts, rows.clone(), &store, &volumes, Some(shape(1, 1, 8)), &leases)
+            .measure_pool(
+                "node-a",
+                &facts,
+                rows.clone(),
+                &store,
+                &volumes,
+                Some(shape(1, 1, 8)),
+                &leases,
+            )
             .unwrap();
         assert_eq!(seen.memory, (48 - 8 - 1) * GIB);
         rows.push(json!({"node":"node-a","vmid":555,"status":"unknown","lock":"clone"}));
@@ -762,9 +1018,22 @@ mod tests {
         assert!(error.reason().contains("16 hardware threads"));
         let leases = BTreeMap::from([(
             "3100".to_owned(),
-            Commitment { pending_growth_mib: 0, memory_mib: 1024, disk_mib: 8192 },
+            Commitment {
+                pending_growth_mib: 0,
+                memory_mib: 1024,
+                disk_mib: 8192,
+            },
         )]);
-        pool.measure_pool("node-a", &facts, rows, &store, &volumes, Some(shape(16, 1, 8)), &leases).unwrap();
+        pool.measure_pool(
+            "node-a",
+            &facts,
+            rows,
+            &store,
+            &volumes,
+            Some(shape(16, 1, 8)),
+            &leases,
+        )
+        .unwrap();
     }
 
     #[test]
@@ -837,7 +1106,15 @@ mod tests {
         let pool = pool_host();
         let (facts, rows, store, volumes) = host();
         let seen = pool
-            .measure_pool("node-a", &facts, rows, &store, &volumes, None, &BTreeMap::new())
+            .measure_pool(
+                "node-a",
+                &facts,
+                rows,
+                &store,
+                &volumes,
+                None,
+                &BTreeMap::new(),
+            )
             .unwrap();
         assert_eq!(seen.shape.vcpus, 16);
         assert_eq!(seen.shape.memory_mib, 48 * 1024);
@@ -853,13 +1130,47 @@ mod tests {
         store["avail"] = json!(200 * GIB);
         let leases = BTreeMap::from([(
             "3101".to_owned(),
-            Commitment { pending_growth_mib: 0, memory_mib: 4 * 1024, disk_mib: 576 * 1024 },
+            Commitment {
+                pending_growth_mib: 0,
+                memory_mib: 4 * 1024,
+                disk_mib: 576 * 1024,
+            },
         )]);
         let seen = pool
-            .measure_pool("node-a", &facts, rows, &store, &volumes, Some(shape(2, 4, 60)), &leases)
+            .measure_pool(
+                "node-a",
+                &facts,
+                rows,
+                &store,
+                &volumes,
+                Some(shape(2, 4, 60)),
+                &leases,
+            )
             .unwrap();
         assert_eq!(seen.storage, 140 * GIB);
         assert!(pool.admit_request(&seen, shape(2, 4, 60), [0, 0]).is_ok());
+    }
+
+    #[test]
+    fn writable_pool_requires_matching_identity_and_live_metadata() {
+        let store = json!({"type":"lvmthin","avail":8 * GIB});
+        let report = json!({"node":"a","storage":"s","type":"lvmthin","available":7 * GIB,
+            "total":10 * GIB,"metadata_free":11,"metadata_low":10});
+        let check = |r: &Value| verified_capacity("a", "s", &store, r);
+        assert_eq!(check(&report).unwrap(), 7 * GIB);
+        for (field, value) in [
+            ("node", json!("b")),
+            ("storage", json!("other")),
+            ("type", json!("zfspool")),
+            ("metadata_free", json!(10)),
+            ("metadata_low", Value::Null),
+            ("available", json!(-1)),
+            ("available", json!(11 * GIB)),
+        ] {
+            let mut invalid = report.clone();
+            invalid[field] = value;
+            assert_eq!(check(&invalid).unwrap_err().code(), "capacity_unverified");
+        }
     }
 
     #[test]
@@ -870,10 +1181,66 @@ mod tests {
         facts["memory"]["available"] = json!(GIB);
         for gap in [0, 1] {
             store["avail"] = json!(8 * GIB - gap);
-            let seen = pool.measure_pool("node-a", &facts, rows.clone(), &store, &volumes, Some(request), &BTreeMap::new()).unwrap();
+            let seen = pool
+                .measure_pool(
+                    "node-a",
+                    &facts,
+                    rows.clone(),
+                    &store,
+                    &volumes,
+                    Some(request),
+                    &BTreeMap::new(),
+                )
+                .unwrap();
             assert_eq!(pool.admit_request(&seen, request, [0, 0]).is_ok(), gap == 0);
-            assert_eq!(pool.admit_request(&seen, request, [1, 0]).unwrap_err().code(), "host_memory_headroom");
+            assert_eq!(
+                pool.admit_request(&seen, request, [1, 0])
+                    .unwrap_err()
+                    .code(),
+                "host_memory_headroom"
+            );
         }
+    }
+
+    #[test]
+    fn protected_restart_demand_is_distinct_from_an_idle_guest() {
+        let pool = pool_host();
+        let (facts, mut rows, store, volumes) = host();
+        for row in &mut rows[..2] {
+            row["status"] = json!("stopped");
+        }
+        let seen = pool
+            .measure_pool(
+                "node-a",
+                &facts,
+                rows,
+                &store,
+                &volumes,
+                None,
+                &BTreeMap::new(),
+            )
+            .unwrap();
+        assert_eq!(seen.memory, 44 * GIB);
+    }
+
+    #[test]
+    fn capabilities_deduct_held_demand_once_and_round_only_disk() {
+        let pool = pool_host();
+        let (facts, rows, store, volumes) = host();
+        let mut seen = pool
+            .measure_pool(
+                "node-a",
+                &facts,
+                rows,
+                &store,
+                &volumes,
+                None,
+                &BTreeMap::new(),
+            )
+            .unwrap();
+        pool.remaining(&mut seen, [1, 1]).unwrap();
+        assert_eq!(seen.shape.memory_mib, 48 * 1024 - 1);
+        assert_eq!(seen.shape.disk_mib, 378 * 1024);
     }
 
     #[test]
@@ -881,11 +1248,32 @@ mod tests {
         let pool = pool_host();
         let (facts, mut rows, store, volumes) = host();
         rows[0]["mem"] = json!(GIB);
-        let seen = pool.measure_pool("node-a", &facts, rows.clone(), &store, &volumes, None, &BTreeMap::new()).unwrap();
+        let seen = pool
+            .measure_pool(
+                "node-a",
+                &facts,
+                rows.clone(),
+                &store,
+                &volumes,
+                None,
+                &BTreeMap::new(),
+            )
+            .unwrap();
         assert_eq!(seen.memory, 45 * GIB);
         for invalid in [Value::Null, json!(-1), json!(5 * GIB)] {
             rows[0]["mem"] = invalid;
-            assert!(pool.measure_pool("node-a", &facts, rows.clone(), &store, &volumes, None, &BTreeMap::new()).is_err());
+            assert!(
+                pool.measure_pool(
+                    "node-a",
+                    &facts,
+                    rows.clone(),
+                    &store,
+                    &volumes,
+                    None,
+                    &BTreeMap::new()
+                )
+                .is_err()
+            );
         }
     }
 
@@ -903,15 +1291,26 @@ mod tests {
         let pool = pool_host();
         let (_, mut rows, store, mut volumes) = host();
         rows[2]["template"] = json!(1);
-        rows.push(json!({"node":"node-a","vmid":3101,"type":"qemu","status":"running","maxcpu":4,
-            "maxmem":16 * GIB,"mem":2 * GIB}));
-        rows.push(json!({"node":"node-a","vmid":4130,"type":"qemu","status":"stopped","maxcpu":2,
-            "maxmem":6 * GIB,"mem":0}));
+        rows.push(
+            json!({"node":"node-a","vmid":3101,"type":"qemu","status":"running","maxcpu":4,
+            "maxmem":16 * GIB,"mem":2 * GIB}),
+        );
+        rows.push(
+            json!({"node":"node-a","vmid":4130,"type":"qemu","status":"stopped","maxcpu":2,
+            "maxmem":6 * GIB,"mem":0}),
+        );
         volumes.push(json!({"volid":"local-lvm:vm-3101-disk-0","vmid":"3101","device":"scsi0","size":64 * GIB,"created":1000}));
-        volumes.push(json!({"volid":"local-lvm:vm-4130-disk-0","vmid":"4130","size":4 * MIB,"created":900}));
-        volumes.push(json!({"volid":"local-lvm:vm-4130-disk-1","vmid":"4130","size":38 * GIB,"created":900}));
+        volumes.push(
+            json!({"volid":"local-lvm:vm-4130-disk-0","vmid":"4130","size":4 * MIB,"created":900}),
+        );
+        volumes.push(
+            json!({"volid":"local-lvm:vm-4130-disk-1","vmid":"4130","size":38 * GIB,"created":900}),
+        );
         let held = pool.held_guests("node-a", &rows, &store, &volumes).unwrap();
-        assert_eq!(held["storage"], json!({"total_mib":389 * 1024,"free_mib":379 * 1024}));
+        assert_eq!(
+            held["storage"],
+            json!({"total_mib":389 * 1024,"free_mib":379 * 1024})
+        );
         // The protected guest and the template are not listed.
         assert_eq!(
             held["guests"],
@@ -937,20 +1336,64 @@ mod tests {
             volumes.push(json!({"device":"scsi0","vmid":id,"size":8 * GIB}));
             request["host_leases"][id.to_string()] = json!({"phase":"ready","requirements":{}});
         }
+        let mut baseline = request.clone();
+        baseline["reservations"] = json!([0, 0]);
+        for delta in [100_i64, 400, 90, 91] {
+            let result = crate::native_provider::admit_growth(
+                &pool,
+                shape(1, 1, 8),
+                &baseline,
+                delta * 1024,
+                |grow, leases| {
+                    pool.measure_pool(
+                        "node-a",
+                        &facts,
+                        rows.clone(),
+                        &store,
+                        &volumes,
+                        Some(grow),
+                        leases,
+                    )
+                },
+            );
+            println!("90 GiB free, placed 8 GiB, +{delta} GiB: {result:?}");
+            assert_eq!(result.is_ok(), delta <= 90);
+            if let Err(error) = result {
+                assert_eq!(error.code(), "host_storage_headroom");
+            }
+        }
         let sibling = &mut request["host_leases"]["3101"];
         sibling["phase"] = json!("resizing-active");
         sibling["default_shape"] = json!(shape(1, 1, 4));
         sibling["allocated_disk_mib"] = json!(8 * 1024);
         sibling["pending_disk_mib"] = json!(18 * 1024);
-        let check = |delta| crate::native_provider::admit_growth(&pool, shape(1, 1, 8), &request,
-            delta * 1024, |grow, leases| {
-                assert_eq!(grow, shape(0, 0, delta));
-                assert_eq!(leases["3101"].pending_growth_mib, 10 * 1024);
-                pool.measure_pool("node-a", &facts, rows.clone(), &store, &volumes, Some(grow), leases)
-            });
-        check(75).unwrap();
+        let check = |delta| {
+            crate::native_provider::admit_growth(
+                &pool,
+                shape(1, 1, 8),
+                &request,
+                delta * 1024,
+                |grow, leases| {
+                    assert_eq!(grow, shape(0, 0, delta));
+                    assert_eq!(leases["3101"].pending_growth_mib, 10 * 1024);
+                    pool.measure_pool(
+                        "node-a",
+                        &facts,
+                        rows.clone(),
+                        &store,
+                        &volumes,
+                        Some(grow),
+                        leases,
+                    )
+                },
+            )
+        };
+        let fit = check(75);
+        let over = check(76);
+        println!("90 GiB free, 10 pending, 5 reserved, +75 GiB {fit:?}, +76 GiB {over:?}");
+        fit.unwrap();
         // 90 - 10 pending - 5 explicitly reserved leaves 75 GiB.
-        assert_eq!(check(76).unwrap_err().code(), "host_storage_headroom");
+        assert_eq!(over.unwrap_err().code(), "host_storage_headroom");
         assert_eq!(check(100).unwrap_err().code(), "host_storage_headroom");
     }
 
@@ -961,15 +1404,33 @@ mod tests {
         store["avail"] = json!(90 * GIB);
         rows.push(json!({"node":"node-a","vmid":3100,"status":"running","type":"qemu","maxcpu":1,"maxmem":GIB,"mem":GIB}));
         volumes.push(json!({"device":"scsi0","vmid":"3100","size":8 * GIB}));
-        let mut leases = BTreeMap::from([("3100".to_owned(), Commitment {
-            memory_mib: 1024, disk_mib: 8192, ..Default::default()
-        })]);
+        let mut leases = BTreeMap::from([(
+            "3100".to_owned(),
+            Commitment {
+                memory_mib: 1024,
+                disk_mib: 8192,
+                ..Default::default()
+            },
+        )]);
         for delta in [400, 100, 10] {
             let grow = shape(0, 0, delta);
-            let seen = pool.measure_pool("node-a", &facts, rows.clone(), &store, &volumes, Some(grow), &leases).unwrap();
+            let seen = pool
+                .measure_pool(
+                    "node-a",
+                    &facts,
+                    rows.clone(),
+                    &store,
+                    &volumes,
+                    Some(grow),
+                    &leases,
+                )
+                .unwrap();
             assert_eq!(seen.storage, (90 - delta) * GIB);
             if delta > 90 {
-                assert_eq!(pool.admit_request(&seen, grow, [0, 0]).unwrap_err().code(), "host_storage_headroom");
+                assert_eq!(
+                    pool.admit_request(&seen, grow, [0, 0]).unwrap_err().code(),
+                    "host_storage_headroom"
+                );
             } else {
                 pool.admit_request(&seen, grow, [0, 0]).unwrap();
             }
@@ -978,12 +1439,29 @@ mod tests {
         for size in [8, 18] {
             volumes.last_mut().unwrap()["size"] = json!(size * GIB);
             let sibling = shape(1, 1, 81);
-            let seen = pool.measure_pool("node-a", &facts, rows.clone(), &store, &volumes, Some(sibling), &leases).unwrap();
+            let seen = pool
+                .measure_pool(
+                    "node-a",
+                    &facts,
+                    rows.clone(),
+                    &store,
+                    &volumes,
+                    Some(sibling),
+                    &leases,
+                )
+                .unwrap();
             assert_eq!(seen.storage, -GIB);
-            assert_eq!(pool.admit_request(&seen, sibling, [0, 0]).unwrap_err().code(), "host_storage_headroom");
+            assert_eq!(
+                pool.admit_request(&seen, sibling, [0, 0])
+                    .unwrap_err()
+                    .code(),
+                "host_storage_headroom"
+            );
         }
         volumes.last_mut().unwrap()["device"] = json!("ide2");
-        let seen = pool.measure_pool("node-a", &facts, rows, &store, &volumes, None, &leases).unwrap();
+        let seen = pool
+            .measure_pool("node-a", &facts, rows, &store, &volumes, None, &leases)
+            .unwrap();
         assert_eq!(seen.storage, 72 * GIB);
     }
 
@@ -994,16 +1472,30 @@ mod tests {
         // The lease already over-commits CPU and memory; neither can refuse a disk grow.
         let leases = BTreeMap::from([(
             "3100".to_owned(),
-            Commitment { pending_growth_mib: 0, memory_mib: 56 * 1024, disk_mib: 100 * 1024 },
+            Commitment {
+                pending_growth_mib: 0,
+                memory_mib: 56 * 1024,
+                disk_mib: 100 * 1024,
+            },
         )]);
         let seen = pool
             .measure_pool("node-a", &facts, rows, &store, &volumes, None, &leases)
             .unwrap();
-        let grow = |gib: i64| Shape { vcpus: 0, memory_mib: 0, disk_mib: gib * 1024 };
+        let grow = |gib: i64| Shape {
+            vcpus: 0,
+            memory_mib: 0,
+            disk_mib: gib * 1024,
+        };
         assert!(pool.admit_request(&seen, grow(20), [0, 0]).is_ok());
-        let error = pool.admit_request(&seen, grow(300), [0, 300 * 1024]).unwrap_err();
+        let error = pool
+            .admit_request(&seen, grow(300), [0, 300 * 1024])
+            .unwrap_err();
         assert_eq!(error.code(), "host_storage_headroom");
-        assert!(error.reason().ends_with("The request needs 307200 MiB."), "{}", error.reason());
+        assert!(
+            error.reason().ends_with("The request needs 307200 MiB."),
+            "{}",
+            error.reason()
+        );
     }
 
     #[test]
@@ -1011,10 +1503,21 @@ mod tests {
         let pool = pool_host();
         let (facts, rows, store, volumes) = host();
         let seen = pool
-            .measure_pool("node-a", &facts, rows, &store, &volumes, None, &BTreeMap::new())
+            .measure_pool(
+                "node-a",
+                &facts,
+                rows,
+                &store,
+                &volumes,
+                None,
+                &BTreeMap::new(),
+            )
             .unwrap();
         // min(48, 62 - 8) = 48 GiB available.
-        assert!(pool.admit_request(&seen, Shape::default(), [40 * 1024, 0]).is_ok());
+        assert!(
+            pool.admit_request(&seen, Shape::default(), [40 * 1024, 0])
+                .is_ok()
+        );
         let error = pool
             .admit_request(&seen, Shape::default(), [1024 * 1024, 0])
             .unwrap_err();

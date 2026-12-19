@@ -29,7 +29,24 @@ pub(crate) struct Shape {
 }
 
 impl Shape {
+    pub fn recorded(self, row: &Value) -> Result<Self, Rejected> {
+        let mut shape = self.for_request(&row["requirements"])?;
+        if row["request_sized"] != 1 {
+            // Earlier enrollments sized each lease at least as large as the
+            // default. Preserve that calculation through recovery and grow.
+            shape.vcpus = shape.vcpus.max(self.vcpus);
+            shape.memory_mib = shape.memory_mib.max(self.memory_mib);
+        }
+        Ok(shape)
+    }
+
     pub fn for_request(self, request: &Value) -> Result<Self, Rejected> {
+        // PVE QemuServer::Memory memory_fmt.current.minimum is 16 MiB.
+        // A bootable recipe may require more than this API minimum.
+        let memory_mib = request["memory_mib"]
+            .as_i64()
+            .unwrap_or(self.memory_mib)
+            .max(16);
         let disk = self
             .disk_mib
             .max(request["disk_mib"].as_i64().unwrap_or_default());
@@ -39,7 +56,7 @@ impl Shape {
             .ok_or_else(shape_unverified)?;
         Ok(Self {
             vcpus: request["vcpus"].as_i64().unwrap_or(self.vcpus),
-            memory_mib: request["memory_mib"].as_i64().unwrap_or(self.memory_mib),
+            memory_mib,
             disk_mib,
         })
     }
@@ -123,9 +140,15 @@ impl CustomImages {
         }
         let map = value.as_object().ok_or_else(invalid)?;
         let templates = value["templates"].as_u64().filter(|count| *count >= 1);
-        let max_disk_mib = value.get("max_disk_mib").map(|disk| disk.as_i64().ok_or_else(invalid)).transpose()?;
+        let max_disk_mib = value
+            .get("max_disk_mib")
+            .map(|disk| disk.as_i64().ok_or_else(invalid))
+            .transpose()?;
         let templates = templates.ok_or_else(invalid)?;
-        if map.len() != 1 + usize::from(max_disk_mib.is_some()) || last < first || templates > last - first {
+        if map.len() != 1 + usize::from(max_disk_mib.is_some())
+            || last < first
+            || templates > last - first
+        {
             return Err(invalid());
         }
         Ok(Some(Self {
@@ -133,10 +156,6 @@ impl CustomImages {
             last,
             max_disk_mib,
         }))
-    }
-
-    pub fn holds(&self, guest: u64) -> bool {
-        (self.first..=self.last).contains(&guest)
     }
 }
 
@@ -646,7 +665,11 @@ impl DynamicScope {
     /// identity checks and sizing then use that template and its disk.
     pub fn for_image(&self, pin: &Value) -> Result<Self, Rejected> {
         let custom = self.custom.ok_or_else(|| {
-            Rejected::new("image_unsupported", "This pool serves only its own image.", 422)
+            Rejected::new(
+                "image_unsupported",
+                "This pool serves only its own image.",
+                422,
+            )
         })?;
         let pin = crate::custom_images::template_pin(pin, (custom.first, custom.last))?;
         let text = |key: &str| pin[key].as_str().unwrap_or_default().to_owned();
@@ -1088,6 +1111,26 @@ mod tests {
             9216
         );
         assert!(disk_mib(&json!({"scsi0":"scope:vm-901.raw,size=9G,size=10G"})).is_err());
+    }
+
+    #[test]
+    fn existing_leases_retain_their_original_shape() {
+        let default = Shape {
+            vcpus: 4,
+            memory_mib: 4096,
+            disk_mib: 8192,
+        };
+        let mut row = json!({"requirements":{"vcpus":1,"memory_mib":1024}});
+        assert_eq!(default.recorded(&row).unwrap(), default);
+        row["request_sized"] = json!(1);
+        assert_eq!(
+            default.recorded(&row).unwrap(),
+            Shape {
+                vcpus: 1,
+                memory_mib: 1024,
+                ..default
+            }
+        );
     }
 
     #[test]

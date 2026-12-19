@@ -40,6 +40,7 @@ test("Held capacity shows overdue leases, guests outside the pools and oversized
       const hosts = page.locator("#held section").nth(0);
       await expect(hosts.locator("article").filter({ hasText: "node-a" })).toContainText("Thin storage free356 GiB of 816 GiB");
       await expect(hosts.locator("article").filter({ hasText: "node-b" })).toContainText("Host capacity could not be verified");
+      await expect(hosts).not.toContainText("Kept free");
       const overdue = page.locator("#held section").nth(1);
       await expect(overdue.locator("h3").first()).toContainText("Overdue leases 1");
       await expect(overdue).toContainText("4 vCPU · 16 GiB memory · 64 GiB disk held");

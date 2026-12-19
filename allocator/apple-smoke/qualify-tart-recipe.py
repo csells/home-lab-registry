@@ -48,7 +48,15 @@ def headroom():
     total=int(re.search(r'has (\d+)',pressure)[1])
     free_pct=int(re.search(r'percentage: (\d+)%',pressure)[1])
     assert total > 0 and 0 <= free_pct <= 100
-    available=total*free_pct//100
+    vm=subprocess.check_output(['vm_stat'],text=True,timeout=10)
+    unit=int(re.search(r'page size of ([0-9]+) bytes',vm)[1])
+    def pages(key):
+        matches=re.findall(r'^'+re.escape(key)+r': +([0-9]+)\.$',vm,re.M)
+        assert len(matches)==1
+        return int(matches[0])
+    backed=(pages('Pages free')+pages('File-backed pages'))*unit
+    assert unit>0 and 0<=backed<=total
+    available=min(total*free_pct//100,backed)
     request=template['memory_mib']*1024**2
     assert available >= request, f'Available {available} bytes, need {request} bytes'
     return {'bytes':total,'available_bytes':available,'requested_bytes':request}
