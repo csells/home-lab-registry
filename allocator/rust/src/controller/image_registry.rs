@@ -108,6 +108,47 @@ impl ImageStore {
         Ok(())
     }
 
+    /// A crash after the durable rename but before the SQLite commit can
+    /// leave a complete file. Verify its content and ownership without
+    /// allocating another copy or touching any unregistered path.
+    fn unrecorded_blobs(&self, db: &rusqlite::Connection) -> Result<Vec<(String, u64)>, Rejected> {
+        use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+        let mut query = db.prepare("SELECT DISTINCT sha256 FROM custom_image EXCEPT SELECT sha256 FROM image_blob")?;
+        let mut verified = Vec::new();
+        let mut buffer = vec![0; 1 << 20];
+        for row in query.query_map([], |row| row.get::<_, String>(0))? {
+            let sha = row?;
+            if !crate::custom_images::sha256(&sha) { return Err(store_unavailable()); }
+            let path = self.blob(&sha);
+            let meta = match fs::symlink_metadata(&path) {
+                Ok(meta) => meta,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(_) => return Err(store_unavailable()),
+            };
+            if !meta.is_file() || meta.nlink() != 1 || meta.uid() != unsafe { libc::geteuid() } {
+                continue;
+            }
+            let mut reader = fs::OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW)
+                .open(&path).map_err(|_| store_unavailable())?;
+            let opened = reader.metadata().map_err(|_| store_unavailable())?;
+            if (opened.dev(), opened.ino()) != (meta.dev(), meta.ino()) { return Err(store_unavailable()); }
+            let mut context = digest::Context::new(&digest::SHA256);
+            let mut size = 0_u64;
+            loop {
+                let count = reader.read(&mut buffer).map_err(|_| store_unavailable())?;
+                if count == 0 { break; }
+                size += count as u64;
+                context.update(&buffer[..count]);
+            }
+            if size > 0 && size == meta.len() && hex(context.finish().as_ref()) == sha {
+                verified.push((sha, size));
+            } else {
+                tracing::warn!("Unrecorded image does not match its registration. Preserved for reconciliation.");
+            }
+        }
+        Ok(verified)
+    }
+
     fn blob(&self, digest: &str) -> PathBuf {
         self.directory.join(format!("{digest}.raw.zst"))
     }
@@ -540,6 +581,21 @@ impl Controller {
         let path = self.store()?.blob(digest);
         fs::rename(part, &path)
             .map_err(|_| Rejected::new("image_store_failed", "The image could not be stored.", 503))?;
+        fs::File::open(&self.store()?.directory).and_then(|dir| dir.sync_all())
+            .map_err(|_| store_unavailable())?;
+        self.record_blob(digest, size)
+    }
+
+    pub(super) fn recover_transfers(&mut self) -> Result<(), Rejected> {
+        let Some(store) = &self.images else { return Ok(()); };
+        store.recover(self.database())?;
+        for (sha, size) in store.unrecorded_blobs(self.database())? {
+            self.record_blob(&sha, size)?;
+        }
+        Ok(())
+    }
+
+    fn record_blob(&mut self, digest: &str, size: u64) -> Result<(), Rejected> {
         self.ledger.verify()?;
         self.ledger.mutate(|tx| {
             tx.execute(
@@ -580,7 +636,7 @@ impl Controller {
             }
             let report = self
                 .provider
-                .call(json!({"action":"custom-fence","slot_id":slot}))?;
+                .call(json!({"action":"custom-fence","slot_id":slot,"sha256":digest}))?;
             report.as_array().ok_or_else(store_unavailable)?;
             self.ledger.verify()?;
             self.ledger.mutate(|tx| {
@@ -903,6 +959,18 @@ mod tests {
         store.recover(&db).unwrap();
         assert!(!interrupted.exists());
         assert!(foreign.exists() && link.is_symlink());
+
+        db.execute("CREATE TABLE image_blob (sha256 TEXT)", []).unwrap();
+        let verified = super::hex(ring::digest::digest(&ring::digest::SHA256, b"ok").as_ref());
+        db.execute("INSERT INTO custom_image VALUES (?)", [&verified]).unwrap();
+        std::fs::write(store.blob(&verified), b"ok").unwrap();
+        std::fs::write(store.blob(&digest), b"wrong").unwrap();
+        let unknown = store.blob(&"c".repeat(64));
+        std::fs::write(&unknown,b"other").unwrap();
+        assert_eq!(store.unrecorded_blobs(&db).unwrap(),vec![(verified.clone(),2)]);
+        db.execute("INSERT INTO image_blob VALUES (?)", [&verified]).unwrap();
+        assert!(store.unrecorded_blobs(&db).unwrap().is_empty());
+        assert!(unknown.exists() && store.blob(&digest).exists());
     }
 
     #[test]

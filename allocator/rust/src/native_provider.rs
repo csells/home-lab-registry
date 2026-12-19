@@ -906,6 +906,35 @@ pub(crate) fn admit_growth(
     capacity.admit_request(&measured, grow, [0, storage])
 }
 
+/// Each SSH reply stays within the transport frame. Only a strictly
+/// advancing cursor in the enrolled range can request another page.
+fn template_pages(
+    mut start: u64,
+    last: u64,
+    mut read: impl FnMut(u64) -> Result<Value, Rejected>,
+) -> Result<Value, Rejected> {
+    let mut held = Vec::new();
+    loop {
+        let page = read(start)?;
+        let next = page["next"].as_u64().ok_or_else(unavailable)?;
+        if next != 0 && (next <= start || next > last) {
+            return Err(unavailable());
+        }
+        let end = if next == 0 { last } else { next - 1 };
+        let rows = page["templates"].as_array().ok_or_else(unavailable)?;
+        if next != 0 && rows.is_empty() { return Err(unavailable()); }
+        for mut pin in rows.iter().cloned() {
+            pin["readiness"] = json!("ssh");
+            let verified = crate::custom_images::template_pin(&pin, (start, end))?;
+            start = verified["template_id"].as_str().and_then(|s| s.parse::<u64>().ok())
+                .ok_or_else(unavailable)? + 1;
+            held.push(verified);
+        }
+        if next == 0 { return Ok(Value::Array(held)); }
+        start = next;
+    }
+}
+
 impl Linux {
     fn pool(&self) -> Pool<'_> {
         match &self.mode {
@@ -1013,9 +1042,9 @@ impl Linux {
         let digest = request["sha256"]
             .as_str()
             .filter(|digest| crate::custom_images::sha256(digest));
-        let fenced = || {
+        let fenced = |digest: &str| {
             let reply =
-                scope.image_helper(&["custom-fence"], None, std::time::Duration::from_secs(60))?;
+                scope.image_helper(&["custom-fence", digest], None, std::time::Duration::from_secs(60))?;
             let ticket = uuid_field(&reply["ticket"])
                 .ok_or_else(unavailable)?
                 .to_owned();
@@ -1023,10 +1052,18 @@ impl Linux {
                 .as_array()
                 .ok_or_else(unavailable)?
                 .clone();
+            if held.len() > 1 || held.iter().any(|pin| pin["sha256"] != digest) {
+                return Err(unavailable());
+            }
+            for mut pin in held.iter().cloned() {
+                pin["readiness"] = json!("ssh");
+                // Confirm visibility through the actual clone principal too.
+                scope.for_image(&pin)?.template_config(&self.api)?;
+            }
             Ok::<_, Rejected>((ticket, Value::Array(held)))
         };
         match (action, digest) {
-            ("custom-fence", None) => Ok(fenced()?.1),
+            ("custom-fence", Some(digest)) => Ok(fenced(digest)?.1),
             ("custom-install", Some(digest)) => {
                 let display = request["display"]
                     .as_str()
@@ -1034,7 +1071,7 @@ impl Linux {
                     .ok_or_else(invalid)?;
                 // A template already built for this digest is reused without
                 // sending the image again.
-                let (ticket, held) = fenced()?;
+                let (ticket, held) = fenced(digest)?;
                 let reply = match held.as_array().and_then(|templates| {
                     templates
                         .iter()
@@ -1073,10 +1110,10 @@ impl Linux {
                         )?
                     }
                 };
-                let mut pin = reply.clone();
-                pin["sha256"] = json!(digest);
+                if reply["sha256"] != digest { return Err(unavailable()); }
+                let mut pin = reply;
                 pin["readiness"] = json!("ssh");
-                let pin = crate::custom_images::template_pin(&pin, (custom.first, custom.last))?;
+                scope.for_image(&pin)?.template_config(&self.api)?;
                 Ok(
                     json!({"template_id":pin["template_id"],"template_name":pin["template_name"],
                     "template_uuid":pin["template_uuid"],"disk_mib":pin["disk_mib"]}),
@@ -1094,7 +1131,9 @@ impl Linux {
                 Ok(json!(true))
             }
             ("custom-list", None) => {
-                scope.image_helper(&["custom-list"], None, std::time::Duration::from_secs(60))
+                template_pages(custom.first, custom.last, |first| {
+                    scope.image_helper(&["custom-page", &first.to_string()], None, std::time::Duration::from_secs(60))
+                })
             }
             _ => Err(invalid()),
         }
@@ -1598,6 +1637,26 @@ mod tests {
             assert!(pool_recipe(&json!({"recipe":bad})).is_err(), "{bad}");
         }
         assert!(pool_recipe(&json!({"recipe":"debian13-amd64","dynamic":{"custom_images":{}}})).is_err());
+    }
+
+    #[test]
+    fn template_inventory_can_span_multiple_transport_frames() {
+        let page = |first: u64| {
+            let rows = (first..first+100).map(|id| {
+                let digest = format!("{id:064x}");
+                json!({"template_id":id.to_string(),"template_name":crate::custom_images::template_name(&digest),
+                       "template_uuid":uuid::Uuid::new_v4().to_string(),"disk_mib":1024,"sha256":digest})
+            }).collect::<Vec<_>>();
+            let reply = json!({"templates":rows,"next":if first == 1400 {0} else {first+100}});
+            assert!(reply.to_string().len() < 64*1024);
+            Ok(reply)
+        };
+        let all = super::template_pages(1000,1499,page).unwrap();
+        assert_eq!(all.as_array().unwrap().len(),500);
+        assert!(all.to_string().len() > 64*1024);
+        for next in [999,1000,1500] {
+            assert!(super::template_pages(1000,1499,|_| Ok(json!({"templates":[],"next":next}))).is_err());
+        }
     }
 
     #[test]

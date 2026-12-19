@@ -197,9 +197,6 @@ impl Controller {
         ledger.migrate()?;
         let slots = provider.slots()?;
         let unbound = collect_unbound(ledger.connection(), &slots)?;
-        if let Some(store) = &images {
-            store.recover(ledger.connection())?;
-        }
         for (id, slot) in unbound {
             // A host pool checks each guest ID is free before every clone and
             // skips an occupied one, so a guest someone else placed in its
@@ -215,7 +212,7 @@ impl Controller {
                 Ok(())
             })?;
         }
-        Ok(Self {
+        let mut controller = Self {
             ledger,
             images,
             provider,
@@ -224,7 +221,9 @@ impl Controller {
             task_ttl,
             principals,
             dependencies,
-        })
+        };
+        controller.recover_transfers()?;
+        Ok(controller)
     }
 
     pub(crate) fn database(&self) -> &Connection {

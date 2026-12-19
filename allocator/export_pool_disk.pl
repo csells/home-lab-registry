@@ -18,7 +18,8 @@
 #       UUID, bridge and display, so every pool clones the same versioned image.
 #       The display defaults to the serial console; a desktop recipe pins a
 #       graphical one.
-#   custom-fence                     (locked inventory and one-use install ticket)
+#   custom-fence SHA256              (locked digest lookup and one-use install ticket)
+#   custom-page FIRST                (bounded inventory for reconciliation)
 #   custom-install SHA256 DISPLAY AVAILABLE_BYTES HELD_BYTES TICKET
 #   custom-remove SHA256             (pinned TEMPLATES=A-B, BRIDGE and CLONE grants)
 #   custom-list
@@ -398,30 +399,72 @@ sub custom_request {
         return undef;
     };
     my $local = sub { -e "/etc/pve/nodes/$node/qemu-server/$_[0].conf" };
-    # A template is ours only with the exact name, template flag and marker.
+    my $page = $verb eq 'custom-page';
+    my $all = $verb eq 'custom-list' || $page;
+    my $start = $templates_first;
+    if ($page) {
+        die "Invalid image cursor\n" unless @request == 1 && $request[0] =~ /^[1-9][0-9]{2,8}$/
+            && $request[0] >= $templates_first && $request[0] <= $templates_last;
+        $start = $request[0];
+    } elsif (!$all) {
+        die "Invalid image digest\n" unless @request && $request[0] =~ /^[a-f0-9]{64}$/;
+    }
+    # A completed template must be clonable by every enrolled principal.
+    # qm template can succeed before either of the ACL writes completes.
+    my ($roles, $acls);
+    my $verify_roles = sub {
+        $roles //= { map { $_->{roleid} => join(',', sort split /,/, $_->{privs} // '') }
+            @{ pve_json('pveum', 'role', 'list') } };
+        for my $grant (@clone_grants) {
+            die "Unexpected image role\n" unless ($roles->{$grant->[1]} // '') eq 'VM.Audit,VM.Clone';
+        }
+    };
     my $describe = sub {
         my ($id) = @_;
         return undef unless $local->($id);
         my $conf = PVE::QemuConfig->load_config($id);
         my ($sha) = ($conf->{description} // '') =~ /^lease-image custom sha256=([a-f0-9]{64})\s*$/;
-        return undef unless $sha && $conf->{template} && ($conf->{name} // '') eq 'lease-image-' . substr($sha, 0, 12);
+        return undef unless $sha && ($all || $sha eq $request[0]);
         my ($uuid) = ($conf->{smbios1} // '') =~ /(?:^|,)uuid=([a-f0-9-]{36})(?:,|$)/;
-        my ($size) = ($conf->{scsi0} // '') =~ /(?:^|,)size=([0-9]+)G(?:,|$)/;
-        return undef unless $uuid && $size;
+        my ($size) = ($conf->{scsi0} // '') =~ /(?:^|,)size=([1-9][0-9]*)G(?:,|$)/;
+        my $volume = "$store:base-$id-disk-0";
+        die "Unsettled image template requires reconciliation\n" unless $uuid && $size &&
+            $conf->{template} && !$conf->{lock} && !keys %{$conf->{pending} // {}} &&
+            ($conf->{name} // '') eq 'lease-image-' . substr($sha, 0, 12) &&
+            ($conf->{boot} // '') eq 'order=scsi0' &&
+            (split /,/, $conf->{scsi0})[0] eq $volume;
+        my $disks = PVE::Storage::vdisk_list($scfg, $store, $id);
+        die "Missing template volume\n" unless grep { $_->{volid} eq $volume } @{$disks->{$store} // []};
+        $verify_roles->();
+        $acls //= pve_json('pveum', 'acl', 'list');
+        for my $grant (@clone_grants) {
+            my $type = $grant->[2] eq '--users' ? 'user' : 'token';
+            die "Incomplete image clone grants\n" unless grep {
+                $_->{path} eq "/vms/$id" && $_->{type} eq $type && $_->{ugid} eq $grant->[0] &&
+                $_->{roleid} eq $grant->[1] && defined($_->{propagate}) && !$_->{propagate}
+            } @$acls;
+        }
         return { template_id => "$id", template_name => $conf->{name}, template_uuid => $uuid,
                  sha256 => $sha, disk_mib => $size * 1024 };
     };
     my @held;
-    for my $id ($templates_first .. $templates_last) {
-        my $template = $describe->($id);
-        push @held, $template if $template;
-        # A lost connection can leave a partially created template. Never
-        # reopen admission or automatically delete it on ambiguous evidence.
-        if (!$template && $verb eq 'custom-fence' && $local->($id)) {
-            my $conf = PVE::QemuConfig->load_config($id);
-            die "Unsettled template requires reconciliation\n"
-                if ($conf->{description} // '') =~ /^lease-image custom sha256=/;
+    opendir(my $dir, "/etc/pve/nodes/$node/qemu-server") or die "Cannot inspect templates\n";
+    my @ids = sort { $a <=> $b } grep { $_ >= $start && $_ <= $templates_last }
+        map { m{^([1-9][0-9]{2,8})\.conf$} ? $1 : () } readdir($dir);
+    closedir($dir) or die "Cannot close template inventory\n";
+    for my $id (@ids) {
+        my $template = $describe->($id) or next;
+        if ($page && length(encode_json({ templates => [@held, $template], next => $templates_last })) + 1 > 64 * 1024) {
+            die "Template exceeds helper frame\n" unless @held;
+            print encode_json({ templates => \@held, next => 0 + $id }), "\n";
+            return;
         }
+        die "Duplicate image digest requires reconciliation\n" if !$all && @held;
+        push @held, $template;
+    }
+    if ($page) {
+        print encode_json({ templates => \@held, next => 0 }), "\n";
+        return;
     }
     my $clone_in_flight = sub {
         for my $id ($first .. $last) {
@@ -443,10 +486,10 @@ sub custom_request {
     my ($lock) = @_;
     my $scope = "$first-$last:$templates_first-$templates_last";
     if ($verb eq 'custom-fence') {
-        die "Invalid custom image request\n" if @request;
+        die "Invalid custom image request\n" unless @request == 1;
         my $ticket = read_line('/usr/bin/cat', '/proc/sys/kernel/random/uuid');
         die "Cannot create ticket\n" unless $ticket =~ /^[a-f0-9-]{36}$/;
-        my $record = "$scope:$ticket";
+        my $record = "$scope:$request[0]:$ticket";
         truncate($lock, 0) && syswrite($lock, $record) == length($record)
             or die "Cannot record ticket\n";
         print encode_json({ templates => \@held, ticket => $ticket }), "\n";
@@ -470,12 +513,8 @@ sub custom_request {
     die "Invalid custom image request\n" unless $verb eq 'custom-install' && @request == 5 && $ticket =~ /^[a-f0-9-]{36}$/ && $held_bytes =~ /^[0-9]+$/ && $budget =~ /^[1-9][0-9]*$/ &&
         $display =~ /^(serial0|std|virtio)$/;
     my $record = <$lock> // '';
-    die "Stale image install ticket\n" unless $record eq "$scope:$ticket" && truncate($lock, 0);
-    my $roles = { map { $_->{roleid} => join(',', sort split /,/, $_->{privs} // '') } @{ pve_json('pveum', 'role', 'list') } };
-    for my $grant (@clone_grants) {
-        die "Role $grant->[1] must hold exactly VM.Audit and VM.Clone\n"
-            unless ($roles->{$grant->[1]} // '') eq 'VM.Audit,VM.Clone';
-    }
+    die "Stale image install ticket\n" unless $record eq "$scope:$sha:$ticket" && truncate($lock, 0);
+    $verify_roles->();
     my $template_name = 'lease-image-' . substr($sha, 0, 12);
     if ($existing) {
         print encode_json({ %$existing, changed => JSON::PP::false }), "\n";
@@ -562,6 +601,7 @@ sub custom_request {
         }
         die $error;
     }
+    undef $acls;
     my $template = $describe->($id) or die "The built template does not describe itself\n";
     print encode_json({ %$template, changed => JSON::PP::true }), "\n";
 }

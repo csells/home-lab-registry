@@ -42,8 +42,8 @@ case "${1-}" in
     install-image) [ "$#" -eq 3 ] && [ -n "$image" ] && exec /usr/bin/sudo -n "$helper" image "$first" "$last" "$store" $image $display "$@" ;;
     console-grant|console-revoke) [ "$#" -eq 3 ] && [ -n "$console" ] && exec /usr/bin/sudo -n "$helper" console "$first" "$last" "$store" "$console" "${isos:--}" "$@" ;;
     custom-install) [ "$#" -eq 6 ] && [ -n "$templates" ] && exec /usr/bin/sudo -n "$helper" custom "$first" "$last" "$store" "$templates" "${max_disk:-physical}" "$bridge" "$clone" "$@" ;;
-    custom-remove) [ "$#" -eq 2 ] && [ -n "$templates" ] && exec /usr/bin/sudo -n "$helper" custom "$first" "$last" "$store" "$templates" "${max_disk:-physical}" "$bridge" "$clone" "$@" ;;
-    custom-list|custom-fence) [ "$#" -eq 1 ] && [ -n "$templates" ] && exec /usr/bin/sudo -n "$helper" custom "$first" "$last" "$store" "$templates" "${max_disk:-physical}" "$bridge" "$clone" "$@" ;;
+    custom-remove|custom-fence|custom-page) [ "$#" -eq 2 ] && [ -n "$templates" ] && exec /usr/bin/sudo -n "$helper" custom "$first" "$last" "$store" "$templates" "${max_disk:-physical}" "$bridge" "$clone" "$@" ;;
+    custom-list) [ "$#" -eq 1 ] && [ -n "$templates" ] && exec /usr/bin/sudo -n "$helper" custom "$first" "$last" "$store" "$templates" "${max_disk:-physical}" "$bridge" "$clone" "$@" ;;
     console-token) [ "$#" -eq 4 ] && [ -n "$console" ] && exec /usr/bin/sudo -n "$helper" console "$first" "$last" "$store" "$console" "${isos:--}" "$@" ;;
 esac
 exit 2

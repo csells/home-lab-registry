@@ -672,7 +672,10 @@ commit. Preserve the exact old bundle, binaries, both helper files, image,
 enrollment and private configuration. Keep an independently stored consistent
 ledger snapshot and its matching witness as evidence. Keep credentials private.
 
-1. Fence new work and reconcile outstanding imports, uploads, growth and
+1. Keep ingress fenced outside the platform throughout activation. The
+   release script can restart the previous services automatically on a failed
+   health check. It cannot restore host helpers. Clear queued background work
+   as well as client requests. Reconcile outstanding imports, uploads, growth and
    provider tasks with the old controller. Its imports have no durable
    `image_import` record. Prove the remote helper has stopped before switching.
    Keep all active slots, reservations and held guests bound to the same IDs.
@@ -692,20 +695,27 @@ ledger snapshot and its matching witness as evidence. Keep credentials private.
    defaults and requests. New rows carry one and use requested CPU/RAM.
    Check revision equality and unchanged controller generation, identities,
    lease ownership, deadlines, holds, image pins and pending operations.
-5. Image uploads and fetches share the store's measured writable bytes.
-   Only registered, private, single-link partial transfers are recovered at
-   restart. Each import holds its node in the ledger. A locked
-   `custom-fence` listing invalidates older tickets. The helper consumes one
-   ticket per install, bounds decompression by scratch space and net pool
-   capacity and rechecks reservations before import. After interruption, wait
-   for a fenced listing and reconcile identity before retrying. Leave partial
-   templates held for investigation. Never remove a guest by ID alone.
-6. For rollback, fence admission again. Finish imports and require an empty
-   `image_import` table. Drain requests the old build cannot represent,
-   including below-default CPU/RAM and version 2 Apple leases. Preserve
-   holds until their owner resolves them. Restore the paired old helpers,
-   matching configuration, worker and platform bundle. Start on the advanced
-   ledger and witness. The old build ignores the extra table and column and
-   writes zero by default. Never rewind either record or re-enroll to bypass
-   a mismatch. Verify the remaining leases, renewals, cleanup and witness
-   before admitting new work.
+5. Verify the image store can consume its measured space without exhausting
+   the ledger and witness. Use an independently backed store and test the
+   mount, ownership and byte accounting. Cancelled writes release partial
+   files. Restart removes only owned registered partials and rehashes
+   registered final blobs missing a witnessed record. Unmatched files stay
+   untouched for reconciliation.
+6. Each import holds its node in the ledger. A locked `custom-fence SHA256`
+   invalidates older install tickets and checks one digest. `custom-page FIRST`
+   bounds each inventory reply. The helper consumes one ticket per install,
+   bounds decompression by scratch space and net pool capacity, and rechecks
+   reservations before import. Verify template identity, boot volume, lock
+   state and both clone grants before adoption. Keep incomplete templates
+   held for investigation. Never remove a guest by ID alone.
+7. For rollback, keep admission fenced. Require no queued jobs and an empty
+   `image_import` table. Check both active image pins and ready templates
+   against each old `max_disk_mib`. Drain anything the old build cannot
+   represent, including below-default CPU/RAM and version 2 Apple leases.
+   Preserve holds until their owner resolves them. Even after automatic
+   fallback, stop the services, restore the exact old helpers, configuration,
+   worker and platform bundle and verify the complete pair. Start on the
+   advanced ledger and witness. The old build ignores the extra table and
+   column and writes zero by default. Never rewind either record or re-enroll
+   to bypass a mismatch. Verify leases, holds, reservations, custom image
+   access, renewal, cleanup and witness before admitting new work.
