@@ -47,7 +47,7 @@ interface Size { vcpus: number | null; memory_mib: number | null; disk_mib: numb
 
 export interface HeldReport {
   as_of: number;
-  hosts: { node: string; pools: string[]; storage_total_mib?: number; storage_free_mib?: number; storage_floor_mib?: number; error?: string }[];
+  hosts: { node: string; pools: string[]; storage_total_mib?: number; storage_free_mib?: number; error?: string }[];
   overdue: (Size & { lease: string; task: string; owner: string; pool: string; node: string; overdue_seconds: number;
     hold: string | null; hold_reason: string | null })[];
   outside: (Size & { node: string; id: string; name: string | null; type: string | null; status: string;

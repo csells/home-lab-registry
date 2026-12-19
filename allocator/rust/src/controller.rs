@@ -361,7 +361,11 @@ impl Controller {
                 }
                 pools.insert(pool.clone());
                 let leased = same_pool(&self.slots, id).iter().filter(|other| busy.contains(*other)).count();
-                let observation = self.provider.call(json!({"action":"capabilities","slot_id":id,
+                if self.check_import(id).is_err() {
+                    slots.push(json!({"id":pool,"admission":"image_import_in_progress"}));
+                    continue;
+                }
+                let observation = self.provider.call(json!({"action":"capabilities","slot_id":id,"reservations":self.totals(id)?,
                     "host_leases":self.host_leases(id)?}));
                 match observation {
                     Ok(mut value) if value.is_object() => {
@@ -375,7 +379,7 @@ impl Controller {
             }
             let observation = self
                 .provider
-                .call(json!({"action":"capabilities","slot_id":id}));
+                .call(json!({"action":"capabilities","slot_id":id,"reservations":self.totals(id)?}));
 
             match observation {
                 Ok(mut value) if value.is_object() => {
@@ -426,6 +430,16 @@ impl Controller {
 
     /// Open capacity reservations on the slot's host. Slots of one host pool
     /// share its capacity, so their reservations are summed.
+    pub(crate) fn check_import(&self, slot: &str) -> Result<(), Rejected> {
+        if let Some(node) = self.images.as_ref().and_then(|store| store.importing_node.as_ref())
+            && self.slots.get(slot).is_some_and(|bound| &bound.node == node)
+        {
+            return Err(Rejected::new("image_import_in_progress",
+                "A template import is writing to this pool. Retry when its size is verified.", 409));
+        }
+        Ok(())
+    }
+
     pub(crate) fn totals(&self, slot: &str) -> Result<(i64, i64), Rejected> {
         let (mut memory, mut storage) = (0_i64, 0_i64);
         for id in self.host_slots(slot) {
@@ -435,8 +449,8 @@ impl Controller {
                 [&id],
                 |row| Ok((row.get(0)?, row.get(1)?)),
             )?;
-            memory += m;
-            storage += s;
+            memory = memory.checked_add(m).ok_or_else(invalid_data)?;
+            storage = storage.checked_add(s).ok_or_else(invalid_data)?;
         }
         Ok((memory, storage))
     }
@@ -511,6 +525,11 @@ impl Controller {
             }
             let key = slot.pool.clone().unwrap_or_else(|| id.clone());
             if decided.contains(&key) {
+                continue;
+            }
+            if let Err(error) = self.check_import(id) {
+                reasons.insert(key.clone(), error);
+                decided.insert(key);
                 continue;
             }
             // An image lease goes only to pools that hold its template.
@@ -1007,6 +1026,7 @@ impl Controller {
             return self.public(&row, None);
         }
         self.ledger.verify()?;
+        self.check_import(text(&row, "slot_id")?)?;
         let mut preflight = provider_shape(&row, "prepare-active-grow")?;
         preflight["target_disk_mib"] = json!(target);
         preflight["reservations"] = json!(self.totals(text(&row, "slot_id")?)?);

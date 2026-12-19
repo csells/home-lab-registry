@@ -10,7 +10,10 @@ fn preflight_checks_the_pinned_recipe_and_refuses_unresolved_work() {
     let template = store.join("vms/qualified-template");
     fs::create_dir_all(&template).unwrap();
     fs::create_dir(&state).unwrap();
-    fs::write(template.join("config.json"), b"{}").unwrap();
+    let recipe = br#"{"cpuCount":2,"cpuCountMin":2,"memorySize":4194304,"memorySizeMin":2097152}"#;
+    let digest: String = ring::digest::digest(&ring::digest::SHA256, recipe)
+        .as_ref().iter().map(|byte| format!("{byte:02x}")).collect();
+    fs::write(template.join("config.json"), recipe).unwrap();
     let binary = root.path().join("tart");
     fs::write(&binary, "#!/bin/sh\ncase $1 in\nlist) printf '%s' '[{\"Name\":\"qualified-template\",\"Source\":\"local\",\"Running\":false}]' ;;\n*) exit 7 ;;\nesac\n").unwrap();
     fs::set_permissions(&binary, fs::Permissions::from_mode(0o700)).unwrap();
@@ -19,7 +22,7 @@ fn preflight_checks_the_pinned_recipe_and_refuses_unresolved_work() {
     let path = root.path().join("config");
     let settings = json!({
         "state":state,"tart_home":store,"tart_binary":binary,"template":"qualified-template",
-        "template_config_sha256":"44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+        "template_config_sha256":digest,
         "identity":"1".repeat(32), "shape":{"vcpus":1,"memory_mib":1,"disk_mib":1},
         "interface":"en0","guest_network":"192.0.2.0/24","max_running":1,
         "disk_reserve_mib":1,"memory_floor_mib":0,"storage_floor_mib":0,
@@ -50,7 +53,7 @@ fn preflight_checks_the_pinned_recipe_and_refuses_unresolved_work() {
     assert!(!out.status.success());
     fs::write(template.join("config.json"), b"changed").unwrap();
     assert!(String::from_utf8_lossy(&preflight(&settings).stderr).contains("pinned and stopped"));
-    fs::write(template.join("config.json"), b"{}").unwrap();
+    fs::write(template.join("config.json"), recipe).unwrap();
     let lease = "2".repeat(32);
     fs::write(
         state.join(format!("lease-{lease}.json")),

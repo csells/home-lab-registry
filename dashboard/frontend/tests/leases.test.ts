@@ -62,7 +62,7 @@ test('Held capacity loads the held report and formats sizes and ages', async () 
   const { age, gib } = await import('../leases.ts');
   const report = {
     as_of: 50,
-    hosts: [{ node: 'node-a', pools: ['debian'], storage_total_mib: 398336, storage_free_mib: 187392, storage_floor_mib: 39833 }],
+    hosts: [{ node: 'node-a', pools: ['debian'], storage_total_mib: 398336, storage_free_mib: 187392 }],
     overdue: [], outside: [], oversized: [],
     totals: { overdue: { vcpus: 0, memory_mib: 0, disk_mib: 0 }, outside: { vcpus: 0, memory_mib: 0, disk_mib: 0 },
       oversized: { unused_memory_mib: 0 } },

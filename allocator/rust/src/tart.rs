@@ -179,10 +179,12 @@ impl Tart {
 
     pub fn capacity(
         &self,
-        allow_running: bool,
+        requirements: &Value,
+        offer: bool,
+        allocate: bool,
         reservations: [i64; 2],
     ) -> Result<Observation, Rejected> {
-        let reply = self.call("capacity", json!({"allow_running":allow_running}))?;
+        let reply = self.call("capacity", json!({"requirements":requirements}))?;
         if reply["shape"] != json!(self.shape) {
             return Err(Rejected::new(
                 "apple_recipe_changed",
@@ -190,38 +192,31 @@ impl Tart {
                 409,
             ));
         }
-        let available = |field: &str, amount: i64, code: &str| -> Result<i64, Rejected> {
-            let floor = reply[format!("floor_{field}")]
-                .as_i64()
-                .ok_or_else(unreachable_worker)?;
-            let value = reply[field]
-                .as_i64()
-                .and_then(|value| value.checked_sub(amount.checked_mul(MIB)?))
-                .ok_or_else(unreachable_worker)?;
-            if value < floor {
-                return Err(Rejected::new(
-                    code,
-                    "Apple host cannot preserve its configured headroom.",
-                    409,
-                ));
+        let allocation: Shape = serde_json::from_value(reply["allocation"].clone())
+            .map_err(|_| unreachable_worker())?;
+        let threads = reply["threads"].as_i64().filter(|n| *n >= allocation.vcpus).ok_or_else(unreachable_worker)?;
+        if allocation.vcpus < 1 || allocation.memory_mib < 1 || allocation.disk_mib < 1 {
+            return Err(unreachable_worker());
+        }
+        let balance = |field: &str, amount: i64, reserved: i64, code: &str| -> Result<i64, Rejected> {
+            let available = reply[field].as_i64()
+                .and_then(|after| after.checked_add(amount.checked_mul(MIB)?))
+                .filter(|before| *before >= 0).ok_or_else(unreachable_worker)?;
+            let free = available - reserved.checked_mul(MIB).ok_or_else(unreachable_worker)?;
+            let need = if allocate { amount } else { 0 };
+            if !offer && free < need * MIB {
+                return Err(Rejected::new(code, format!(
+                    "Apple host has {} MiB available. Reservations hold {reserved} MiB. The request needs {need} MiB.",
+                    available / MIB), 409));
             }
-            Ok(value)
+            Ok(free - need * MIB)
         };
-        Ok(Observation {
-            shape: self.shape,
-            memory: available(
-                "memory_after_start",
-                reservations[0],
-                "host_memory_headroom",
-            )?,
-            storage: available(
-                "storage_after_writes",
-                reservations[1],
-                "host_storage_headroom",
-            )?,
-            // The Tart worker applies its own reserve before reporting.
-            storage_floor: 0,
-        })
+        let memory = balance("memory_after_start", allocation.memory_mib, reservations[0], "host_memory_headroom")?;
+        let storage = balance("storage_after_writes", allocation.disk_mib, reservations[1], "host_storage_headroom")?;
+        let shape = if offer {
+            Shape { vcpus: threads, memory_mib: memory.max(0) / MIB, disk_mib: storage.max(0) / MIB }
+        } else { allocation };
+        Ok(Observation { shape, memory, storage })
     }
 
     pub fn task_matches(&self, task: &str, phase: &str, lease: &str) -> bool {

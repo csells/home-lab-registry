@@ -6,7 +6,7 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
-    io::{Read, Write},
+    io::Read,
     path::{Path, PathBuf},
     time::Duration,
 };
@@ -18,16 +18,16 @@ use serde_json::{Value, json};
 use super::{Controller, now};
 use crate::{
     Provider, Rejected,
-    custom_images::{IMAGE_RECIPE, ImageRef, Quota, Readiness, Registration, Source, Usage, collectable},
+    custom_images::{IMAGE_RECIPE, ImageRef, Readiness, Registration, Source, collectable, template_room},
     rows::{sqlite_json, stored},
 };
 
 pub(crate) struct ImageStore {
     directory: PathBuf,
-    quota: Quota,
     fetch_ca: Option<Vec<u8>>,
     /// The fewest template IDs any custom-image pool has.
     template_slots: u64,
+    pub(super) importing_node: Option<String>,
     /// When each pool's templates were last compared with the ledger.
     reconciled: BTreeMap<String, std::time::Instant>,
 }
@@ -57,9 +57,9 @@ impl ImageStore {
             .ok_or_else(|| invalid("images needs at least one host pool with custom_images."))?;
         Ok(Some(Self {
             directory: directory.into(),
-            quota: Quota::open(settings)?,
             fetch_ca,
             template_slots,
+            importing_node: None,
             reconciled: BTreeMap::new(),
         }))
     }
@@ -77,7 +77,7 @@ impl ImageStore {
 #[derive(Debug)]
 pub enum ImageJob {
     Fetch { owner: String, name: String, digest: String, url: String, limit: u64, part: PathBuf },
-    Install { digest: String, pool: String, slot: String, path: PathBuf, display: String },
+    Install { digest: String, pool: String, slot: String, path: PathBuf, display: String, budget: i64 },
     Remove { digest: String, pool: String, slot: String },
     Delete { digest: String, path: PathBuf },
     /// Removes templates a pool holds that the ledger never recorded (a
@@ -127,13 +127,16 @@ pub(crate) fn store_stream(mut input: impl Read, part: &Path, limit: u64) -> Res
         if size > limit {
             let _ = fs::remove_file(part);
             return Err(Rejected::new(
-                "image_quota_exceeded",
-                format!("The image is larger than the {limit} bytes this owner may still store."),
+                "image_storage_exhausted",
+                format!("The image is larger than the {limit} bytes available in the image store."),
                 413,
             ));
         }
         context.update(&buffer[..read]);
-        output.write_all(&buffer[..read]).map_err(|_| failed())?;
+        if let Err(error) = crate::capacity::write_image_chunk(&mut output, part, &buffer[..read]) {
+            let _ = fs::remove_file(part);
+            return Err(error);
+        }
     }
     output.sync_all().map_err(|_| failed())?;
     Ok((size, hex(context.finish().as_ref())))
@@ -146,8 +149,8 @@ pub fn run_image_job(job: &ImageJob, provider: &Provider, fetch_ca: Option<&[u8]
             Ok((size, digest)) => ImageOutcome::Fetched { size, digest },
             Err(error) => ImageOutcome::Failed(error),
         },
-        ImageJob::Install { digest, slot, path, display, .. } => match provider.call(json!({
-            "action":"custom-install","slot_id":slot,"sha256":digest,"path":path,"display":display})) {
+        ImageJob::Install { digest, slot, path, display, budget, .. } => match provider.call(json!({
+            "action":"custom-install","slot_id":slot,"budget":budget,"sha256":digest,"path":path,"display":display})) {
             Ok(template) => ImageOutcome::Installed(template),
             Err(error) => ImageOutcome::Failed(error),
         },
@@ -202,8 +205,8 @@ fn fetch(url: &str, limit: u64, part: &Path, ca: Option<&[u8]>) -> Result<(u64, 
     }
     if response.content_length().is_some_and(|length| length > limit) {
         return Err(Rejected::new(
-            "image_quota_exceeded",
-            format!("The image is larger than the {limit} bytes this owner may still store."),
+            "image_storage_exhausted",
+            format!("The image is larger than the {limit} bytes available in the image store."),
             413,
         ));
     }
@@ -257,33 +260,14 @@ impl Controller {
             .collect())
     }
 
-    fn usage(&self, owner: &str) -> Result<Usage, Rejected> {
+    fn template_count(&self) -> Result<u64, Rejected> {
         let db = self.database();
-        let owner_images: u64 = db.query_row(
-            "SELECT count(*) FROM custom_image WHERE owner=? AND retired_at IS NULL AND state!='failed'",
-            [owner],
-            |row| row.get::<_, i64>(0),
-        )? as u64;
-        let owner_bytes: u64 = db.query_row(
-            "SELECT coalesce(sum(size),0) FROM image_blob WHERE sha256 IN (SELECT sha256 FROM custom_image
-             WHERE owner=? AND retired_at IS NULL AND state!='failed')",
-            [owner],
-            |row| row.get::<_, i64>(0),
-        )? as u64;
-        let store_bytes: u64 =
-            db.query_row("SELECT coalesce(sum(size),0) FROM image_blob", [], |row| row.get::<_, i64>(0))? as u64;
         let mut held = self.active_digests()?;
         let mut query = db.prepare("SELECT DISTINCT sha256 FROM image_template")?;
         for digest in query.query_map([], |row| row.get::<_, String>(0))? {
             held.insert(digest?);
         }
-        Ok(Usage {
-            owner_images,
-            owner_bytes,
-            store_bytes,
-            digests: held.len() as u64,
-            template_slots: self.store()?.template_slots,
-        })
+        Ok(held.len() as u64)
     }
 
     fn image_row(&self, owner: &str, name: &str) -> Result<Value, Rejected> {
@@ -347,7 +331,8 @@ impl Controller {
                 .query_row("SELECT 1 FROM image_template WHERE sha256=? LIMIT 1", [&registration.sha256], |_| Ok(()))
                 .optional()?
                 .is_none();
-        self.store()?.quota.admit(&self.usage(owner)?, new_digest && !stored_blob)?;
+        template_room(self.template_count()?, self.store()?.template_slots, new_digest)?;
+        if !stored_blob { self.upload_allowance()?; }
         let (state, url) = match (&registration.source, stored_blob) {
             (_, true) => ("installing", None),
             (Source::Url(url), false) => ("fetching", Some(url.clone())),
@@ -383,18 +368,13 @@ impl Controller {
         // An owner about to upload learns how many bytes it may send, so a
         // refusal comes before the transfer rather than cutting it off.
         if row["state"] == "awaiting-upload" && row["retired_at"].is_null() {
-            image["upload_limit"] = json!(self.upload_allowance(owner)?);
+            image["upload_limit"] = json!(self.upload_allowance()?);
         }
         Ok(image)
     }
 
-    /// How many bytes an owner's image awaiting upload may hold. Its name and
-    /// digest are already counted, so only its bytes need room.
-    fn upload_allowance(&self, owner: &str) -> Result<u64, Rejected> {
-        let mut usage = self.usage(owner)?;
-        usage.owner_images = usage.owner_images.saturating_sub(1);
-        usage.digests = usage.digests.saturating_sub(1);
-        self.store()?.quota.admit(&usage, true)
+    fn upload_allowance(&self) -> Result<u64, Rejected> {
+        crate::capacity::image_room(&self.store()?.directory)
     }
 
     /// Stops new leases of the image. Its template and file are deleted once
@@ -423,7 +403,7 @@ impl Controller {
             ));
         }
         let digest = row["sha256"].as_str().unwrap_or_default().to_owned();
-        let limit = self.upload_allowance(owner)?;
+        let limit = self.upload_allowance()?;
         Ok((self.store()?.part(&digest), limit, digest))
     }
 
@@ -488,10 +468,7 @@ impl Controller {
         if let Some(row) = fetch {
             let owner = row["owner"].as_str().unwrap_or_default().to_owned();
             let digest = row["sha256"].as_str().unwrap_or_default().to_owned();
-            let mut usage = self.usage(&owner)?;
-            usage.owner_images -= 1;
-            usage.digests = usage.digests.saturating_sub(1);
-            match self.store()?.quota.admit(&usage, true) {
+            match self.upload_allowance() {
                 Ok(limit) => {
                     return Ok(Some(ImageJob::Fetch {
                         owner,
@@ -540,7 +517,16 @@ impl Controller {
                     // A removal in flight finishes before the template is rebuilt.
                     Some(_) => complete = false,
                     None => {
+                        // Snapshot the remaining physical budget under the same
+                        // controller lock as acquire, grow and reservations.
+                        let observed = self.provider.call(json!({"action":"capabilities","slot_id":slot,
+                            "reservations":self.totals(slot)?, "host_leases":self.host_leases(slot)?}))?;
+                        let budget = observed["disk_mib"].as_i64()
+                            .and_then(|mib| mib.checked_mul(crate::capacity::MIB)).ok_or_else(store_unavailable)?;
+                        self.images.as_mut().ok_or_else(store_unavailable)?.importing_node =
+                            Some(self.slots[slot].node.clone());
                         return Ok(Some(ImageJob::Install {
+                            budget,
                             digest: digest.clone(),
                             pool: pool.clone(),
                             slot: slot.clone(),
@@ -633,6 +619,9 @@ impl Controller {
 
     pub fn finish_image_job(&mut self, job: ImageJob, outcome: ImageOutcome) -> Result<(), Rejected> {
         self.ledger.verify()?;
+        if matches!(&job, ImageJob::Install { .. }) {
+            self.images.as_mut().ok_or_else(store_unavailable)?.importing_node = None;
+        }
         match (job, outcome) {
             (ImageJob::Fetch { owner, name, digest, part, .. }, ImageOutcome::Fetched { size, digest: actual }) => {
                 if actual == digest {
@@ -748,7 +737,7 @@ mod tests {
         assert_eq!(digest, "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
         assert_eq!(std::fs::read(&part).unwrap(), b"abc");
         let error = store_stream(&b"abcd"[..], &part, 3).unwrap_err();
-        assert_eq!(error.code(), "image_quota_exceeded");
+        assert_eq!(error.code(), "image_storage_exhausted");
         assert!(!part.exists(), "a refused image leaves no partial file");
     }
 }

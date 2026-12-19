@@ -29,12 +29,6 @@ pub(crate) struct Shape {
 }
 
 impl Shape {
-    fn fits(self, maximum: Self) -> bool {
-        (1..=maximum.vcpus).contains(&self.vcpus)
-            && (1..=maximum.memory_mib).contains(&self.memory_mib)
-            && (1..=maximum.disk_mib).contains(&self.disk_mib)
-    }
-
     pub fn for_request(self, request: &Value) -> Result<Self, Rejected> {
         let disk = self
             .disk_mib
@@ -44,12 +38,8 @@ impl Shape {
             .map(|value| value / 1024 * 1024)
             .ok_or_else(shape_unverified)?;
         Ok(Self {
-            vcpus: self
-                .vcpus
-                .max(request["vcpus"].as_i64().unwrap_or_default()),
-            memory_mib: self
-                .memory_mib
-                .max(request["memory_mib"].as_i64().unwrap_or_default()),
+            vcpus: request["vcpus"].as_i64().unwrap_or(self.vcpus),
+            memory_mib: request["memory_mib"].as_i64().unwrap_or(self.memory_mib),
             disk_mib,
         })
     }
@@ -95,12 +85,11 @@ pub(crate) struct DynamicScope {
     template_uuid: String,
     template_volume: String,
     pub default: Shape,
-    /// An operator limit for this scope. A host pool normally has none and
-    /// admits any shape its live headroom allows.
+    /// Preserved solely for the enrolled legacy identity.
     pub maximum: Option<Shape>,
     /// Proxmox storage type of the lease disks: `dir`, or a block pool
     /// (`lvmthin`, `zfspool`) whose volumes are named `STORE:vm-ID-disk-N`.
-    storage_type: &'static str,
+    pub storage_type: &'static str,
     thin: bool,
     /// Several leases share the Proxmox pool; each owns only its guest ID.
     pub shared_pool: bool,
@@ -117,13 +106,12 @@ pub(crate) struct DynamicScope {
     pub custom: Option<CustomImages>,
 }
 
-/// A custom-image pool's template range and the largest image disk a
-/// template may hold.
+/// A custom-image pool's template range and legacy binding field.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct CustomImages {
     pub first: u64,
     pub last: u64,
-    pub max_disk_mib: i64,
+    pub max_disk_mib: Option<i64>,
 }
 
 impl CustomImages {
@@ -135,13 +123,9 @@ impl CustomImages {
         }
         let map = value.as_object().ok_or_else(invalid)?;
         let templates = value["templates"].as_u64().filter(|count| *count >= 1);
-        let max_disk_mib = value["max_disk_mib"]
-            .as_i64()
-            .filter(|disk| *disk >= 1024 && disk % 1024 == 0);
-        let (Some(templates), Some(max_disk_mib)) = (templates, max_disk_mib) else {
-            return Err(invalid());
-        };
-        if map.len() != 2 || last < first || templates > last - first {
+        let max_disk_mib = value.get("max_disk_mib").map(|disk| disk.as_i64().ok_or_else(invalid)).transpose()?;
+        let templates = templates.ok_or_else(invalid)?;
+        if map.len() != 1 + usize::from(max_disk_mib.is_some()) || last < first || templates > last - first {
             return Err(invalid());
         }
         Ok(Some(Self {
@@ -484,9 +468,7 @@ impl DynamicScope {
             || (!custom && !identifier(&template_name))
             || (!custom && !template_volume.starts_with(&format!("{storage}:")))
             || !positive
-            || maximum.is_some_and(|maximum| !default.fits(maximum) || maximum.disk_mib % 1024 != 0)
             || default.disk_mib % 1024 != 0
-            || (thin && maximum.is_some())
         {
             return Err(invalid());
         }
@@ -581,26 +563,6 @@ impl DynamicScope {
         binding
     }
 
-    /// Rejects a shape beyond an operator-configured limit before measuring headroom.
-    pub fn within_limit(&self, shape: Shape) -> Result<Shape, Rejected> {
-        match self.maximum {
-            Some(maximum) if !shape.fits(maximum) => Err(Rejected::new(
-                "slot_shape_limit",
-                format!(
-                    "This slot is limited to {} vCPUs, {} MiB memory and {} MiB disk; the request needs {} vCPUs, {} MiB and {} MiB.",
-                    maximum.vcpus,
-                    maximum.memory_mib,
-                    maximum.disk_mib,
-                    shape.vcpus,
-                    shape.memory_mib,
-                    shape.disk_mib
-                ),
-                409,
-            )),
-            _ => Ok(shape),
-        }
-    }
-
     fn volume_prefix(&self, guest: &str) -> String {
         if self.thin {
             format!("{}:vm-{guest}-disk-", self.storage)
@@ -686,7 +648,7 @@ impl DynamicScope {
         let custom = self.custom.ok_or_else(|| {
             Rejected::new("image_unsupported", "This pool serves only its own image.", 422)
         })?;
-        let pin = crate::custom_images::template_pin(pin, (custom.first, custom.last), custom.max_disk_mib)?;
+        let pin = crate::custom_images::template_pin(pin, (custom.first, custom.last))?;
         let text = |key: &str| pin[key].as_str().unwrap_or_default().to_owned();
         let digest = text("sha256");
         let template_id = text("template_id");

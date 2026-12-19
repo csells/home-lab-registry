@@ -16,13 +16,13 @@
 #       UUID, bridge and display, so every pool clones the same versioned image.
 #       The display defaults to the serial console; a desktop recipe pins a
 #       graphical one.
-#   custom-install SHA256 DISPLAY      (mode "custom", pinned TEMPLATES=A-B,
-#   custom-remove SHA256                MAX_DISK GiB, BRIDGE and CLONE grants)
+#   custom-install SHA256 DISPLAY AVAILABLE_BYTES      (mode "custom", pinned TEMPLATES=A-B,
+#   custom-remove SHA256                the measured physical budget, BRIDGE and CLONE grants)
 #   custom-list
 #       Manage a custom-image pool's per-digest templates, which live in the
 #       pinned template range outside the lease slots. An install reads an
 #       owner's zstd-compressed raw image on stdin, checks its SHA-256, refuses
-#       one that decompresses beyond MAX_DISK GiB, and builds the template
+#       one that decompresses beyond the measured physical budget, and builds the template
 #       lease-image-<first 12 hex> in the lowest free ID with a new hardware
 #       UUID. An existing template with that digest is reused. Each pinned
 #       USER[!TOKEN]:ROLE grant, whose role holds exactly VM.Audit and VM.Clone,
@@ -55,15 +55,15 @@ my ($mode, $first, $last, $store, @request) = @ARGV;
 my ($template, $template_name, $template_uuid, $bridge);
 my $display = 'serial0';
 my ($role_prefix, $iso_store);
-my ($templates_first, $templates_last, $max_disk_gib, @clone_grants);
+my ($templates_first, $templates_last, @clone_grants);
 if (($mode // '') eq 'custom') {
     my ($range, $max, $custom_bridge, $grants) = splice(@request, 0, 4);
     die "Invalid custom image scope\n" unless defined $grants && $range =~ /^([1-9][0-9]{2,8})-([1-9][0-9]{2,8})$/;
     ($templates_first, $templates_last) = ($1, $2);
     die "Invalid custom image scope\n" unless $templates_first <= $templates_last &&
-        $templates_last - $templates_first < 16 && $max =~ /^[1-9][0-9]{0,3}$/ &&
+        $max =~ /^(?:physical|[1-9][0-9]*)$/ &&
         $custom_bridge =~ /^vmbr[0-9]{1,4}$/;
-    ($max_disk_gib, $bridge) = ($max, $custom_bridge);
+    $bridge = $custom_bridge;
     for my $grant (split /,/, $grants) {
         # A privilege-separated token holds only what both it and its user
         # are granted, so a grant names the user, the token or both.
@@ -85,7 +85,7 @@ if (($mode // '') eq 'image') {
 }
 die "Invalid pool scope\n" unless defined $store && $mode =~ /^(inventory|read|image|console|custom)$/ &&
     $first =~ /^[1-9][0-9]{2,8}$/ && $last =~ /^[1-9][0-9]{2,8}$/ && $first <= $last &&
-    $last - $first < 64 && $store =~ /^[A-Za-z0-9-]+$/;
+    $store =~ /^[A-Za-z0-9-]+$/;
 
 my $scfg = PVE::Storage::config();
 my $spec = PVE::Storage::storage_config($scfg, $store);
@@ -190,6 +190,50 @@ if ($mode eq 'image') {
     print encode_json({ installed => $version, changed => JSON::PP::true }), "\n";
     exit 0;
 }
+# No caller-selected device or command. Only the storage pinned by sudoers.
+sub read_line {
+    open(my $fh, '-|', @_) or die "Cannot read host capacity\n";
+    my @lines = <$fh>;
+    close($fh) && @lines == 1 or die "Invalid capacity report\n";
+    chomp($lines[0]);
+    return $lines[0];
+}
+
+sub pool_capacity {
+    my $node = PVE::INotify::nodename();
+    my $report = { node => $node, storage => $store, type => $spec->{type} };
+    if ($spec->{type} eq 'zfspool') {
+        my $pool = $spec->{pool};
+        die "Invalid dataset\n" unless $pool =~ /^[a-zA-Z0-9][a-zA-Z0-9_.\/-]*$/;
+        my $free = read_line('/usr/sbin/zfs', 'get', '-Hp', '-o', 'value', 'available', $pool);
+        die "Invalid dataset capacity\n" unless $free =~ /^\d+$/;
+        return { %$report, available => 0 + $free };
+    }
+    my @names = @$spec{qw(vgname thinpool)};
+    for (@names) {
+        die "Invalid thin pool\n" unless defined && /^[a-zA-Z0-9_.+][a-zA-Z0-9_.+-]*$/;
+        s/-/--/g;
+    }
+    my $device = join('-', @names, 'tpool');
+    my $table = read_line('/usr/sbin/dmsetup', 'table', $device);
+    my ($sectors) = $table =~ /^0 \d+ thin-pool \d+:\d+ \d+:\d+ ([1-9]\d*) /;
+    my $status = read_line('/usr/sbin/dmsetup', 'status', $device);
+    # Kernel dm-thin status reports a metadata low watermark in blocks.
+    # Reject failed, read-only, out-of-data-space and needs_check states.
+    my ($mu,$mt,$du,$dt,$low) = $status =~
+        /^0 \d+ thin-pool \d+ (\d+)\/(\d+) (\d+)\/(\d+) (?:-|\d+) rw (?:no_)?discard_passdown (?:queue|error)_if_no_space - (\d+)\s*$/;
+    die "Thin pool status unverified\n" unless defined($low) && $sectors && $mt && $dt &&
+        $mu <= $mt && $du <= $dt && $low < $mt;
+    die "Thin metadata at kernel watermark\n" if $mt - $mu <= $low;
+    return { %$report, available => ($dt - $du) * $sectors * 512,
+        metadata_free => $mt - $mu, metadata_low => 0 + $low };
+}
+
+if ($mode eq 'inventory' && $verb eq 'inventory' && @request == 1 && $request[0] eq 'capacity') {
+    print encode_json(pool_capacity()), "\n";
+    exit 0;
+}
+
 if ($mode eq 'inventory') {
     my ($id) = @request;
     die "Invalid inventory request\n" unless $verb eq 'inventory' && @request == 1 && pooled($id);
@@ -371,7 +415,7 @@ sub custom_request {
         print encode_json(\@held), "\n";
         return;
     }
-    my ($sha, $display) = @request;
+    my ($sha, $display, $budget) = @request;
     die "Invalid custom image request\n" unless defined $sha && $sha =~ /^[a-f0-9]{64}$/;
     my ($existing) = grep { $_->{sha256} eq $sha } @held;
     if ($verb eq 'custom-remove') {
@@ -386,7 +430,7 @@ sub custom_request {
         print encode_json({ removed => JSON::PP::true }), "\n";
         return;
     }
-    die "Invalid custom image request\n" unless $verb eq 'custom-install' && @request == 2 &&
+    die "Invalid custom image request\n" unless $verb eq 'custom-install' && @request == 3 && $budget =~ /^[1-9][0-9]*$/ &&
         $display =~ /^(serial0|std|virtio)$/;
     my $roles = { map { $_->{roleid} => join(',', sort split /,/, $_->{privs} // '') } @{ pve_json('pveum', 'role', 'list') } };
     for my $grant (@clone_grants) {
@@ -404,7 +448,14 @@ sub custom_request {
         !$conf_path->($_) && !@{ PVE::Storage::vdisk_list($scfg, $store, $_)->{$store} // [] }
     } $templates_first .. $templates_last;
     die "Every image template ID is in use; retire an image first\n" unless defined $id;
-    my $limit = $max_disk_gib * 1073741824;
+    # Use the unprivileged space on the actual staging filesystem.
+    my $scratch = sub {
+        my $stat = read_line('/usr/bin/stat', '-f', '-c', '%a %S', '/var/tmp');
+        my ($blocks, $unit) = $stat =~ /^(\d+) ([1-9]\d*)$/;
+        die "Cannot verify image scratch space\n" unless defined $blocks;
+        return $blocks * $unit;
+    };
+    my $limit = $scratch->();
     my $work = tempdir('lease-image-XXXXXX', DIR => '/var/tmp', CLEANUP => 1);
     open(my $out, '>', "$work/image.raw.zst") or die "Cannot stage the image\n";
     binmode(STDIN); binmode($out);
@@ -412,20 +463,28 @@ sub custom_request {
     my $read = 0;
     while (my $count = read(STDIN, my $chunk, 1 << 20)) {
         $read += $count;
-        die "The compressed image is larger than the pool's image limit\n" if $read > $limit;
+        die "The compressed image exceeds available scratch space\n" if $read > $limit;
         $digest->add($chunk);
         print {$out} $chunk or die "Cannot stage the image\n";
     }
     close($out) or die "Cannot stage the image\n";
     die "Image SHA-256 mismatch\n" unless $digest->hexdigest eq $sha;
-    # The file-size limit stops a decompression bomb at the pool's largest disk.
+    # Keep a hard decompression bound. Recheck the scratch filesystem after
+    # staging the compressed input and cap at actual pool data and budget.
+    $limit = $scratch->();
+    my $available = pool_capacity()->{available};
+    $limit = $available if $available < $limit;
+    $limit = $budget if $budget < $limit;
+    die "No room to decompress the image\n" unless $limit > 0;
     system('/usr/bin/prlimit', "--fsize=$limit", '--', '/usr/bin/zstd', '-q', '-d', '--sparse',
         "$work/image.raw.zst", '-o', "$work/image.raw") == 0
-        or die "The image does not decompress within ${max_disk_gib} GiB\n";
+        or die "The image does not decompress within $limit bytes\n";
     unlink("$work/image.raw.zst");
     my $bytes = -s "$work/image.raw";
     die "The image is empty\n" unless $bytes;
     my $gib = int(($bytes + 1073741823) / 1073741824);
+    die "Insufficient physical space for the template\n"
+        if $gib * 1073741824 > $budget || $gib * 1073741824 > pool_capacity()->{available};
     open(my $random, '<', '/proc/sys/kernel/random/uuid') or die "Cannot create a hardware UUID\n";
     chomp(my $uuid = <$random>);
     my $run = sub { system(@_) == 0 or die "Template build failed: $_[0] $_[1]\n" };

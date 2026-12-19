@@ -50,8 +50,7 @@ function HeldView({ report }: { report: HeldReport }) {
     <section aria-labelledby="held-hosts"><h3 id="held-hosts">Pool hosts</h3><div className="held-list">
       {report.hosts.map(host => <Card key={host.node} title={host.node} state={host.pools.join(', ')} fields={host.error
         ? [['Unavailable', host.error]]
-        : [['Thin storage free', gib(host.storage_free_mib) + ' of ' + gib(host.storage_total_mib)],
-           ['Kept free', gib(host.storage_floor_mib)]]} />)}
+        : [['Thin storage free', gib(host.storage_free_mib) + ' of ' + gib(host.storage_total_mib)]]} />)}
     </div></section>
     <section aria-labelledby="held-overdue"><h3 id="held-overdue">Overdue leases <span className="count">{report.overdue.length}</span></h3>
       {report.overdue.length > 0 && <p>{size(totals.overdue)} held</p>}

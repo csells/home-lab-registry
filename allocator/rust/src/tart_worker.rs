@@ -50,10 +50,6 @@ struct Settings {
     shape: Shape,
     guest_network: Ipv4Net,
     interface: String,
-    max_running: usize,
-    disk_reserve_mib: i64,
-    memory_floor_mib: i64,
-    storage_floor_mib: i64,
     guest_user: String,
     control_token_file: PathBuf,
     port: u16,
@@ -103,6 +99,8 @@ enum Outcome {
 
 #[derive(Serialize, Deserialize)]
 struct Row {
+    #[serde(default)]
+    allocation: Option<Shape>,
     lease: String,
     operations: BTreeMap<Operation, Outcome>,
     generation: Option<String>,
@@ -149,16 +147,64 @@ fn occupied(reason: &str) -> Rejected {
     Rejected::new("apple_slot_occupied", reason, 409)
 }
 
+/// The task writes into its dedicated host-backed workspace. The boot image
+/// remains the pinned Tart image. Never promise a larger macOS root volume.
+fn apple_capacity(
+    default: Shape,
+    requirements: &Value,
+    config: &Value,
+    threads: i64,
+    memory: i64,
+    workspace: i64,
+) -> Result<Value, Rejected> {
+    let positive = |value: &Value| value.as_i64().filter(|n| *n > 0).ok_or_else(unverified);
+    let size = |field: &str, fallback: i64| match requirements.get(field) {
+        Some(value) => positive(value),
+        None => Ok(fallback),
+    };
+    let min_cpu = positive(&config["cpuCountMin"])?;
+    let min_ram = (positive(&config["memorySizeMin"])? - 1) / MIB + 1;
+    if min_cpu > positive(&config["cpuCount"])? || min_ram > positive(&config["memorySize"])? / MIB
+        || threads < 1 || memory < 0 || workspace < 0 {
+        return Err(unverified());
+    }
+    let shape = Shape {
+        vcpus: size("vcpus", default.vcpus)?.max(min_cpu),
+        memory_mib: size("memory_mib", default.memory_mib)?.max(min_ram),
+        disk_mib: size("disk_mib", default.disk_mib)?,
+    };
+    if shape.vcpus > threads {
+        return Err(Rejected::new("host_cpu", format!(
+            "The Mac has {threads} hardware threads. The guest needs {}.", shape.vcpus
+        ), 409));
+    }
+    let memory_after_start = memory - shape.memory_mib.checked_mul(MIB).ok_or_else(unverified)?;
+    let storage_after_writes = workspace - shape.disk_mib.checked_mul(MIB).ok_or_else(unverified)?;
+    Ok(json!({
+        "shape":default, "allocation":shape, "threads":threads,
+        "memory_after_start":memory_after_start, "storage_after_writes":storage_after_writes,
+        "floor_memory_after_start":0, "floor_storage_after_writes":0,
+    }))
+}
+
+fn memory_bytes(report: &str) -> Result<i64, Rejected> {
+    let number = |after: &str, unit: &str| {
+        report.split_once(after).and_then(|(_, rest)| rest.trim_start().split_once(unit))
+            .and_then(|(n, _)| n.parse::<i64>().ok()).ok_or_else(unverified)
+    };
+    let percent = number("percentage:", "%")?;
+    let total = number("has ", " bytes")?;
+    if total <= 0 || !(0..=100).contains(&percent) { return Err(unverified()); }
+    Ok(((total as i128 * percent as i128) / 100) as i64)
+}
+
 fn verify_headroom(capacity: &Value) -> Result<(), Rejected> {
     for field in ["memory_after_start", "storage_after_writes"] {
         let actual = capacity[field].as_i64().ok_or_else(unverified)?;
-        let floor = capacity[format!("floor_{field}")]
-            .as_i64()
-            .ok_or_else(unverified)?;
-        if actual < floor {
+        if actual < 0 {
             return Err(Rejected::new(
                 "apple_host_headroom",
-                "The Apple worker cannot preserve its host headroom.",
+                format!("The Apple worker is short {} bytes for {field}.", actual.unsigned_abs()),
                 409,
             ));
         }
@@ -199,17 +245,11 @@ fn settings_valid(settings: &Settings) -> io::Result<()> {
         || interface.is_empty()
         || !interface.bytes().all(|byte| byte.is_ascii_digit())
         || settings.port == 0
-        || settings.max_running == 0
         || settings.shape.vcpus < 1
         || settings.shape.memory_mib < 1
         || settings.shape.disk_mib < 1
-        || [
-            settings.disk_reserve_mib,
-            settings.memory_floor_mib,
-            settings.storage_floor_mib,
-        ]
-        .into_iter()
-        .any(|value| value < 0 || value > i64::MAX / MIB)
+        || settings.shape.memory_mib.checked_mul(MIB).is_none()
+        || settings.shape.disk_mib.checked_mul(MIB).is_none()
     {
         return Err(io::Error::other("Invalid dedicated Tart worker scope."));
     }
@@ -394,7 +434,7 @@ impl Worker {
         Ok(())
     }
 
-    fn capacity(&self, allow_running: bool) -> Result<Value, Rejected> {
+    fn capacity(&self, requirements: &Value) -> Result<Value, Rejected> {
         let settings = &self.settings;
         let guests = self.guests()?;
         let template = || {
@@ -420,15 +460,11 @@ impl Worker {
         {
             return Err(template());
         }
-        if !allow_running
-            && guests.values().filter(|guest| guest.running).count() >= settings.max_running
-        {
-            return Err(Rejected::new(
-                "apple_capacity_exhausted",
-                "The Mac already has the maximum verified running guests.",
-                409,
-            ));
-        }
+        let config: Value = serde_json::from_slice(&config).map_err(|_| template())?;
+        let cpu = bounded(&mut Command::new("/usr/sbin/sysctl").args(["-n", "hw.logicalcpu"]),
+            None, Duration::from_secs(4), 4096).map_err(|_| unverified())?;
+        if !cpu.status.success() { return Err(unverified()); }
+        let threads = String::from_utf8_lossy(&cpu.stdout).trim().parse().map_err(|_| unverified())?;
         let memory = bounded(
             &mut Command::new("/usr/bin/memory_pressure").arg("-Q"),
             None,
@@ -440,37 +476,13 @@ impl Worker {
             return Err(unverified());
         }
         let memory = String::from_utf8_lossy(&memory.stdout);
-        let number = |after: &str| -> Result<i64, Rejected> {
-            memory
-                .split_once(after)
-                .and_then(|(_, value)| {
-                    value
-                        .trim_start()
-                        .split(|c: char| !c.is_ascii_digit())
-                        .next()
-                })
-                .and_then(|value| value.parse().ok())
-                .ok_or_else(unverified)
-        };
-        let percent = number("percentage:")?;
-        let total = number("has ")?;
-        let available = available_bytes(&settings.tart_home).map_err(|_| unverified())?;
-        let memory_after_start = total
-            .checked_mul(percent)
-            .and_then(|bytes| {
-                (bytes / 100).checked_sub(settings.shape.memory_mib.checked_mul(MIB)?)
-            })
-            .ok_or_else(unverified)?;
-        let storage_after_writes = available
-            .checked_sub(settings.disk_reserve_mib * MIB)
-            .ok_or_else(unverified)?;
-        Ok(json!({
-            "shape":settings.shape,
-            "memory_after_start":memory_after_start,
-            "storage_after_writes":storage_after_writes,
-            "floor_memory_after_start":settings.memory_floor_mib * MIB,
-            "floor_storage_after_writes":settings.storage_floor_mib * MIB,
-        }))
+        let workspace = available_bytes(&settings.state).map_err(|_| unverified())?;
+        // The clone needs a writable backing filesystem even when the
+        // workspace is on another volume. Never prune other guests.
+        if available_bytes(&settings.tart_home).map_err(|_| unverified())? <= 0 {
+            return Err(Rejected::new("host_storage_headroom", "Tart storage is full.", 409));
+        }
+        apple_capacity(settings.shape, requirements, &config, threads, memory_bytes(&memory)?, workspace)
     }
 
     fn tasks(&self, operation: Operation, lease: Option<&str>) -> Result<Value, Rejected> {
@@ -504,6 +516,7 @@ impl Worker {
         operation: Operation,
         generation: Option<&str>,
         discard: bool,
+        requirements: &Value,
     ) -> Result<Value, Rejected> {
         let name = lease_name(lease)?;
         let prior = self.load(lease)?;
@@ -520,7 +533,9 @@ impl Worker {
 
         let mut row = if operation == Operation::Clone {
             self.idle()?;
-            verify_headroom(&self.capacity(false)?)?;
+            let capacity = self.capacity(requirements)?;
+            verify_headroom(&capacity)?;
+            let allocation: Shape = serde_json::from_value(capacity["allocation"].clone()).map_err(|_| unverified())?;
             if prior.is_some()
                 || self.guests()?.contains_key(&name)
                 || self.workspace(&name).exists()
@@ -528,6 +543,7 @@ impl Worker {
                 return Err(identity_changed());
             }
             Row {
+                allocation: Some(allocation),
                 lease: lease.to_owned(),
                 operations: BTreeMap::new(),
                 generation: None,
@@ -595,9 +611,19 @@ impl Worker {
                     .map_err(|_| unverified())?;
                 self.tart(&["clone", &self.settings.template, name], 150, None)
                     .map_err(|_| unverified())?;
+                let allocation = row.allocation.ok_or_else(unverified)?;
+                self.tart(&["set", name, "--cpu", &allocation.vcpus.to_string(),
+                    "--memory", &allocation.memory_mib.to_string()], 30, None).map_err(|_| unverified())?;
+                let config: Value = serde_json::from_reader(
+                    File::open(self.vm(name).join("config.json")).map_err(|_| unverified())?
+                ).map_err(|_| unverified())?;
+                if config["cpuCount"] != allocation.vcpus
+                    || config["memorySize"] != allocation.memory_mib.checked_mul(MIB).ok_or_else(unverified)? {
+                    return Err(identity_changed());
+                }
                 row.generation = Some(self.generation(&row.lease)?);
             }
-            Operation::Start => self.start(name)?,
+            Operation::Start => self.start(name, row.allocation.unwrap_or(self.settings.shape))?,
             Operation::Stop => {
                 if self.guests()?.get(name).is_some_and(|guest| guest.running) {
                     self.tart(&["stop", name], 66, None)
@@ -631,8 +657,8 @@ impl Worker {
         Ok(())
     }
 
-    fn start(&self, name: &str) -> Result<(), Rejected> {
-        verify_headroom(&self.capacity(false)?)?;
+    fn start(&self, name: &str, allocation: Shape) -> Result<(), Rejected> {
+        verify_headroom(&self.capacity(&json!(allocation))?)?;
         let log = OpenOptions::new()
             .write(true)
             .create_new(true)
@@ -714,7 +740,7 @@ impl Worker {
         let text = |field: &str| data[field].as_str().ok_or_else(invalid_action);
         match action {
             "idle" => return self.idle().map(|()| json!(true)),
-            "capacity" => return self.capacity(data["allow_running"] == true),
+            "capacity" => return self.capacity(&data["requirements"]),
             "tasks" => return self.tasks(Operation::parse(text("operation")?)?, lease),
             "dispatch" => {
                 return self.dispatch(
@@ -723,6 +749,7 @@ impl Worker {
                     Operation::parse(text("operation")?)?,
                     generation,
                     data["discard"] == true,
+                    &data["requirements"],
                 );
             }
             "task" => return self.task(inflight, text("ref")?),
@@ -886,7 +913,7 @@ pub async fn run(config: &Path, preflight: bool) -> Result<(), Box<dyn std::erro
     let worker = Worker::open(config)?;
     if preflight {
         worker.idle()?;
-        let capacity = worker.capacity(false)?;
+        let capacity = worker.capacity(&Value::Null)?;
         println!(
             "{}",
             json!({"template_verified":true,"slot_idle":true,"shape":capacity["shape"],"capacity":capacity})
@@ -901,4 +928,28 @@ pub async fn run(config: &Path, preflight: bool) -> Result<(), Box<dyn std::erro
     )
     .await?;
     Ok(())
+}
+
+
+#[cfg(test)]
+mod capacity_tests {
+    use super::*;
+
+    #[test]
+    fn apple_uses_template_minima_workspace_and_actual_available_memory() {
+        let default = Shape { vcpus: 4, memory_mib: 8192, disk_mib: 32768 };
+        let config = json!({"cpuCountMin":2, "cpuCount":4, "memorySizeMin":4096*MIB,"memorySize":8192*MIB});
+        let req = json!({"vcpus":8,"memory_mib":2048,"disk_mib":65536});
+        let observe = |gap| apple_capacity(default, &req, &config, 8, 4096*MIB, 65536*MIB-gap).unwrap();
+        let result = observe(0);
+        assert_eq!(result["allocation"]["memory_mib"], 4096);
+        assert_eq!(result["allocation"]["vcpus"], 8);
+        verify_headroom(&result).unwrap();
+        assert!(verify_headroom(&observe(1)).is_err());
+        assert!(apple_capacity(default, &req, &config, 7, 4096*MIB, 65536*MIB).is_err());
+        assert_eq!(memory_bytes("The system has 10000 bytes. Free percentage: 23%").unwrap(), 2300);
+        for bad in ["", "has 23 bytes percentage: 101%", "has 23 bytes percentage: -1%", "has 0 bytes percentage: 0%"] {
+            assert!(memory_bytes(bad).is_err());
+        }
+    }
 }

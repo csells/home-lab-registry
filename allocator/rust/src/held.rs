@@ -73,8 +73,7 @@ pub(crate) fn report(leases: &[Value], hosts: &[Value], now: f64) -> Value {
         }
         let storage = &host["storage"];
         summaries.push(json!({"node":node,"pools":host["pools"],
-            "storage_total_mib":storage["total_mib"],"storage_free_mib":storage["free_mib"],
-            "storage_floor_mib":storage["floor_mib"]}));
+            "storage_total_mib":storage["total_mib"],"storage_free_mib":storage["free_mib"]}));
         for guest in host["guests"].as_array().into_iter().flatten() {
             let age = guest["created"].as_f64().map(|created| (now - created).max(0.0).floor());
             if guest["pool"] != true {
@@ -125,7 +124,7 @@ mod tests {
 
     fn host() -> Value {
         json!({"node":"node-a","pools":["debian"],
-            "storage":{"total_mib":398336,"free_mib":187392,"floor_mib":39833},
+            "storage":{"total_mib":398336,"free_mib":187392},
             "guests":[
                 {"id":"3501","name":"lease-a","type":"qemu","status":"running","pool":true,
                  "vcpus":4,"memory_mib":16384,"used_memory_mib":2048,"disk_mib":65536,"created":1000.0},

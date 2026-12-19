@@ -155,7 +155,7 @@ pub(crate) fn host_groups(
     pools: &serde_json::Map<String, Value>,
 ) -> Result<BTreeMap<String, BTreeSet<String>>, Rejected> {
     let mut groups: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
-    let mut capacity: BTreeMap<String, &Value> = BTreeMap::new();
+    let mut capacity: BTreeMap<String, Value> = BTreeMap::new();
     let mut templates: BTreeMap<String, Vec<String>> = BTreeMap::new();
     for (name, definition) in pools {
         let valid_name = (1..=20).contains(&name.len())
@@ -165,11 +165,17 @@ pub(crate) fn host_groups(
         let (Some(first), Some(last)) = (range["first"].as_u64(), range["last"].as_u64()) else {
             return Err(invalid());
         };
-        if !valid_name || first < 100 || last < first || last - first >= 64 || last > 999_999_999 {
+        if !valid_name || first < 100 || last < first || last > 999_999_999 {
             return Err(invalid());
         }
         let node = definition["proxmox"]["node"].as_str().ok_or_else(invalid)?;
-        if *capacity.entry(node.to_owned()).or_insert(&definition["capacity"]) != &definition["capacity"] {
+        let mut settings = definition["capacity"].clone();
+        let fields = settings.as_object_mut().ok_or_else(invalid)?;
+        for legacy in ["minimum_storage_mib", "minimum_storage_percent", "minimum_memory_mib",
+            "other_reserved_memory_mib", "vcpu_commit_percent"] {
+            fields.remove(legacy);
+        }
+        if capacity.insert(node.to_owned(), settings.clone()).is_some_and(|old| old != settings) {
             return Err(invalid());
         }
         let guests = groups.entry(node.to_owned()).or_default();
@@ -266,9 +272,6 @@ impl NativeProvider {
         }
         if let Some(extra) = config.get("additional_slots") {
             let extra = extra.as_object().ok_or_else(invalid)?;
-            if extra.len() > 7 {
-                return Err(invalid());
-            }
             for (id, value) in extra {
                 if id == "primary"
                     || id.len() > 32
@@ -296,9 +299,6 @@ impl NativeProvider {
         }
         if let Some(pools) = config.get("host_pools") {
             let pools = pools.as_object().ok_or_else(invalid)?;
-            if pools.len() > 8 {
-                return Err(invalid());
-            }
             let groups = host_groups(pools)?;
             for (name, definition) in pools {
                 let recipe = pool_recipe(definition)?;
@@ -451,7 +451,7 @@ impl ProviderSlot {
                 if cuda.is_some() || definition.get("dynamic").is_none() {
                     return Err(invalid());
                 }
-                capacity.enable_pool(&definition["capacity"], guests.clone())?;
+                capacity.enable_pool(guests.clone())?;
             }
             let (mut identity, mode, kind, host_key, name) =
                 if let Some(settings) = definition.get("dynamic") {
@@ -471,8 +471,7 @@ impl ProviderSlot {
                         console.ca_pem = std::fs::read_to_string(config_text(config, "ca_file")?)
                             .map_err(|_| invalid())?;
                     }
-                    if pool.is_some() != scope.maximum.is_none()
-                        || (pool.is_some() && (scope.pool.is_none() || guest_in(&scope.template_id, pool)))
+                    if pool.is_some() && (scope.pool.is_none() || guest_in(&scope.template_id, pool))
                     {
                         return Err(invalid());
                     }
@@ -562,6 +561,7 @@ impl ProviderSlot {
     fn offers(&self, shape: Shape) -> Value {
         let mut value = json!(shape);
         if let Worker::Tart(tart) = &self.worker {
+            value["disk_scope"] = json!("workspace");
             value["os"] = json!("macos");
             value["architecture"] = json!("arm64");
             value["distribution"] = json!("macos");
@@ -592,12 +592,12 @@ impl ProviderSlot {
         request: &Value,
     ) -> Result<Observation, Rejected> {
         match &self.worker {
-            Worker::Tart(tart) => tart.capacity(allow_running, reserved.unwrap_or_default()),
+            Worker::Tart(tart) => tart.capacity(&request["requirements"], reserved.is_none(), require && !allow_running, reservations(request)?),
             Worker::Linux(host) => {
-                let mut result = if host.capacity.pool.is_some() {
+                let result = if host.capacity.pool.is_some() {
                     let LinuxMode::Dynamic(scope) = &host.mode else { return Err(unavailable()) };
                     let leases = commitments(scope.default, request)?;
-                    let result = host.capacity.observe_pool(&host.api, shape, &leases)?;
+                    let result = host.capacity.observe_pool(&host.api, scope, shape, &leases)?;
                     if let Some(reservations) = reserved {
                         host.capacity
                             .admit_request(&result, shape.unwrap_or_default(), reservations)?;
@@ -608,9 +608,8 @@ impl ProviderSlot {
                         .observe(&host.api, host.pool(), require, allow_running, shape)?
                 };
                 if let Some(reservations) = reserved {
-                    (result.memory, result.storage) = host
-                        .capacity
-                        .admit((result.memory, result.storage), reservations)?;
+                    let demand = if require { shape.unwrap_or(result.shape) } else { Shape::default() };
+                    host.capacity.admit_request(&result, demand, reservations)?;
                 }
                 Ok(result)
             }
@@ -623,7 +622,13 @@ impl ProviderSlot {
                 if let Worker::Linux(host) = &self.worker {
                     host.verify_recipe()?
                 }
-                Ok(self.offers(self.observe(true, true, None, None, request)?.shape))
+                let mut result = self.observe(false, true, None, None, request)?;
+                if let Worker::Linux(host) = &self.worker
+                    && matches!(host.mode, LinuxMode::Dynamic(_))
+                {
+                    host.capacity.remaining(&mut result, reservations(request)?)?;
+                }
+                Ok(self.offers(result.shape))
             }
             "held-capacity" => match &self.worker {
                 Worker::Linux(host) if host.capacity.pool.is_some() => {
@@ -731,15 +736,10 @@ pub(crate) fn commitments(default: Shape, request: &Value) -> Result<BTreeMap<St
             row["phase"].as_str(),
             Some("stopping" | "export-stopping" | "awaiting-export" | "resetting" | "deleting")
         );
-        let (vcpus, memory_mib) = if winding_down {
-            (0, 0)
-        } else {
-            (shape.vcpus, shape.memory_mib)
-        };
+        let memory_mib = if winding_down { 0 } else { shape.memory_mib };
         leases.insert(
             guest.clone(),
             Commitment {
-                vcpus,
                 memory_mib,
                 disk_mib: disk,
                 pending_growth_mib,
@@ -828,7 +828,7 @@ impl Linux {
                         409,
                     ));
                 }
-                Ok(Some(scope.within_limit(scope.default.for_request(requirements)?)?))
+                Ok(Some(scope.default.for_request(requirements)?))
             }
         }
     }
@@ -888,8 +888,10 @@ impl Linux {
                     None => {
                         let file = std::fs::File::open(request["path"].as_str().ok_or_else(invalid)?)
                             .map_err(|_| unavailable())?;
+                        let budget = request["budget"].as_i64().filter(|size| *size > 0)
+                            .ok_or_else(|| Rejected::new("host_storage_headroom", "No space for an image template.", 409))?;
                         scope.image_helper(
-                            &["custom-install", digest, display],
+                            &["custom-install", digest, display, &budget.to_string()],
                             Some(&file),
                             std::time::Duration::from_secs(3600),
                         )?
@@ -901,7 +903,6 @@ impl Linux {
                 let pin = crate::custom_images::template_pin(
                     &pin,
                     (custom.first, custom.last),
-                    custom.max_disk_mib,
                 )?;
                 Ok(json!({"template_id":pin["template_id"],"template_name":pin["template_name"],
                     "template_uuid":pin["template_uuid"],"disk_mib":pin["disk_mib"]}))
@@ -993,13 +994,12 @@ impl Linux {
             .as_i64()
             .filter(|size| {
                 *size >= current.disk_mib
-                    && scope.maximum.is_none_or(|maximum| *size <= maximum.disk_mib)
                     && size % 1024 == 0
             })
             .ok_or_else(|| {
                 Rejected::new(
                     "invalid_resize",
-                    "The target cannot shrink the disk or exceed the qualified limit.",
+                    "Specify a whole GiB target at least as large as the current disk.",
                     422,
                 )
             })?;
@@ -1225,14 +1225,13 @@ impl Linux {
                     // This target is not in the ledger until preflight succeeds.
                     // Charge the new delta as a request, not a replacement disk.
                     admit_growth(&self.capacity, scope.default, request, delta, |grow, leases| {
-                        self.capacity.observe_pool(api, Some(grow), leases)
+                        self.capacity.observe_pool(api, &scope, Some(grow), leases)
                     })?;
                 } else if delta > 0 {
-                    let [memory, storage] = reservations(request)?;
+                    let [_, storage] = reservations(request)?;
                     let storage = storage.checked_add(delta).ok_or_else(unavailable)?;
                     let measured = self.capacity.observe(api, self.pool(), false, true, None)?;
-                    self.capacity
-                        .admit((measured.memory, measured.storage), [memory, storage])?;
+                    self.capacity.admit_request(&measured, Shape::default(), [0, storage])?;
                 }
                 Ok(json!({"current_disk_mib":current.disk_mib,
                           "prior_tasks":api.recent_tasks(&api.guest_id, TaskKind::Resize)?}))
@@ -1306,7 +1305,7 @@ fn apple(tart: &Tart, action: &str, id: &str, request: &Value) -> Result<Value, 
     match action {
         "clone" => {
             tart.idle()?;
-            let task = tart.call("dispatch", json!({"lease":id,"operation":"clone"}))?;
+            let task = tart.call("dispatch", json!({"lease":id,"operation":"clone","requirements":request["requirements"]}))?;
             if !task
                 .as_str()
                 .is_some_and(|task| tart.task_matches(task, "cloning", id))
@@ -1450,7 +1449,10 @@ mod tests {
         let mut differing = pool("a", 3532, 3563, 3498);
         differing["capacity"]["minimum_storage_mib"] = json!(51200);
         let pools = json!({"debian":pool("a",3500,3531,3499),"cachy":differing});
-        assert!(host_groups(pools.as_object().unwrap()).is_err());
+        assert!(host_groups(pools.as_object().unwrap()).is_ok());
+        let mut different = pools.clone();
+        different["cachy"]["capacity"]["storage"] = json!("other");
+        assert!(host_groups(different.as_object().unwrap()).is_err());
         let inside = json!({"debian":pool("a",3500,3531,3499),"cachy":pool("a",3532,3563,3510)});
         assert!(host_groups(inside.as_object().unwrap()).is_err());
         let overlapping = json!({"debian":pool("a",3500,3531,3499),"cachy":pool("a",3531,3563,3498)});

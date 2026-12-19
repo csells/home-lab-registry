@@ -15,7 +15,7 @@ test("Held capacity shows overdue leases, guests outside the pools and oversized
       } }));
       const held = {
         as_of: stamp,
-        hosts: [{ node: "node-a", pools: ["debian", "images"], storage_total_mib: 835584, storage_free_mib: 364544, storage_floor_mib: 83558 },
+        hosts: [{ node: "node-a", pools: ["debian", "images"], storage_total_mib: 835584, storage_free_mib: 364544 },
           { node: "node-b", pools: ["small"], error: "Host capacity could not be verified" }],
         overdue: [{ lease: "l1", task: "review task", owner: "agent-1", pool: "debian", node: "node-a", overdue_seconds: 2 * 86400 + 5,
           hold: "running", hold_reason: "awaiting owner review", vcpus: 4, memory_mib: 16384, disk_mib: 65536 }],

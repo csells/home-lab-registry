@@ -352,7 +352,6 @@ async fn upload(
     request: Request<Body>,
 ) -> Result<Value, Rejected> {
     use http_body_util::BodyExt;
-    use std::io::Write;
 
     let reauthorize = |controller: &mut Controller| -> Result<(), Rejected> {
         if let Some(secret) = &temporary
@@ -369,8 +368,8 @@ async fn upload(
     };
     let too_large = || {
         Rejected::new(
-            "image_quota_exceeded",
-            format!("The image is larger than the {limit} bytes this owner may still store."),
+            "image_storage_exhausted",
+            format!("The image is larger than the {limit} bytes available in the image store."),
             413,
         )
     };
@@ -402,8 +401,8 @@ async fn upload(
             break Err(too_large());
         }
         context.update(&data);
-        if tokio::task::block_in_place(|| file.write_all(&data)).is_err() {
-            break Err(failed());
+        if let Err(error) = tokio::task::block_in_place(|| crate::capacity::write_image_chunk(&mut file, &part, &data)) {
+            break Err(error);
         }
     };
     let outcome = outcome.and_then(|()| tokio::task::block_in_place(|| file.sync_all()).map_err(|_| failed()));

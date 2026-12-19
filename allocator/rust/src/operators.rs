@@ -39,7 +39,7 @@ pub fn placement(
     canonical_requirements(request)?;
     let rows = observations
         .as_array()
-        .filter(|rows| (1..=128).contains(&rows.len()))
+        .filter(|rows| !rows.is_empty())
         .ok_or_else(input)?;
     let mut eligible = Vec::new();
     let mut rejected = Vec::new();
@@ -69,7 +69,6 @@ pub fn placement(
         }
         let size = sizes(&row["recipe"], &SHAPE, true)?;
         let remaining = sizes(&row["headroom"], &SHAPE[..2], false)?;
-        let floor = sizes(&row["minimum_headroom"], &SHAPE[..2], false)?;
         let mut offer = Map::from_iter([
             ("os".to_owned(), json!("linux")),
             ("architecture".to_owned(), json!("amd64")),
@@ -83,9 +82,9 @@ pub fn placement(
         }
         let memory = remaining[0] - size[0];
         let disk = remaining[1] - size[1];
-        if memory < floor[0] {
+        if memory < 0 {
             rejected.push(fail("host_memory_headroom"));
-        } else if disk < floor[1] {
+        } else if disk < 0 {
             rejected.push(fail("host_storage_headroom"));
         } else {
             eligible.push((memory, disk, id, &row["checked_at"]));

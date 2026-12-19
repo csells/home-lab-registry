@@ -390,7 +390,7 @@ fn execute(args: Args) -> Result<Value, TaskError> {
                 let size = fs::metadata(&file)?.len();
                 if let Some(limit) = image["upload_limit"].as_u64().filter(|limit| size > *limit) {
                     return Err(error(&format!(
-                        "The file is {size} bytes; this owner may store {limit} more"
+                        "The file is {size} bytes. The image store has {limit} bytes free"
                     )));
                 }
                 client.upload(&image_route(&name, "/content")?, &file)

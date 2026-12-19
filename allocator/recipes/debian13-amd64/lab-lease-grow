@@ -22,7 +22,7 @@ case "$target" in
 esac
 # The host admits growth against live storage headroom; the guest checks
 # only that the request is a whole GiB it can verify on the block device.
-[ "${#target}" -le 9 ] && [ "$target" -ge 1024 ]
+[ "$target" -ge 1024 ] && [ "$target" -le "$((9223372036854775807 / 1048576))" ] || exit 1
 [ "$((target % 1024))" -eq 0 ]
 if [ -f "$state/receipt" ] && [ "$(cat "$state/receipt")" = "$target" ]; then
     exit 0
