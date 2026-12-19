@@ -262,14 +262,6 @@ fn image_command(
     }
 }
 
-fn image_stream(ticket: String, file: std::fs::File) -> impl Read + Send {
-    // The fence reply has already passed uuid_field. Exactly 36 ASCII bytes
-    // and LF precede the original compressed bytes, outside the digest.
-    let mut prefix = ticket.into_bytes();
-    prefix.push(b'\n');
-    std::io::Cursor::new(prefix).chain(file)
-}
-
 fn image_reply(output: std::process::Output) -> Result<Value, Rejected> {
     if !output.status.success() {
         return Err(image_operation_failed());
@@ -747,16 +739,8 @@ impl DynamicScope {
         let (program, args) = command.split_first().ok_or_else(image_operation_failed)?;
         let mut child = Command::new(program);
         child.args(args);
-        let output = match upload {
-            Some((ticket, file)) => crate::process::bounded_stream(
-                &mut child,
-                image_stream(ticket, file),
-                timeout,
-                64 * 1024,
-            ),
-            None => crate::process::bounded(&mut child, None, timeout, 64 * 1024),
-        }
-        .map_err(|_| image_operation_failed())?;
+        let output = crate::image_process::run(child, upload, timeout, 64 * 1024)
+            .map_err(|_| image_operation_failed())?;
         image_reply(output)
     }
 
@@ -1222,11 +1206,11 @@ mod tests {
         let mut file = tempfile::tempfile().unwrap();
         file.write_all(&body).unwrap();
         file.rewind().unwrap();
-        let output = crate::process::bounded_stream(
-            &mut Command::new("/bin/cat"),
-            image_stream(ticket.clone(), file),
+        let output = crate::image_process::run(
+            Command::new("/bin/cat"),
+            Some((ticket.clone(), file)),
             Duration::from_secs(10),
-            body.len() as u64 + 37,
+            body.len() + 37,
         )
         .unwrap();
         assert!(output.status.success() && output.stderr.is_empty());
@@ -1249,18 +1233,6 @@ mod tests {
             assert_eq!(error.code(), "image_install_failed");
             assert_eq!(error.reason(), image_operation_failed().reason());
         }
-    }
-
-    #[test]
-    fn an_unread_upload_cannot_block_the_command_deadline() {
-        let error = crate::process::bounded_stream(
-            Command::new("/bin/sleep").arg("10"),
-            std::io::repeat(0),
-            Duration::from_millis(100),
-            1024,
-        )
-        .unwrap_err();
-        assert_eq!(error.kind(), std::io::ErrorKind::TimedOut);
     }
 
     #[test]

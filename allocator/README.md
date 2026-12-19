@@ -715,13 +715,22 @@ ledger snapshot and its matching witness as evidence. Keep credentials private.
    LF followed immediately by the compressed bytes. The digest covers only
    the image. The fence reply and the root-only storage lock contain private
    ticket data. A new successful fence supersedes the previous ticket.
-   Verify that neither SSH nor sudo records these input or output streams.
-   If policy requires recording them, keep imports disabled pending a
-   separately reviewed transport. Preserve normal command auditing.
+   Before starting a controller with custom pools, verify the exact helper
+   pair and independently confirm that neither SSH nor sudo records these
+   binary input or output streams. This deployment check includes startup
+   reconciliation and reuse, both of which issue fences. Inventory and
+   paging alone do not establish version compatibility. If policy requires
+   stream recording, do not start this configuration. Preserve normal
+   command auditing.
    Never forward a ticket via arguments, environment, shell tracing or
    diagnostic output. Check both ends using counts only. Test skew, stale
    and consumed tickets, short and malformed headers, and interruption
-   before allowing uploads. Do not retry via an older protocol.
+   before allowing uploads. Do not retry via an older protocol. The local
+   deadline covers transfer, reply and normal waits after process launch.
+   Cancellation signals the local groups and leaves a reaper for any child
+   blocked in kernel I/O. Neither spawn time nor remote termination is
+   bounded by that deadline. An interrupted helper may still own the lock
+   and require reconciliation. Do not clear an ambiguous import by hand.
 7. For rollback, keep admission fenced. Require no queued jobs and an empty
    `image_import` table. Check both active image pins and ready templates
    against each old `max_disk_mib`. Drain anything the old build cannot

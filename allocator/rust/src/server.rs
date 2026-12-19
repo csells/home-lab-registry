@@ -7,6 +7,7 @@ mod tart;
 pub mod tart_worker;
 
 mod capacity;
+mod image_process;
 pub mod images;
 
 mod proxmox_dynamic;

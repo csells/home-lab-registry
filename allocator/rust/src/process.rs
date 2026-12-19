@@ -18,37 +18,11 @@ pub fn bounded(
         .map(File::try_clone)
         .transpose()?
         .map_or_else(Stdio::null, Stdio::from);
-    run(command, stdin, None, timeout, limit)
-}
-
-/// Stream a private prefix and a file without a temporary copy or shell.
-/// Keep the child deadline and output limits active while writing stdin.
-#[cfg(all(unix, feature = "server"))]
-pub(crate) fn bounded_stream(
-    command: &mut Command,
-    input: impl Read + Send + 'static,
-    timeout: Duration,
-    limit: u64,
-) -> io::Result<Output> {
-    run(command, Stdio::piped(), Some(Box::new(input)), timeout, limit)
-}
-
-fn run(
-    command: &mut Command,
-    stdin: Stdio,
-    stream: Option<Box<dyn Read + Send>>,
-    timeout: Duration,
-    limit: u64,
-) -> io::Result<Output> {
     let mut child = command
         .stdin(stdin)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()?;
-    let writer = stream.map(|mut input| {
-        let mut pipe = child.stdin.take().expect("piped input available");
-        thread::spawn(move || io::copy(&mut input, &mut pipe))
-    });
     let read = |pipe: Box<dyn Read + Send>| {
         thread::spawn(move || {
             let mut bytes = Vec::new();
@@ -90,11 +64,6 @@ fn run(
             .join()
             .map_err(|_| io::Error::other("Command output worker failed"))?
     };
-    if let Some(writer) = writer {
-        writer
-            .join()
-            .map_err(|_| io::Error::other("Command input worker failed"))??;
-    }
     Ok(Output {
         status,
         stdout: complete(stdout)?,
