@@ -32,6 +32,12 @@ struct Options {
     /// Rotate the task grant and request another one-use OpenBao login.
     #[arg(long, requires = "reuse")]
     refresh_openbao: bool,
+    /// Ensure this many seconds of grant budget remain; fail if issuance is insufficient.
+    #[arg(long, requires = "reuse", value_parser=clap::value_parser!(u64).range(1..))]
+    minimum_remaining: Option<u64>,
+    /// Explicitly reauthenticate this task through its authorized issuer.
+    #[arg(long, requires = "reuse")]
+    refresh_credential: bool,
     #[arg(long, default_value_t=3600, value_parser=clap::value_parser!(u64).range(1..))]
     seconds: u64,
 }
@@ -251,8 +257,13 @@ fn refresh(
         return Err(problem("Unsupported task session.").into());
     }
     if !options.refresh_openbao
+        && !options.refresh_credential
         && token.is_file()
-        && current.expires_at - now() > (options.seconds as f64 / 4.0).min(300.0)
+        && current.expires_at - now()
+            > options
+                .minimum_remaining
+                .map(|s| s as f64)
+                .unwrap_or((options.seconds as f64 / 4.0).min(300.0))
     {
         return Ok(manifest);
     }
@@ -287,7 +298,22 @@ fn refresh(
     Ok(manifest)
 }
 
+fn require_budget(expires: f64, minimum: Option<u64>, at: f64) -> io::Result<()> {
+    if minimum.is_some_and(|minimum| !expires.is_finite() || expires - at <= minimum as f64) {
+        return Err(problem(
+            "Grant budget insufficient after issuance; no workload admitted. Increase --seconds with safety margin.",
+        ));
+    }
+    Ok(())
+}
+
 fn run(options: Options) -> Result<PathBuf, Box<dyn Error>> {
+    if options
+        .minimum_remaining
+        .is_some_and(|minimum| minimum >= options.seconds)
+    {
+        return Err(problem("Grant budget requires --seconds greater than --minimum-remaining, including issuance time and safety margin.").into());
+    }
     if !task_ref(&options.task) {
         return Err(problem("Expected a stable task identity from the launcher.").into());
     }
@@ -315,13 +341,16 @@ fn run(options: Options) -> Result<PathBuf, Box<dyn Error>> {
         .open(root.join(format!("{}.lock", options.task)))?;
     lock.lock()?;
     let directory = root.join(&options.task);
-    match directory.symlink_metadata() {
+    let manifest = match directory.symlink_metadata() {
         Ok(_) => refresh(&settings, &options, &directory),
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
             prepare(&settings, &options, &directory)
         }
         Err(error) => Err(error.into()),
-    }
+    }?;
+    let current: Manifest = serde_json::from_reader(File::open(&manifest)?)?;
+    require_budget(current.expires_at, options.minimum_remaining, now())?;
+    Ok(manifest)
 }
 
 fn main() -> ExitCode {
@@ -336,5 +365,81 @@ fn main() -> ExitCode {
             eprintln!("Task launcher could not prepare access: {error}");
             ExitCode::FAILURE
         }
+    }
+}
+
+#[cfg(test)]
+mod budget_tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    fn options(extra: &[&str]) -> Options {
+        let mut args = vec!["prepare", "/absent/config", "task", "--reuse"];
+        args.extend_from_slice(extra);
+        Options::try_parse_from(args).unwrap()
+    }
+
+    #[test]
+    fn minimum_budget_is_strict_and_checked_after_issuance() {
+        assert!(require_budget(2879.578310728073, Some(2880), 0.0).is_err());
+        assert!(require_budget(3000.0, Some(2880), 120.0).is_err());
+        assert!(require_budget(3000.0, Some(2880), 119.9).is_ok());
+        assert!(require_budget(f64::NAN, Some(1), 0.0).is_err());
+        for minimum in ["3600", "3601"] {
+            let error = run(options(&["--minimum-remaining", minimum])).unwrap_err();
+            assert!(error.to_string().contains("--seconds greater"));
+        }
+    }
+
+    #[test]
+    fn reuse_does_not_ignore_a_longer_requested_budget_or_explicit_refresh() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::set_permissions(tmp.path(), fs::Permissions::from_mode(0o700)).unwrap();
+        let manifest = tmp.path().join(MANIFEST);
+        std::fs::write(
+            &manifest,
+            serde_json::to_vec(&Manifest {
+                version: 1,
+                endpoint: "https://allocator.example.invalid".into(),
+                expires_at: now() + 400.0,
+            })
+            .unwrap(),
+        )
+        .unwrap();
+        std::fs::write(tmp.path().join(TOKEN), "unchanged").unwrap();
+        std::fs::write(tmp.path().join("identity"), "same-key").unwrap();
+        let settings = Settings {
+            registry_client: tmp.path().join("unavailable-registry-client"),
+            registry_record: "stage".into(),
+            registry_config: None,
+            ca_file: tmp.path().join("ca.pem"),
+            issuer_token_file: tmp.path().join("issuer"),
+            task_sessions: None,
+            openbao_issuer: None,
+        };
+        assert!(refresh(&settings, &options(&[]), tmp.path()).is_ok());
+        assert!(
+            refresh(
+                &settings,
+                &options(&["--minimum-remaining", "100"]),
+                tmp.path()
+            )
+            .is_ok()
+        );
+        for extra in [
+            vec!["--minimum-remaining", "2880"],
+            vec!["--refresh-credential"],
+        ] {
+            // Insufficient/forced reuse reaches issuance instead of returning a misleading success.
+            assert!(refresh(&settings, &options(&extra), tmp.path()).is_err());
+        }
+        assert_eq!(
+            std::fs::read_to_string(tmp.path().join(TOKEN)).unwrap(),
+            "unchanged"
+        );
+        assert_eq!(
+            std::fs::read_to_string(tmp.path().join("identity")).unwrap(),
+            "same-key"
+        );
     }
 }

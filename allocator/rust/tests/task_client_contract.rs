@@ -128,11 +128,39 @@ fn an_expired_session_is_refreshed_through_the_installed_launcher() {
         format!("{} task-7 --reuse", launcher.display())
     );
     // A launcher that manages a different session root is never asked.
-    std::fs::write(&launcher, json!({"task_sessions":fixture.path().join("other")}).to_string()).unwrap();
-    let error = TaskSession::refreshed(&path, 1000.0, &launcher, &prepare).err().unwrap();
-    assert!(error.to_string().contains("Reconnect through the launcher"), "{error}");
+    std::fs::write(
+        &launcher,
+        json!({"task_sessions":fixture.path().join("other")}).to_string(),
+    )
+    .unwrap();
+    let error = TaskSession::refreshed(&path, 1000.0, &launcher, &prepare)
+        .err()
+        .unwrap();
+    assert!(
+        error.to_string().contains("Reconnect through the launcher"),
+        "{error}"
+    );
     // Without an installed launcher the expiry is reported as before.
     let missing = fixture.path().join("absent.json");
     assert!(TaskSession::refreshed(&path, 1000.0, &missing, &prepare).is_err());
     assert_eq!(std::fs::read_to_string(&calls).unwrap().lines().count(), 1);
+}
+
+#[test]
+fn a_grant_that_expires_while_the_launcher_runs_is_refused() {
+    use std::os::unix::fs::PermissionsExt;
+    let fixture = tempfile::tempdir().unwrap();
+    let root = fixture.path().canonicalize().unwrap().join("sessions");
+    let directory = root.join("short-task");
+    std::fs::create_dir_all(&directory).unwrap();
+    let path = directory.join("session.json");
+    let grant =
+        json!({"version":1,"endpoint":"https://allocator.example.invalid","expires_at":100.05});
+    std::fs::write(&path, grant.to_string()).unwrap();
+    let launcher = fixture.path().join("launcher.json");
+    std::fs::write(&launcher, json!({"task_sessions":root}).to_string()).unwrap();
+    let prepare = fixture.path().join("prepare");
+    std::fs::write(&prepare, "#!/bin/sh\nsleep 0.1\n").unwrap();
+    std::fs::set_permissions(&prepare, std::fs::Permissions::from_mode(0o700)).unwrap();
+    assert!(TaskSession::refreshed(&path, 100.0, &launcher, &prepare).is_err());
 }

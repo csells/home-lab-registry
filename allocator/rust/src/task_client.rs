@@ -5,7 +5,7 @@ use std::{
     io::{self, Read, Write},
     path::{Path, PathBuf},
     process::Command,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use serde::Deserialize;
@@ -177,6 +177,7 @@ impl TaskSession {
         if !manages || path.file_name() != Some("session.json".as_ref()) {
             return Self::load(path, now);
         }
+        let started = Instant::now();
         let output = bounded(
             Command::new(prepare).arg(launcher).arg(task).arg("--reuse"),
             None,
@@ -188,7 +189,8 @@ impl TaskSession {
                 "The launcher could not refresh the task credential. Reconnect through the launcher.",
             ));
         }
-        Self::load(path, now)
+        // Account for launcher/lock/issuer time rather than accepting an already expired grant.
+        Self::load(path, now + started.elapsed().as_secs_f64())
     }
 }
 

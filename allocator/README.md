@@ -284,6 +284,41 @@ same SQLite ledger. Requests that exceed available capacity are rejected
 immediately with a memory or storage reason. Multiple hosts and deployers
 that act outside this allocator still need a shared admission authority.
 
+### Preflight budgets and explicit reauthentication
+
+Measure the lease deadline and task grant expiry separately. The usable budget is
+`min(lease.deadline, session.expires_at) - current_time`; include workload,
+cleanup and safety time. A preflight budget refusal is not a rejected renewal.
+Before a long stage, proactively obtain sufficient grant budget:
+
+```sh
+lab-prepare-task CONFIG TASK_REF --reuse --seconds 3600 --minimum-remaining 3000
+lab-lease --session SESSION leases
+lab-lease --session SESSION renew LEASE_ID --seconds 3600
+```
+
+Re-read both deadlines after these commands and immediately before admission.
+`--minimum-remaining` bypasses the usual five-minute reuse threshold and checks
+the grant again after issuance. `--seconds` must exceed it with safety margin.
+A server grant-lifetime refusal requires an allowed duration or bounded stages;
+do not lower the workload's required budget to force admission.
+`--refresh-credential` explicitly reauthenticates the same task even with an
+unexpired stale local bearer. It preserves the SSH key and lease ownership.
+Only the trusted issuer can do this; a revoked or unauthorized task request is
+never automatically retried through the issuer. Revocation invalidates the
+current bearer and delegation, while an authorized issuer can issue again.
+
+Renewals extend from now with `max(old_deadline, now + seconds)` and can be
+repeated on the same active lease. They do not shorten its deadline or replace
+its disk. They can still fail after committing: renewal calls advancing inspect.
+On a lost/nonzero reply, stop workload admission and use `leases` (a non-advancing
+owner-scoped ledger view) to reconcile the exact ID, phase and latest deadline.
+Do not blindly replay the mutation or treat an equal date as per-call proof.
+Distinguish grant authentication errors, lease lifecycle/identity errors, and
+insufficient workload budget in the caller's report. No background renewal is
+installed; owner silence leaves the existing deadline, grace and cleanup policy
+in force. Respect holds, coordinated handoffs and other owners throughout.
+
 ### Task credential issuance
 
 Configure `task_issuer_tokens` with one secret file per trusted job launcher.
