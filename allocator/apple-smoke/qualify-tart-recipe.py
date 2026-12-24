@@ -47,13 +47,23 @@ def headroom():
     pressure=subprocess.check_output(['memory_pressure','-Q'],text=True,timeout=10)
     total=int(re.search(r'has (\d+)',pressure)[1])
     free_pct=int(re.search(r'percentage: (\d+)%',pressure)[1])
-    available=total*free_pct//100
+    assert total > 0 and 0 <= free_pct <= 100
+    vm=subprocess.check_output(['vm_stat'],text=True,timeout=10)
+    unit=int(re.search(r'page size of ([0-9]+) bytes',vm)[1])
+    def pages(key):
+        matches=re.findall(r'^'+re.escape(key)+r': +([0-9]+)\.$',vm,re.M)
+        assert len(matches)==1
+        return int(matches[0])
+    backed=(pages('Pages free')+pages('File-backed pages'))*unit
+    assert unit>0 and 0<=backed<=total
+    available=min(total*free_pct//100,backed)
     request=template['memory_mib']*1024**2
-    assert available>=request+4*1024**3, f'Memory headroom {available//1024**3} GiB is below the guest requirement plus 4 GiB'
+    assert available >= request, f'Available {available} bytes, need {request} bytes'
     return {'bytes':total,'available_bytes':available,'requested_bytes':request}
 metrics=headroom()
 print(f"Measured {metrics['available_bytes']//1024**3} GiB available for the {template['memory_mib']//1024} GiB clone; {len(starting_guests)} existing running guests.",flush=True)
-assert shutil.disk_usage('/System/Volumes/Data').free>100*1024**3
+store=Path(os.environ.get('TART_HOME', Path.home()/'.tart'))
+assert shutil.disk_usage(store).free > 0, 'No free space on Tart storage'
 tag=logs/'vm'
 tag.write_text(name+'\n')
 owned=False

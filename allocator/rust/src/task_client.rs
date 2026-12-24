@@ -123,9 +123,7 @@ impl TaskSession {
             return Err(TaskError::client("Invalid launcher session manifest"));
         }
         if now >= manifest.expires_at {
-            return Err(TaskError::client(
-                "Task credential expired. Reconnect through the launcher.",
-            ));
+            return Err(TaskError::client(EXPIRED));
         }
         let directory = path
             .parent()
@@ -137,7 +135,64 @@ impl TaskSession {
             identity: directory.join("identity.pub"),
         })
     }
+
+    /// Loads a launcher session, first renewing an expired or nearly expired
+    /// task credential through the installed launcher. The launcher issues
+    /// the same task's credential with its own scope and lifetime, so the
+    /// agent keeps working without relaunching. It is asked only when its
+    /// configuration manages exactly this session's directory.
+    pub fn refreshed(
+        path: &Path,
+        now: f64,
+        launcher: &Path,
+        prepare: &Path,
+    ) -> Result<Self, TaskError> {
+        // Renew a little early so a request does not outlive its credential.
+        const MARGIN: f64 = 60.0;
+        match Self::load(path, now + MARGIN) {
+            Err(error) if error.response["reason"] == EXPIRED => {}
+            loaded => return loaded,
+        }
+        let expired = || TaskError::client(EXPIRED);
+        let directory = path.parent().ok_or_else(expired)?;
+        let task = directory
+            .file_name()
+            .and_then(|name| name.to_str())
+            .ok_or_else(expired)?;
+        #[derive(Deserialize)]
+        struct Launcher {
+            task_sessions: Option<PathBuf>,
+        }
+        let Ok(settings) = File::open(launcher)
+            .map_err(TaskError::from)
+            .and_then(|file| Ok(serde_json::from_reader::<_, Launcher>(file)?))
+        else {
+            return Self::load(path, now);
+        };
+        let manages = settings
+            .task_sessions
+            .and_then(|root| root.canonicalize().ok())
+            .zip(directory.parent().and_then(|root| root.canonicalize().ok()))
+            .is_some_and(|(managed, ours)| managed == ours);
+        if !manages || path.file_name() != Some("session.json".as_ref()) {
+            return Self::load(path, now);
+        }
+        let output = bounded(
+            Command::new(prepare).arg(launcher).arg(task).arg("--reuse"),
+            None,
+            Duration::from_secs(60),
+            65_536,
+        )?;
+        if !output.status.success() {
+            return Err(TaskError::client(
+                "The launcher could not refresh the task credential. Reconnect through the launcher.",
+            ));
+        }
+        Self::load(path, now)
+    }
 }
+
+const EXPIRED: &str = "Task credential expired. Reconnect through the launcher.";
 
 struct Response {
     status: u16,

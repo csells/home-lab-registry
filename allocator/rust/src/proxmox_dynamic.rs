@@ -29,13 +29,24 @@ pub(crate) struct Shape {
 }
 
 impl Shape {
-    fn fits(self, maximum: Self) -> bool {
-        (1..=maximum.vcpus).contains(&self.vcpus)
-            && (1..=maximum.memory_mib).contains(&self.memory_mib)
-            && (1..=maximum.disk_mib).contains(&self.disk_mib)
+    pub fn recorded(self, row: &Value) -> Result<Self, Rejected> {
+        let mut shape = self.for_request(&row["requirements"])?;
+        if row["request_sized"] != 1 {
+            // Earlier enrollments sized each lease at least as large as the
+            // default. Preserve that calculation through recovery and grow.
+            shape.vcpus = shape.vcpus.max(self.vcpus);
+            shape.memory_mib = shape.memory_mib.max(self.memory_mib);
+        }
+        Ok(shape)
     }
 
     pub fn for_request(self, request: &Value) -> Result<Self, Rejected> {
+        // PVE QemuServer::Memory memory_fmt.current.minimum is 16 MiB.
+        // A bootable recipe may require more than this API minimum.
+        let memory_mib = request["memory_mib"]
+            .as_i64()
+            .unwrap_or(self.memory_mib)
+            .max(16);
         let disk = self
             .disk_mib
             .max(request["disk_mib"].as_i64().unwrap_or_default());
@@ -44,12 +55,8 @@ impl Shape {
             .map(|value| value / 1024 * 1024)
             .ok_or_else(shape_unverified)?;
         Ok(Self {
-            vcpus: self
-                .vcpus
-                .max(request["vcpus"].as_i64().unwrap_or_default()),
-            memory_mib: self
-                .memory_mib
-                .max(request["memory_mib"].as_i64().unwrap_or_default()),
+            vcpus: request["vcpus"].as_i64().unwrap_or(self.vcpus),
+            memory_mib,
             disk_mib,
         })
     }
@@ -95,12 +102,11 @@ pub(crate) struct DynamicScope {
     template_uuid: String,
     template_volume: String,
     pub default: Shape,
-    /// An operator limit for this scope. A host pool normally has none and
-    /// admits any shape its live headroom allows.
+    /// Preserved solely for the enrolled legacy identity.
     pub maximum: Option<Shape>,
     /// Proxmox storage type of the lease disks: `dir`, or a block pool
     /// (`lvmthin`, `zfspool`) whose volumes are named `STORE:vm-ID-disk-N`.
-    storage_type: &'static str,
+    pub storage_type: &'static str,
     thin: bool,
     /// Several leases share the Proxmox pool; each owns only its guest ID.
     pub shared_pool: bool,
@@ -117,13 +123,12 @@ pub(crate) struct DynamicScope {
     pub custom: Option<CustomImages>,
 }
 
-/// A custom-image pool's template range and the largest image disk a
-/// template may hold.
+/// A custom-image pool's template range and legacy binding field.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct CustomImages {
     pub first: u64,
     pub last: u64,
-    pub max_disk_mib: i64,
+    pub max_disk_mib: Option<i64>,
 }
 
 impl CustomImages {
@@ -135,13 +140,15 @@ impl CustomImages {
         }
         let map = value.as_object().ok_or_else(invalid)?;
         let templates = value["templates"].as_u64().filter(|count| *count >= 1);
-        let max_disk_mib = value["max_disk_mib"]
-            .as_i64()
-            .filter(|disk| *disk >= 1024 && disk % 1024 == 0);
-        let (Some(templates), Some(max_disk_mib)) = (templates, max_disk_mib) else {
-            return Err(invalid());
-        };
-        if map.len() != 2 || last < first || templates > last - first {
+        let max_disk_mib = value
+            .get("max_disk_mib")
+            .map(|disk| disk.as_i64().ok_or_else(invalid))
+            .transpose()?;
+        let templates = templates.ok_or_else(invalid)?;
+        if map.len() != 1 + usize::from(max_disk_mib.is_some())
+            || last < first
+            || templates > last - first
+        {
             return Err(invalid());
         }
         Ok(Some(Self {
@@ -149,10 +156,6 @@ impl CustomImages {
             last,
             max_disk_mib,
         }))
-    }
-
-    pub fn holds(&self, guest: u64) -> bool {
-        (self.first..=self.last).contains(&guest)
     }
 }
 
@@ -233,6 +236,37 @@ fn invalid() -> Rejected {
         "Verify the enrolled Proxmox image, storage and capacity.",
         503,
     )
+}
+
+fn image_operation_failed() -> Rejected {
+    // SSH and helper stderr may contain private data. The reason is persisted
+    // in the image registry and returned to clients.
+    Rejected::new(
+        "image_install_failed",
+        "The host helper did not complete the image operation.",
+        502,
+    )
+}
+
+fn image_command(
+    inventory: &[String],
+    words: &[&str],
+    uploading: bool,
+) -> Result<Vec<String>, Rejected> {
+    match (words, uploading) {
+        (["custom-install-v2", _, _, _, _], true)
+        | (["custom-fence-v2" | "custom-page" | "custom-remove", _], false) => {
+            helper_command(inventory, words).ok_or_else(image_operation_failed)
+        }
+        _ => Err(image_operation_failed()),
+    }
+}
+
+fn image_reply(output: std::process::Output) -> Result<Value, Rejected> {
+    if !output.status.success() {
+        return Err(image_operation_failed());
+    }
+    serde_json::from_slice(&output.stdout).map_err(|_| image_operation_failed())
 }
 
 fn template_changed(reason: &str) -> Rejected {
@@ -484,9 +518,7 @@ impl DynamicScope {
             || (!custom && !identifier(&template_name))
             || (!custom && !template_volume.starts_with(&format!("{storage}:")))
             || !positive
-            || maximum.is_some_and(|maximum| !default.fits(maximum) || maximum.disk_mib % 1024 != 0)
             || default.disk_mib % 1024 != 0
-            || (thin && maximum.is_some())
         {
             return Err(invalid());
         }
@@ -581,26 +613,6 @@ impl DynamicScope {
         binding
     }
 
-    /// Rejects a shape beyond an operator-configured limit before measuring headroom.
-    pub fn within_limit(&self, shape: Shape) -> Result<Shape, Rejected> {
-        match self.maximum {
-            Some(maximum) if !shape.fits(maximum) => Err(Rejected::new(
-                "slot_shape_limit",
-                format!(
-                    "This slot is limited to {} vCPUs, {} MiB memory and {} MiB disk; the request needs {} vCPUs, {} MiB and {} MiB.",
-                    maximum.vcpus,
-                    maximum.memory_mib,
-                    maximum.disk_mib,
-                    shape.vcpus,
-                    shape.memory_mib,
-                    shape.disk_mib
-                ),
-                409,
-            )),
-            _ => Ok(shape),
-        }
-    }
-
     fn volume_prefix(&self, guest: &str) -> String {
         if self.thin {
             format!("{}:vm-{guest}-disk-", self.storage)
@@ -684,9 +696,13 @@ impl DynamicScope {
     /// identity checks and sizing then use that template and its disk.
     pub fn for_image(&self, pin: &Value) -> Result<Self, Rejected> {
         let custom = self.custom.ok_or_else(|| {
-            Rejected::new("image_unsupported", "This pool serves only its own image.", 422)
+            Rejected::new(
+                "image_unsupported",
+                "This pool serves only its own image.",
+                422,
+            )
         })?;
-        let pin = crate::custom_images::template_pin(pin, (custom.first, custom.last), custom.max_disk_mib)?;
+        let pin = crate::custom_images::template_pin(pin, (custom.first, custom.last))?;
         let text = |key: &str| pin[key].as_str().unwrap_or_default().to_owned();
         let digest = text("sha256");
         let template_id = text("template_id");
@@ -708,40 +724,24 @@ impl DynamicScope {
         })
     }
 
-    /// Runs one image verb on the pool's host helper, streaming `input` as
-    /// its standard input, and returns its JSON reply.
+    /// Only install accepts input. Keep the ticket out of both SSH and sudo argv.
     pub(crate) fn image_helper(
         &self,
         words: &[&str],
-        input: Option<&std::fs::File>,
+        upload: Option<(String, std::fs::File)>,
         timeout: Duration,
     ) -> Result<Value, Rejected> {
-        let failed = || {
-            Rejected::new(
-                "image_install_failed",
-                "The host helper did not complete the image operation.",
-                502,
-            )
-        };
-        let command = self
+        let inventory = self
             .inventory_command
             .as_deref()
-            .and_then(|inventory| helper_command(inventory, words))
-            .ok_or_else(failed)?;
-        let (program, args) = command.split_first().ok_or_else(failed)?;
-        let output = crate::process::bounded(Command::new(program).args(args), input, timeout, 64 * 1024)
-            .map_err(|_| failed())?;
-        if !output.status.success() {
-            return Err(Rejected::new(
-                "image_install_failed",
-                format!(
-                    "The host helper refused the image: {}",
-                    String::from_utf8_lossy(&output.stderr).trim().chars().take(300).collect::<String>()
-                ),
-                502,
-            ));
-        }
-        serde_json::from_slice(&output.stdout).map_err(|_| failed())
+            .ok_or_else(image_operation_failed)?;
+        let command = image_command(inventory, words, upload.is_some())?;
+        let (program, args) = command.split_first().ok_or_else(image_operation_failed)?;
+        let mut child = Command::new(program);
+        child.args(args);
+        let output = crate::image_process::run(child, upload, timeout, 64 * 1024)
+            .map_err(|_| image_operation_failed())?;
+        image_reply(output)
     }
 
     /// Runs one console verb on the pool's host helper and returns its JSON
@@ -1129,6 +1129,26 @@ mod tests {
     }
 
     #[test]
+    fn existing_leases_retain_their_original_shape() {
+        let default = Shape {
+            vcpus: 4,
+            memory_mib: 4096,
+            disk_mib: 8192,
+        };
+        let mut row = json!({"requirements":{"vcpus":1,"memory_mib":1024}});
+        assert_eq!(default.recorded(&row).unwrap(), default);
+        row["request_sized"] = json!(1);
+        assert_eq!(
+            default.recorded(&row).unwrap(),
+            Shape {
+                vcpus: 1,
+                memory_mib: 1024,
+                ..default
+            }
+        );
+    }
+
+    #[test]
     fn the_legacy_identity_and_configuration_digest_use_their_original_encoding() {
         let value = json!(["configuration", {"z":"x", "a":"λ😄"}]);
         assert_eq!(
@@ -1164,6 +1184,54 @@ mod tests {
         );
         for bad in [json!({"iso_storage":""}), json!({"iso_storage":"a b"}), json!({"other":1}), json!(true)] {
             assert!(ConsoleScope::open(&bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn install_header_and_binary_body_use_only_the_input_pipe() {
+        use std::io::{Seek, Write};
+
+        let inventory = ["ssh", "pool@host", "inventory"].map(String::from);
+        let words = ["custom-install-v2", "digest", "serial0", "1000", "0"];
+        let command = image_command(&inventory, &words, true).unwrap();
+        assert_eq!(command[2..], words);
+        assert!(image_command(&inventory, &words, false).is_err());
+        assert!(image_command(&inventory, &["custom-fence", "digest"], false).is_err());
+        for verb in ["custom-install", "custom-install-v2"] {
+            let extra = [verb, "digest", "serial0", "1000", "0", "extra"];
+            assert!(image_command(&inventory, &extra, true).is_err());
+        }
+        let ticket = uuid::Uuid::new_v4().to_string();
+        let body = [0x28, 0xb5, 0x2f, 0xfd, 0, b'\n', 0xff].repeat(32 * 1024);
+        let mut file = tempfile::tempfile().unwrap();
+        file.write_all(&body).unwrap();
+        file.rewind().unwrap();
+        let output = crate::image_process::run(
+            Command::new("/bin/cat"),
+            Some((ticket.clone(), file)),
+            Duration::from_secs(10),
+            body.len() + 37,
+        )
+        .unwrap();
+        assert!(output.status.success() && output.stderr.is_empty());
+        assert!(output.stdout.starts_with(ticket.as_bytes()));
+        assert_eq!(output.stdout[36], b'\n');
+        assert!(output.stdout.get(37..) == Some(body.as_slice()));
+    }
+
+    #[test]
+    fn helper_errors_and_malformed_replies_never_reach_the_image_record() {
+        use std::os::unix::process::ExitStatusExt;
+
+        for status in [0, 1 << 8] {
+            let error = image_reply(std::process::Output {
+                status: std::process::ExitStatus::from_raw(status),
+                stdout: b"private malformed reply".to_vec(),
+                stderr: b"private diagnostic".to_vec(),
+            })
+            .unwrap_err();
+            assert_eq!(error.code(), "image_install_failed");
+            assert_eq!(error.reason(), image_operation_failed().reason());
         }
     }
 

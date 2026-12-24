@@ -278,7 +278,7 @@ impl Controller {
         let sizes = |key: &str| {
             request[key]
                 .as_i64()
-                .filter(|amount| (0..1_i64 << 53).contains(amount))
+                .filter(|amount| (0..=crate::request::MAX_MIB as i64).contains(amount))
                 .ok_or_else(invalid)
         };
         let (memory, disk) = (sizes("memory_mib")?, sizes("storage_mib")?);
@@ -316,6 +316,7 @@ impl Controller {
             [slot],
             |row| row.get(0),
         )?;
+        if disk > 0 { self.check_import(slot)?; }
         let (reserved_memory, reserved_disk) = self.totals(slot)?;
         let memory_total = memory.checked_add(reserved_memory).ok_or_else(invalid)?;
         let disk_total = disk.checked_add(reserved_disk).ok_or_else(invalid)?;

@@ -35,7 +35,7 @@ pub(crate) fn lease_query(raw: &str) -> Result<(String, Option<String>), &'stati
         match key.as_ref() {
             "scope"
                 if scope.is_none()
-                    && matches!(value.as_ref(), "all" | "current" | "released" | "counts") =>
+                    && matches!(value.as_ref(), "all" | "current" | "released" | "counts" | "held") =>
             {
                 scope = Some(value.into_owned());
             }
@@ -52,8 +52,8 @@ pub(crate) fn lease_query(raw: &str) -> Result<(String, Option<String>), &'stati
         }
     }
     let scope = scope.unwrap_or_else(|| "all".to_owned());
-    if scope == "counts" && before.is_some() {
-        return Err("Counts cannot be paginated");
+    if matches!(scope.as_str(), "counts" | "held") && before.is_some() {
+        return Err("Summaries cannot be paginated");
     }
     Ok((scope, before))
 }
@@ -169,6 +169,9 @@ impl SecureClient {
 #[derive(Deserialize)]
 struct LeaseSettings {
     endpoint: String,
+    /// Provider node to registry machine ID, for attaching owners.
+    #[serde(default)]
+    inventory_machines: std::collections::HashMap<String, String>,
     ca_file: PathBuf,
     token_file: PathBuf,
 }
@@ -186,7 +189,7 @@ pub(crate) async fn lease_page(
         &config.endpoint,
         &config.ca_file,
         token.trim().into(),
-        Duration::from_secs(8),
+        Duration::from_secs(if scope == "held" { 25 } else { 8 }),
         false,
     )
     .await?;
@@ -194,12 +197,16 @@ pub(crate) async fn lease_page(
     if let Some(cursor) = cursor {
         query.push(("before", cursor));
     }
-    tokio::time::timeout(
-        Duration::from_secs(8),
-        client.json("/v1/lease-review", &query, 262_144),
-    )
-    .await
-    .map_err(|_| "Lease review timed out")?
+    // Held capacity reads every pool host, so it may take longer than a page.
+    let wait = Duration::from_secs(if scope == "held" { 25 } else { 8 });
+    tokio::time::timeout(wait, client.json("/v1/lease-review", &query, 262_144))
+        .await
+        .map_err(|_| "Lease review timed out")?
+}
+
+/// Each provider node's registry machine ID, from the lease review settings.
+pub(crate) async fn lease_nodes(config: &Path) -> Result<std::collections::HashMap<String, String>, &'static str> {
+    Ok(read_json::<LeaseSettings>(config).await?.inventory_machines)
 }
 
 #[cfg(test)]
@@ -228,9 +235,11 @@ mod tests {
             ("released".into(), Some("40".into()))
         );
         assert_eq!(lease_query("").unwrap(), ("all".into(), None));
+        assert_eq!(lease_query("scope=held").unwrap(), ("held".into(), None));
         for bad in [
             "scope=inventory",
             "scope=counts&before=3",
+            "scope=held&before=3",
             "before=0",
             "before=02",
             "before=22&before=30",

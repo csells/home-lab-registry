@@ -47,8 +47,8 @@ clean disk snapshot. The controller receives a TLS-verified Proxmox token
 scoped to that guest for status, guest-agent audit and file writes, power and
 snapshot rollback. This credential is confined to its enrolled guest.
 Before starting the fixed slot the controller checks live Proxmox memory, guest
-commitments, and storage. It preserves the configured host floors and protected
-guests, including protected guests that are currently stopped. Prepare a non-admin
+commitments and storage. Protected guests keep their restart commitment
+while stopped. Prepare a non-admin
 guest account whose effective SSH configuration reads keys from
 `/etc/ssh/lease_authorized_keys`, a root-owned file that starts empty in the
 baseline snapshot. The controller only writes that fixed path. The provider's
@@ -107,8 +107,7 @@ following configuration keys:
   operator reconciliation. Establish who owns the current disk and reconcile the
   journal from external evidence before allowing another mutation.
 - `capacity.token_file` (separate read-only token), `capacity.storage`,
-  `capacity.minimum_memory_mib`, `capacity.minimum_storage_mib`,
-  `capacity.other_reserved_memory_mib`, and `capacity.protected_guest_ids`.
+  and `capacity.protected_guest_ids`.
 
 Before first startup set `controller_guest_id` to the controller VM on the provider node
 and `ledger_witness` to a private file outside the database restore set. Run
@@ -168,10 +167,8 @@ interrupted handoff holds the ledger for offline reconciliation.
 
 The capacity reader needs audit access to the node, its VM/LXC inventory,
 and the selected datastore. It has no provider mutation rights. The controller
-uses the smaller of physical available memory and total memory less running
-and protected guest commitments. It then subtracts other reserved memory and
-the slot's configured allocation. Storage must have room for the slot's
-maximum virtual disk writes above the host floor. Missing protected guests,
+checks the resources still needed to start the guest, pending operations
+and explicit reservations against the live measurements below. Missing protected guests,
 invalid telemetry, or a failed read cause an immediate rejection. A rejected
 request leaves no lease or start task. The ledger serializes only this pool's
 requests. Keep out-of-band work coordinated and configure other reservations
@@ -211,7 +208,13 @@ The allocator is usable from any agent platform with its standard HTTPS
 interface or the native lease client. A trusted launcher can run
 `lab-prepare-task CONFIG TASK_REF --reuse` against its private session root
 to issue or refresh the same task's access. Give the agent only the resulting
-task files. A registry reader token only authorizes discovery. Each shared
+task files. `lab-lease --session` renews an expired session itself: when the
+manifest has expired, or will within a minute, it runs the `lab-prepare-task`
+installed beside it with the launcher configuration
+(`~/.config/home-lab/lab-lease/launcher.json`, or `--launcher PATH`) and the
+session's task, then continues. It does so only when that configuration's
+`task_sessions` is the session's own directory root, and the launcher issues
+the credential with its usual scope and lifetime. A registry reader token only authorizes discovery. Each shared
 service's registry record specifies its own access procedure.
 
 ```sh
@@ -277,7 +280,7 @@ persists until that principal releases it. Task credentials cannot
 modify reservations.
 
 Both lease admission and reservations check live host capacity and the
-same SQLite ledger. Requests that exceed protected headroom are rejected
+same SQLite ledger. Requests that exceed available capacity are rejected
 immediately with a memory or storage reason. Multiple hosts and deployers
 that act outside this allocator still need a shared admission authority.
 
@@ -322,6 +325,16 @@ reconciliation. Unchanged heartbeats use the cached comparison. If the
 projection is unavailable, the dashboard surfaces the ownership check as
 unverified. The read-only join has no authority over placement or cleanup.
 
+The same credential reads `GET /v1/lease-review?scope=held`, which reads every
+host pool's node and reports the capacity an owner could free: ready leases
+past their deadline (with any hold and its reason), guests on a pool host that
+are neither in a pool nor protected nor templates, and running leases using at
+most a quarter of at least 4 GiB of memory. Each item carries its size and
+age (a VM's creation, or the moment a clone or restore got its own identity).
+The dashboard adds the registry owner of each outside guest, matched through
+`inventory_machines`, and shows the report as the Leases tab's **Held
+capacity** view. It is an observation: nothing is stopped or deleted.
+
 ### Capability admission and reviewer holds
 
 A task can call `capabilities` with its ordinary credential to inspect the
@@ -364,8 +377,7 @@ refused. Retire the account, keys, gateway and review VM at teardown.
 
 `lab-placement INPUT` matches a Linux recipe against fresh, trusted observations
 from eligible workers. Each observation supplies a registry machine ID, timestamp,
-qualified recipe resources, measured memory and disk headroom, and the configured
-post-start minimums. It prefers the smallest available worker that fits and reports
+qualified recipe resources and measured memory and disk headroom. It prefers the smallest available worker that fits and reports
 why each other worker was rejected. A completely rejected request exits immediately
 with status 2.
 
@@ -462,7 +474,7 @@ admit work or finish cleanup.
 A host pool admits several on-demand Debian leases on one Proxmox node at once,
 each sized by the request and admitted against the host's live headroom. There
 is no per-slot shape limit. Configure `host_pools.NAME` with `guest_ids`
-(`first` and `last`, at most 64 IDs reserved for the pool), `guest_user`,
+(`first` and `last`, inclusive, exclusively assigned to the pool), `guest_user`,
 `proxmox` (without `guest_id`), `capacity` and `dynamic`. The controller expands
 the pool into one slot per guest ID, named `NAME-ID`, and tries the lowest free
 ID. A pool-only allocator omits the top-level `proxmox` slot and sets
@@ -471,34 +483,46 @@ ID. A pool-only allocator omits the top-level `proxmox` slot and sets
 - `dynamic` names the pool's clean template on the host's thin pool, sets
   `storage_type` to `lvmthin` or `zfspool` and omits `maximum`. Every lease of the pool
   shares its Proxmox `pool`; each owns only its guest ID.
-- `capacity.storage` is the thin pool (LVM thin or ZFS). Admission counts the larger of what the
-  host reports and what the ledger has committed for every pool guest, so a
-  lease that is still cloning, stopped or growing keeps its share. Memory is
-  the smaller of available memory and total memory less committed guests,
-  counting VMs at their maximum and running containers at their use.
-  Storage is the smaller of the pool's free data and its size less every
-  volume's provisioned size, so thin overcommit cannot exhaust the pool. A
-  lease waiting for deletion keeps only its disk.
-- `capacity.vcpu_commit_percent` (100–1600) bounds committed vCPUs as a
-  percentage of the host's hardware threads. One lease cannot exceed the
-  thread count.
-- `capacity.capture_spool_volume` optionally names a volume left on the same
-  thin pool by the retired capture spool. Admission counts it as the largest
-  lease disk rather than its virtual size. Remove the setting when the volume
-  is deleted.
+- Pools on a node share the same storage, audit settings, protected IDs,
+  leases and reservations. Guest and template ranges must be disjoint.
+  The controller checks range overlap without enumerating IDs. Each slot
+  still needs its own in-memory descriptor and witnessed binding.
+- Each VM can use up to the node's hardware thread count. Other guests'
+  vCPU counts do not consume an aggregate quota. CPU time is shared.
+- Read guest usage before host memory. From available RAM subtract what
+  each running VM can still claim up to the greater of its configured and
+  leased sizes. Already resident pages count once. Bound this by total RAM
+  less commitments. Running containers count at their use. A lease that can
+  still start holds its RAM even before the guest appears. The explicit
+  restart guarantee covers stopped, non-template `protected_guest_ids`.
+  Ordinary idle guests have no such guarantee.
+- `capacity.storage` names local LVM thin or ZFS storage. Use the smaller of
+  Proxmox free data and the pinned helper's measurement. LVM must be writable
+  with metadata above the [kernel low watermark](https://docs.kernel.org/admin-guide/device-mapper/thin-provisioning.html).
+  An absent, inconsistent or failed observation closes admission.
+- Deduct explicit storage reservations, disks still being placed and pending
+  growth. Only a settled `scsi0` counts toward placement. A pending grow holds
+  the difference until the guest confirms completion. Thin disks consume
+  physical space as written. Admission does not guarantee that every guest
+  can fill every virtual disk at once. Coordinate other writers separately.
+- A request may consume the last measured unit. For example, 90 GiB free
+  with a 10 GiB pending grow and a 5 GiB reservation leaves 75 GiB.
+  Growth by 76 GiB fails before dispatch. `capabilities` reports the
+  remaining shape rounded down to usable units. Held capacity displays
+  gross physical free space. Neither view reserves the reported space.
 
-Refusals name the limit with numbers, for example `host_cpu`,
-`host_cpu_headroom`, `host_memory_headroom`, `host_storage_headroom` or
-`pool_guest_ids_exhausted`. A configured `maximum` on a
-single-guest scope returns `slot_shape_limit` before headroom is measured.
+Requests beyond hardware, available memory, available storage or enrolled
+slots return `host_cpu`, `host_memory_headroom`, `host_storage_headroom` or
+`pool_guest_ids_exhausted`. See the [upgrade and recovery notes](#physical-admission-upgrade-and-recovery).
 
 On the host, install `export_pool_disk.pl` beside `lease-pool-ssh` and give one
 system account an `authorized_keys` entry per key, restricted to the
 controller's address with
 `command="/opt/POOL/lease-pool-ssh FIRST LAST STORAGE"`. Permit sudo for
-`export_pool_disk.pl inventory FIRST LAST STORAGE *`. The helper lists only
-the named pool guest's volumes from LVM. Set the pool's `inventory_command`
-to the SSH command ending in `inventory`; the controller appends the guest ID.
+`export_pool_disk.pl inventory FIRST LAST STORAGE *`. The helper reports only the
+named pool guest’s volumes or the pinned storage’s capacity. Set the pool's `inventory_command`
+to the SSH command ending in `inventory`. The controller appends a guest ID
+or `capacity`.
 The helper's `read` mode, reached through `read-dynamic`, served the retired
 capture worker and is no longer called.
 
@@ -514,8 +538,11 @@ template. Keep its VM ID reserved for that scope. Use a dedicated Proxmox
 pool, a distinct local directory storage and a clean, pinned Debian DHCP
 template. The template should contain the task user, an SSH configuration
 that uses the task key file, and QEMU Guest Agent. The qualified profile
-adjusts CPU, RAM and raw disk size within configured bounds. Disk capacity
-rounds up to a whole GiB. The controller records a separate resize intent
+uses the requested vCPU and memory values, with defaults for omitted fields.
+The [provider memory schema](https://github.com/proxmox/qemu-server/blob/master/src/PVE/QemuServer/Memory.pm)
+requires at least 16 MiB. That only establishes API validity. Boot and
+readiness depend on the image and must be qualified at the requested size.
+Disk capacity starts at the pinned boot volume size and rounds up to a whole GiB. The controller records a separate resize intent
 when it needs to grow the boot volume.
 
 An enrolled Debian dynamic recipe can also grow an active boot disk.
@@ -523,8 +550,8 @@ Install [the growth helper and its systemd timer](recipes/debian13-amd64)
 on a disposable SCSI/ext4 image, verify the mounted root and guest-agent
 file access, and set `dynamic.online_disk_growth` to true for that recipe.
 The owner runs `lab-lease resize LEASE --disk-mib 9216` with an absolute
-whole-GiB target. The controller checks the live storage floor and existing
-reservations, then journals the request before starting the Proxmox task.
+whole-GiB target. The controller checks the growth delta against live free space,
+other pending writes and reservations, then journals the request before starting the Proxmox task.
 Inspect the lease until it returns to ready with `allocated_disk_mib`.
 Replaying the same target does not dispatch a second resize. The controller
 requires the guest filesystem receipt before it reports completion or
@@ -532,7 +559,7 @@ proceeds with release. If the operation cannot be attributed or verified,
 preserve the guest and inspect the recorded provider task.
 
 Add a `dynamic` object to the slot. It declares the pool, template ID, name,
-hardware UUID and boot volume, default and maximum CPU/RAM/disk, and an
+hardware UUID and boot volume, default CPU/RAM/disk and an
 `inventory_command` for the exact enrolled storage scope. Enroll the mutation
 token on the pool. The guest-specific ACL disappears when Proxmox deletes a
 VM, so the pool grant must remain valid after release. Grant template clone,
@@ -564,7 +591,7 @@ a stop that keeps the disk is left for an operator, with the guest preserved.
 
 Run `lab-tart-worker` as the operator-managed Tart account on the Mac. Enroll a
 single stopped template with its configuration digest, a dedicated private
-worker state directory, measured memory and storage floors, and an allowed
+worker state directory and an allowed
 DHCP IPv4 scope. Connect the staging controller through a pinned SSH tunnel.
 The worker HTTP listener binds to loopback. Supply a control credential.
 Tasks never receive it and connect directly to the guest with their scoped
@@ -582,6 +609,27 @@ configuration. The worker records clone, start, stop and delete intents on
 disk. Uncertain operations retain the slot. Before readiness, the clone
 creates its own SSH host identity and installs the task public key. The
 task's declared workspace is the project directory in its dedicated share.
+
+Unversioned enrollment preserves the fixed worker protocol, including its
+configured running limit, disk reserve, memory and storage floors, fixed
+shape, reservation checks and `allow_running` semantics. Existing leases keep
+their original binding and journal format.
+
+For a separately qualified worker, set `capacity_version` to `2` both in
+the worker configuration and the controller's `tart` object. This selects a
+distinct binding and versioned operations. The protocol never falls back.
+Keep the same worker identity and dedicated state across versions. Drain
+leases, holds, reservations, tasks and workspaces before changing versions.
+Stop the old worker and use a fresh slot ID for the new binding. A second
+slot cannot share that worker identity or tunnel. Keep the historical binding.
+
+Version 2 uses the pinned template's CPU and memory minima, physical threads,
+the smaller of pressure-derived RAM and free plus file-backed pages, and
+unprivileged workspace filesystem space. The worker sets CPU and memory on
+the owned clone and verifies both before start. `disk_scope=workspace` denotes
+the task share. The [macOS boot disk](https://tart.run/faq/#disk-resizing)
+stays at its pinned size. Active leases exclude new reservations on this
+exclusive worker until cleanup.
 
 After a managed lease runs the Metal compute test from [Apple test workloads](apple-smoke/README.md),
 record the qualification for that worker and pinned template. Set
@@ -614,3 +662,83 @@ latest admitted lease owners, and observed spare capacity. It reports whether
 the change entails a reboot, disk growth, or replacement and calculates
 additional capacity while both generations exist. Use the reported blocker
 before changing the worker. The command performs no provider writes.
+
+
+### Physical admission upgrade and recovery
+
+Follow the [platform release procedure](../deploy/README.md). Build the three
+Linux binaries and dashboard together and the Apple worker from that same
+commit. Preserve the exact old bundle, binaries, both helper files, image,
+enrollment and private configuration. Keep an independently stored consistent
+ledger snapshot and its matching witness as evidence. Keep credentials private.
+
+1. Keep ingress fenced outside the platform throughout activation. The
+   release script can restart the previous services automatically on a failed
+   health check. It cannot restore host helpers. Clear queued background work
+   as well as client requests. Reconcile outstanding imports, uploads, growth and
+   provider tasks with the old controller. Its imports have no durable
+   `image_import` record. Prove the remote helper has stopped before switching.
+   Keep all active slots, reservations and held guests bound to the same IDs.
+2. Stop the controller. Replace `lease-pool-ssh` and `export_pool_disk.pl`
+   together under the existing restricted account. Verify `inventory capacity`
+   and a scoped VMID read. Check that the controller, forced command,
+   sudoers scope and host helper all support the same image protocol.
+   Older helpers lack the versioned verbs. The new wrapper rejects
+   unversioned fence and install commands and unexpected arguments.
+   Do not admit work during a mixed-version interval.
+3. Retain enrolled `dynamic.maximum` and `custom_images.max_disk_mib` fields
+   exactly for binding identity and rollback. Linux ignores their limits
+   and the historical `minimum_memory_mib`, `other_reserved_memory_mib`,
+   `minimum_storage_mib`, `minimum_storage_percent` and `vcpu_commit_percent`
+   policies. Keep the old image-store settings available for rollback.
+4. Open the current ledger normally. Migration under its lock advances the
+   witness, adds `lease.request_sized` with default zero and creates an empty
+   `image_import(node,pool,sha256)` table. Prior rows keep the larger of
+   defaults and requests. New rows carry one and use requested CPU/RAM.
+   Check revision equality and unchanged controller generation, identities,
+   lease ownership, deadlines, holds, image pins and pending operations.
+5. Verify the image store can consume its measured space without exhausting
+   the ledger and witness. Use an independently backed store and test the
+   mount, ownership and byte accounting. Cancelled writes release partial
+   files. Restart removes only owned registered partials and rehashes
+   registered final blobs missing a witnessed record. Unmatched files stay
+   untouched for reconciliation.
+6. Each import holds its node in the ledger. A locked `custom-fence-v2 SHA256`
+   invalidates older install tickets and checks one digest. `custom-page FIRST`
+   bounds each inventory reply. The helper consumes one ticket per install,
+   bounds decompression by scratch space and net pool capacity, and rechecks
+   reservations before import. Verify template identity, boot volume, lock
+   state and both clone grants before adoption. Keep incomplete templates
+   held for investigation. Never remove a guest by ID alone.
+   `custom-install-v2 SHA256 DISPLAY AVAILABLE_BYTES HELD_BYTES` receives
+   the one-use ticket over standard input as a 36-byte lowercase UUID and
+   LF followed immediately by the compressed bytes. The digest covers only
+   the image. The fence reply and the root-only storage lock contain private
+   ticket data. A new successful fence supersedes the previous ticket.
+   Before starting a controller with custom pools, verify the exact helper
+   pair and independently confirm that neither SSH nor sudo records these
+   binary input or output streams. This deployment check includes startup
+   reconciliation and reuse, both of which issue fences. Inventory and
+   paging alone do not establish version compatibility. If policy requires
+   stream recording, do not start this configuration. Preserve normal
+   command auditing.
+   Never forward a ticket via arguments, environment, shell tracing or
+   diagnostic output. Check both ends using counts only. Test skew, stale
+   and consumed tickets, short and malformed headers, and interruption
+   before allowing uploads. Do not retry via an older protocol. The local
+   deadline covers transfer, reply and normal waits after process launch.
+   Cancellation signals the local groups and leaves a reaper for any child
+   blocked in kernel I/O. Neither spawn time nor remote termination is
+   bounded by that deadline. An interrupted helper may still own the lock
+   and require reconciliation. Do not clear an ambiguous import by hand.
+7. For rollback, keep admission fenced. Require no queued jobs and an empty
+   `image_import` table. Check both active image pins and ready templates
+   against each old `max_disk_mib`. Drain anything the old build cannot
+   represent, including below-default CPU/RAM and version 2 Apple leases.
+   Preserve holds until their owner resolves them. Even after automatic
+   fallback, stop the services, restore the exact old helpers, configuration,
+   worker and platform bundle and verify the complete pair. Start on the
+   advanced ledger and witness. The old build ignores the extra table and
+   column and writes zero by default. Never rewind either record or re-enroll
+   to bypass a mismatch. Verify leases, holds, reservations, custom image
+   access, renewal, cleanup and witness before admitting new work.

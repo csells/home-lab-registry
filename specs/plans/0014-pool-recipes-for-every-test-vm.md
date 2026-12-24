@@ -20,15 +20,10 @@ supply.
 
 ## Remaining work
 
-- [ ] Verify a real Debian lease on the retained pool host under the current
-  release (`f45e2683` or later; acquire, SSH, renew, release, guest removed) once its
-  provisioned disk budget has room. The production check on 2026-12-13 could
-  not, because other owners' leases had used all of it; its updated host
-  helper was checked only through its inventory command.
 - [ ] Move the hand-made test guests into pools; see
   [Migration of existing test guests](#migration-of-existing-test-guests).
 - [ ] Move the replacement Linux pool, and the custom-image pool on the same
-  host, to dedicated NVMe storage when it is installed. Recheck capacity
+  host, to dedicated NVMe storage once the owner installs it. Recheck capacity
   admission, guest protection and the lease lifecycle there. Carried from
   [production platform verification](archive/0009-production-platform-verification.md).
 

@@ -57,3 +57,32 @@ test('lease cards name the Debian image, a custom image by name and short digest
   assert.equal(consoleLabel({ ...lease, console: 'revoked' }), 'Console revoked');
   assert.equal(consoleLabel({ ...lease, console: null }), null);
 });
+
+test('Held capacity loads the held report and formats sizes and ages', async () => {
+  const { age, gib } = await import('../leases.ts');
+  const report = {
+    as_of: 50,
+    hosts: [{ node: 'node-a', pools: ['debian'], storage_total_mib: 398336, storage_free_mib: 187392 }],
+    overdue: [], outside: [], oversized: [],
+    totals: { overdue: { vcpus: 0, memory_mib: 0, disk_mib: 0 }, outside: { vcpus: 0, memory_mib: 0, disk_mib: 0 },
+      oversized: { unused_memory_mib: 0 } },
+  };
+  const calls: string[] = [];
+  const leases = new LeaseList(async scope => { calls.push(scope); return page(['x'], 10); },
+    async () => { calls.push('held'); return report; });
+  await leases.select('held');
+  assert.equal(leases.read().held?.hosts[0].node, 'node-a');
+  assert.deepEqual(leases.read().rows, []);
+  assert.equal(leases.read().asOf, 50);
+  await leases.select('current');
+  assert.equal(leases.read().held, null);
+  assert.deepEqual(calls, ['held', 'current']);
+  assert.equal(gib(16384), '16 GiB');
+  assert.equal(gib(38916), '38 GiB');
+  assert.equal(gib(512), '0.5 GiB');
+  assert.equal(age(59), 'under a minute');
+  assert.equal(age(45 * 60), '45 min');
+  assert.equal(age(5 * 3600 + 10), '5 h');
+  assert.equal(age(3 * 86400 + 100), '3 d');
+  assert.equal(age(null), 'unknown');
+});

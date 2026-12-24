@@ -176,87 +176,13 @@ impl Registration {
     }
 }
 
-/// Bounds that keep one owner, and all owners together, from filling the
-/// controller's image store or a host's template slots.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Quota {
-    pub store_bytes: u64,
-    pub image_bytes: u64,
-    pub owner_bytes: u64,
-    pub owner_images: u64,
-}
-
-impl Quota {
-    pub fn open(value: &Value) -> Result<Self, Rejected> {
-        let number = |key: &str| {
-            value[key]
-                .as_u64()
-                .filter(|number| *number > 0)
-                .ok_or_else(|| Rejected::new("invalid_config", format!("images.{key} must be positive."), 500))
-        };
-        let quota = Self {
-            store_bytes: number("max_store_bytes")?,
-            image_bytes: number("max_image_bytes")?,
-            owner_bytes: number("max_owner_bytes")?,
-            owner_images: number("max_owner_images")?,
-        };
-        if quota.image_bytes > quota.owner_bytes || quota.owner_bytes > quota.store_bytes {
-            return Err(Rejected::new(
-                "invalid_config",
-                "Image quotas must satisfy image ≤ owner ≤ store.",
-                500,
-            ));
-        }
-        Ok(quota)
+/// A distinct image needs one real template ID on every participating pool.
+pub fn template_room(held: u64, slots: u64, new_digest: bool) -> Result<(), Rejected> {
+    if new_digest && held >= slots {
+        return Err(Rejected::new("image_slots_exhausted",
+            format!("All {slots} template IDs in the smallest pool are in use."), 409));
     }
-
-    /// The largest file this owner may add now, or a refusal with numbers.
-    pub fn admit(&self, usage: &Usage, new_digest: bool) -> Result<u64, Rejected> {
-        if usage.owner_images >= self.owner_images {
-            return Err(Rejected::new(
-                "image_quota_exceeded",
-                format!(
-                    "This owner has {} active images; the limit is {}. Retire one first.",
-                    usage.owner_images, self.owner_images
-                ),
-                409,
-            ));
-        }
-        if new_digest && usage.digests >= usage.template_slots {
-            return Err(Rejected::new(
-                "image_slots_exhausted",
-                format!(
-                    "Every pool holds {} image templates already; retire an image first.",
-                    usage.template_slots
-                ),
-                409,
-            ));
-        }
-        let owner_room = self.owner_bytes.saturating_sub(usage.owner_bytes);
-        let store_room = self.store_bytes.saturating_sub(usage.store_bytes);
-        let room = self.image_bytes.min(owner_room).min(store_room);
-        if new_digest && room == 0 {
-            return Err(Rejected::new(
-                "image_quota_exceeded",
-                format!(
-                    "No image storage is left: this owner uses {} of {} bytes and the store {} of {}.",
-                    usage.owner_bytes, self.owner_bytes, usage.store_bytes, self.store_bytes
-                ),
-                409,
-            ));
-        }
-        Ok(room)
-    }
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct Usage {
-    pub owner_images: u64,
-    pub owner_bytes: u64,
-    pub store_bytes: u64,
-    /// Digests that hold or need a template in every custom pool.
-    pub digests: u64,
-    pub template_slots: u64,
+    Ok(())
 }
 
 /// What garbage collection removes: templates and stored files of digests
@@ -274,7 +200,7 @@ pub fn collectable(
 
 /// The template pin a lease carries for its pool, validated against the
 /// pool's template range.
-pub fn template_pin(row: &Value, range: (u64, u64), max_disk_mib: i64) -> Result<Value, Rejected> {
+pub fn template_pin(row: &Value, range: (u64, u64)) -> Result<Value, Rejected> {
     let digest = row["sha256"].as_str().filter(|digest| sha256(digest));
     let id = row["template_id"].as_str().and_then(|id| id.parse::<u64>().ok());
     let disk = row["disk_mib"].as_i64();
@@ -287,7 +213,7 @@ pub fn template_pin(row: &Value, range: (u64, u64), max_disk_mib: i64) -> Result
         || uuid.is_none()
         || disk <= 0
         || disk % 1024 != 0
-        || disk > max_disk_mib
+        || disk > crate::request::MAX_MIB as i64
         || Readiness::open(row["readiness"].as_str().unwrap_or_default()).is_err()
     {
         return Err(invalid("The image template is outside the pool's image scope."));
@@ -354,17 +280,10 @@ mod tests {
     }
 
     #[test]
-    fn quotas_bound_each_owner_the_store_and_the_template_slots() {
-        let quota = Quota { store_bytes: 100, image_bytes: 40, owner_bytes: 60, owner_images: 2 };
-        let usage = Usage { owner_images: 1, owner_bytes: 30, store_bytes: 50, digests: 1, template_slots: 2 };
-        assert_eq!(quota.admit(&usage, true).unwrap(), 30);
-        assert_eq!(quota.admit(&Usage { owner_images: 2, ..usage }, true).unwrap_err().code(), "image_quota_exceeded");
-        assert_eq!(quota.admit(&Usage { digests: 2, ..usage }, true).unwrap_err().code(), "image_slots_exhausted");
-        // Another name for a digest already stored needs no new room.
-        assert!(quota.admit(&Usage { digests: 2, owner_bytes: 60, ..usage }, false).is_ok());
-        assert_eq!(quota.admit(&Usage { owner_bytes: 60, ..usage }, true).unwrap_err().code(), "image_quota_exceeded");
-        assert_eq!(quota.admit(&Usage { store_bytes: 100, ..usage }, true).unwrap_err().code(), "image_quota_exceeded");
-        assert!(Quota::open(&json!({"max_store_bytes":10,"max_image_bytes":20,"max_owner_bytes":10,"max_owner_images":1})).is_err());
+    fn existing_template_is_reusable_when_ids_are_full() {
+        assert!(template_room(2, 2, false).is_ok());
+        assert_eq!(template_room(2, 2, true).unwrap_err().code(), "image_slots_exhausted");
+        assert!(template_room(1, 2, true).is_ok());
     }
 
     #[test]
@@ -380,11 +299,11 @@ mod tests {
     fn a_template_pin_must_lie_in_the_pool_image_range() {
         let row = json!({"sha256":DIGEST,"template_id":"3574","template_name":template_name(DIGEST),
             "template_uuid":"1a54c50a-baf8-4bee-93df-61ddfd64bae2","disk_mib":20480,"readiness":"ssh"});
-        assert_eq!(template_pin(&row, (3574, 3575), 40960).unwrap()["template_id"], "3574");
-        assert!(template_pin(&row, (3576, 3577), 40960).is_err());
-        assert!(template_pin(&row, (3574, 3575), 10240).is_err());
+        assert_eq!(template_pin(&row, (3574, 3575)).unwrap()["template_id"], "3574");
+        assert!(template_pin(&row, (3576, 3577)).is_err());
+        assert!(template_pin(&row, (3574, 3575)).is_ok());
         let mut renamed = row.clone();
         renamed["template_name"] = json!("lease-pool-template-other");
-        assert!(template_pin(&renamed, (3574, 3575), 40960).is_err());
+        assert!(template_pin(&renamed, (3574, 3575)).is_err());
     }
 }

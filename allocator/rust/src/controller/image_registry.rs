@@ -6,7 +6,7 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
-    io::{Read, Write},
+    io::Read,
     path::{Path, PathBuf},
     time::Duration,
 };
@@ -18,13 +18,14 @@ use serde_json::{Value, json};
 use super::{Controller, now};
 use crate::{
     Provider, Rejected,
-    custom_images::{IMAGE_RECIPE, ImageRef, Quota, Readiness, Registration, Source, Usage, collectable},
+    custom_images::{
+        IMAGE_RECIPE, ImageRef, Readiness, Registration, Source, collectable, template_room,
+    },
     rows::{sqlite_json, stored},
 };
 
 pub(crate) struct ImageStore {
     directory: PathBuf,
-    quota: Quota,
     fetch_ca: Option<Vec<u8>>,
     /// The fewest template IDs any custom-image pool has.
     template_slots: u64,
@@ -57,11 +58,95 @@ impl ImageStore {
             .ok_or_else(|| invalid("images needs at least one host pool with custom_images."))?;
         Ok(Some(Self {
             directory: directory.into(),
-            quota: Quota::open(settings)?,
             fetch_ca,
             template_slots,
             reconciled: BTreeMap::new(),
         }))
+    }
+
+    /// Called once under the exclusive ledger lock, before starting either
+    /// writer. Only this allocator's private, registered transfer names are
+    /// recoverable. Leave links, foreign owners and unknown digests alone.
+    pub(super) fn recover(&self, db: &rusqlite::Connection) -> Result<(), Rejected> {
+        use std::os::unix::fs::MetadataExt;
+        let failed = |_| store_unavailable();
+        for entry in fs::read_dir(&self.directory).map_err(failed)? {
+            let entry = entry.map_err(failed)?;
+            let name = entry.file_name();
+            let Some((digest, nonce)) = name
+                .to_str()
+                .and_then(|s| s.strip_prefix('.'))
+                .and_then(|s| s.strip_suffix(".part"))
+                .and_then(|s| s.split_once('.'))
+            else {
+                continue;
+            };
+            if !crate::tokens::hex(digest, 64)
+                || !crate::tokens::hex(nonce, 32)
+                || !uuid::Uuid::parse_str(nonce).is_ok_and(|id| {
+                    id.get_version_num() == 4 && id.get_variant() == uuid::Variant::RFC4122
+                })
+            {
+                continue;
+            }
+            let meta = fs::symlink_metadata(entry.path()).map_err(failed)?;
+            if meta.is_file()
+                && meta.nlink() == 1
+                && meta.uid() == unsafe { libc::geteuid() }
+                && db
+                    .query_row(
+                        "SELECT 1 FROM custom_image WHERE sha256=? LIMIT 1",
+                        [digest],
+                        |_| Ok(()),
+                    )
+                    .optional()?
+                    .is_some()
+            {
+                fs::remove_file(entry.path()).map_err(failed)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// A crash after the durable rename but before the SQLite commit can
+    /// leave a complete file. Verify its content and ownership without
+    /// allocating another copy or touching any unregistered path.
+    fn unrecorded_blobs(&self, db: &rusqlite::Connection) -> Result<Vec<(String, u64)>, Rejected> {
+        use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+        let mut query = db.prepare("SELECT DISTINCT sha256 FROM custom_image EXCEPT SELECT sha256 FROM image_blob")?;
+        let mut verified = Vec::new();
+        let mut buffer = vec![0; 1 << 20];
+        for row in query.query_map([], |row| row.get::<_, String>(0))? {
+            let sha = row?;
+            if !crate::custom_images::sha256(&sha) { return Err(store_unavailable()); }
+            let path = self.blob(&sha);
+            let meta = match fs::symlink_metadata(&path) {
+                Ok(meta) => meta,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(_) => return Err(store_unavailable()),
+            };
+            if !meta.is_file() || meta.nlink() != 1 || meta.uid() != unsafe { libc::geteuid() } {
+                continue;
+            }
+            let mut reader = fs::OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW)
+                .open(&path).map_err(|_| store_unavailable())?;
+            let opened = reader.metadata().map_err(|_| store_unavailable())?;
+            if (opened.dev(), opened.ino()) != (meta.dev(), meta.ino()) { return Err(store_unavailable()); }
+            let mut context = digest::Context::new(&digest::SHA256);
+            let mut size = 0_u64;
+            loop {
+                let count = reader.read(&mut buffer).map_err(|_| store_unavailable())?;
+                if count == 0 { break; }
+                size += count as u64;
+                context.update(&buffer[..count]);
+            }
+            if size > 0 && size == meta.len() && hex(context.finish().as_ref()) == sha {
+                verified.push((sha, size));
+            } else {
+                tracing::warn!("Unrecorded image does not match its registration. Preserved for reconciliation.");
+            }
+        }
+        Ok(verified)
     }
 
     fn blob(&self, digest: &str) -> PathBuf {
@@ -76,13 +161,39 @@ impl ImageStore {
 /// One unit of image work, chosen under the controller lock and run without it.
 #[derive(Debug)]
 pub enum ImageJob {
-    Fetch { owner: String, name: String, digest: String, url: String, limit: u64, part: PathBuf },
-    Install { digest: String, pool: String, slot: String, path: PathBuf, display: String },
-    Remove { digest: String, pool: String, slot: String },
-    Delete { digest: String, path: PathBuf },
+    Fetch {
+        owner: String,
+        name: String,
+        digest: String,
+        url: String,
+        limit: u64,
+        part: PathBuf,
+    },
+    Install {
+        digest: String,
+        pool: String,
+        slot: String,
+        path: PathBuf,
+        display: String,
+        budget: i64,
+        held: i64,
+    },
+    Remove {
+        digest: String,
+        pool: String,
+        slot: String,
+    },
+    Delete {
+        digest: String,
+        path: PathBuf,
+    },
     /// Removes templates a pool holds that the ledger never recorded (a
     /// build whose reply was lost) and that nothing needs.
-    Reconcile { pool: String, slot: String, keep: BTreeSet<String> },
+    Reconcile {
+        pool: String,
+        slot: String,
+        keep: BTreeSet<String>,
+    },
 }
 
 pub enum ImageOutcome {
@@ -104,11 +215,28 @@ pub(crate) fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
+/// Own a newly created path across await points. A cancelled transfer
+/// drops this guard. A successful transfer moves the file into the store.
+pub(crate) struct Partial(pub(crate) Option<PathBuf>);
+
+impl Drop for Partial {
+    fn drop(&mut self) {
+        if let Some(path) = &self.0 {
+            let _ = fs::remove_file(path);
+        }
+    }
+}
+
 /// Copies at most `limit` bytes from `input` to a new file at `part`,
 /// returning the size and SHA-256. A longer input is refused and removed.
-pub(crate) fn store_stream(mut input: impl Read, part: &Path, limit: u64) -> Result<(u64, String), Rejected> {
+pub(crate) fn store_stream(
+    mut input: impl Read,
+    part: &Path,
+    limit: u64,
+) -> Result<(u64, String), Rejected> {
     let failed = || Rejected::new("image_store_failed", "The image could not be stored.", 503);
-    let mut output = fs::File::create(part).map_err(|_| failed())?;
+    let mut output = fs::File::create_new(part).map_err(|_| failed())?;
+    let mut transfer = Partial(Some(part.to_owned()));
     let mut context = digest::Context::new(&digest::SHA256);
     let mut buffer = vec![0; 1 << 20];
     let mut size = 0u64;
@@ -116,8 +244,11 @@ pub(crate) fn store_stream(mut input: impl Read, part: &Path, limit: u64) -> Res
         let read = match input.read(&mut buffer) {
             Ok(read) => read,
             Err(_) => {
-                let _ = fs::remove_file(part);
-                return Err(Rejected::new("image_fetch_failed", "The image download stopped early.", 502));
+                return Err(Rejected::new(
+                    "image_fetch_failed",
+                    "The image download stopped early.",
+                    502,
+                ));
             }
         };
         if read == 0 {
@@ -125,17 +256,18 @@ pub(crate) fn store_stream(mut input: impl Read, part: &Path, limit: u64) -> Res
         }
         size += read as u64;
         if size > limit {
-            let _ = fs::remove_file(part);
             return Err(Rejected::new(
-                "image_quota_exceeded",
-                format!("The image is larger than the {limit} bytes this owner may still store."),
+                "image_storage_exhausted",
+                format!("The image is larger than the {limit} bytes available in the image store."),
                 413,
             ));
         }
         context.update(&buffer[..read]);
-        output.write_all(&buffer[..read]).map_err(|_| failed())?;
+        crate::capacity::write_image_chunk(&mut output, part, &buffer[..read])?;
     }
     output.sync_all().map_err(|_| failed())?;
+    // The job owns the synced file until finish_image_job accepts it.
+    transfer.0 = None;
     Ok((size, hex(context.finish().as_ref())))
 }
 
@@ -146,8 +278,8 @@ pub fn run_image_job(job: &ImageJob, provider: &Provider, fetch_ca: Option<&[u8]
             Ok((size, digest)) => ImageOutcome::Fetched { size, digest },
             Err(error) => ImageOutcome::Failed(error),
         },
-        ImageJob::Install { digest, slot, path, display, .. } => match provider.call(json!({
-            "action":"custom-install","slot_id":slot,"sha256":digest,"path":path,"display":display})) {
+        ImageJob::Install { digest, slot, path, display, budget, held, .. } => match provider.call(json!({
+            "action":"custom-install","slot_id":slot,"budget":budget,"held":held,"sha256":digest,"path":path,"display":display})) {
             Ok(template) => ImageOutcome::Installed(template),
             Err(error) => ImageOutcome::Failed(error),
         },
@@ -196,14 +328,22 @@ fn fetch(url: &str, limit: u64, part: &Path, ca: Option<&[u8]>) -> Result<(u64, 
             builder = builder.add_root_certificate(certificate);
         }
     }
-    let response = builder.build().map_err(|_| failed())?.get(url).send().map_err(|_| failed())?;
+    let response = builder
+        .build()
+        .map_err(|_| failed())?
+        .get(url)
+        .send()
+        .map_err(|_| failed())?;
     if !response.status().is_success() {
         return Err(failed());
     }
-    if response.content_length().is_some_and(|length| length > limit) {
+    if response
+        .content_length()
+        .is_some_and(|length| length > limit)
+    {
         return Err(Rejected::new(
-            "image_quota_exceeded",
-            format!("The image is larger than the {limit} bytes this owner may still store."),
+            "image_storage_exhausted",
+            format!("The image is larger than the {limit} bytes available in the image store."),
             413,
         ));
     }
@@ -257,33 +397,14 @@ impl Controller {
             .collect())
     }
 
-    fn usage(&self, owner: &str) -> Result<Usage, Rejected> {
+    fn template_count(&self) -> Result<u64, Rejected> {
         let db = self.database();
-        let owner_images: u64 = db.query_row(
-            "SELECT count(*) FROM custom_image WHERE owner=? AND retired_at IS NULL AND state!='failed'",
-            [owner],
-            |row| row.get::<_, i64>(0),
-        )? as u64;
-        let owner_bytes: u64 = db.query_row(
-            "SELECT coalesce(sum(size),0) FROM image_blob WHERE sha256 IN (SELECT sha256 FROM custom_image
-             WHERE owner=? AND retired_at IS NULL AND state!='failed')",
-            [owner],
-            |row| row.get::<_, i64>(0),
-        )? as u64;
-        let store_bytes: u64 =
-            db.query_row("SELECT coalesce(sum(size),0) FROM image_blob", [], |row| row.get::<_, i64>(0))? as u64;
         let mut held = self.active_digests()?;
         let mut query = db.prepare("SELECT DISTINCT sha256 FROM image_template")?;
         for digest in query.query_map([], |row| row.get::<_, String>(0))? {
             held.insert(digest?);
         }
-        Ok(Usage {
-            owner_images,
-            owner_bytes,
-            store_bytes,
-            digests: held.len() as u64,
-            template_slots: self.store()?.template_slots,
-        })
+        Ok(held.len() as u64)
     }
 
     fn image_row(&self, owner: &str, name: &str) -> Result<Value, Rejected> {
@@ -344,10 +465,21 @@ impl Controller {
         let new_digest = !self.active_digests()?.contains(&registration.sha256)
             && self
                 .database()
-                .query_row("SELECT 1 FROM image_template WHERE sha256=? LIMIT 1", [&registration.sha256], |_| Ok(()))
+                .query_row(
+                    "SELECT 1 FROM image_template WHERE sha256=? LIMIT 1",
+                    [&registration.sha256],
+                    |_| Ok(()),
+                )
                 .optional()?
                 .is_none();
-        self.store()?.quota.admit(&self.usage(owner)?, new_digest && !stored_blob)?;
+        template_room(
+            self.template_count()?,
+            self.store()?.template_slots,
+            new_digest,
+        )?;
+        if !stored_blob {
+            self.upload_allowance()?;
+        }
         let (state, url) = match (&registration.source, stored_blob) {
             (_, true) => ("installing", None),
             (Source::Url(url), false) => ("fetching", Some(url.clone())),
@@ -383,18 +515,13 @@ impl Controller {
         // An owner about to upload learns how many bytes it may send, so a
         // refusal comes before the transfer rather than cutting it off.
         if row["state"] == "awaiting-upload" && row["retired_at"].is_null() {
-            image["upload_limit"] = json!(self.upload_allowance(owner)?);
+            image["upload_limit"] = json!(self.upload_allowance()?);
         }
         Ok(image)
     }
 
-    /// How many bytes an owner's image awaiting upload may hold. Its name and
-    /// digest are already counted, so only its bytes need room.
-    fn upload_allowance(&self, owner: &str) -> Result<u64, Rejected> {
-        let mut usage = self.usage(owner)?;
-        usage.owner_images = usage.owner_images.saturating_sub(1);
-        usage.digests = usage.digests.saturating_sub(1);
-        self.store()?.quota.admit(&usage, true)
+    fn upload_allowance(&self) -> Result<u64, Rejected> {
+        crate::capacity::image_room(&self.store()?.directory)
     }
 
     /// Stops new leases of the image. Its template and file are deleted once
@@ -423,7 +550,7 @@ impl Controller {
             ));
         }
         let digest = row["sha256"].as_str().unwrap_or_default().to_owned();
-        let limit = self.upload_allowance(owner)?;
+        let limit = self.upload_allowance()?;
         Ok((self.store()?.part(&digest), limit, digest))
     }
 
@@ -454,6 +581,21 @@ impl Controller {
         let path = self.store()?.blob(digest);
         fs::rename(part, &path)
             .map_err(|_| Rejected::new("image_store_failed", "The image could not be stored.", 503))?;
+        fs::File::open(&self.store()?.directory).and_then(|dir| dir.sync_all())
+            .map_err(|_| store_unavailable())?;
+        self.record_blob(digest, size)
+    }
+
+    pub(super) fn recover_transfers(&mut self) -> Result<(), Rejected> {
+        let Some(store) = &self.images else { return Ok(()); };
+        store.recover(self.database())?;
+        for (sha, size) in store.unrecorded_blobs(self.database())? {
+            self.record_blob(&sha, size)?;
+        }
+        Ok(())
+    }
+
+    fn record_blob(&mut self, digest: &str, size: u64) -> Result<(), Rejected> {
         self.ledger.verify()?;
         self.ledger.mutate(|tx| {
             tx.execute(
@@ -476,6 +618,35 @@ impl Controller {
         };
         let directory = store.directory.clone();
         let pools = self.custom_pools();
+        // An interrupted helper can outlive its SSH connection. Only an
+        // authenticated inventory under the host import lock can release
+        // the witnessed intent. The normal pass adopts an existing digest.
+        let pending: Option<(String, String, String)> = self
+            .database()
+            .query_row(
+                "SELECT node,pool,sha256 FROM image_import LIMIT 1",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .optional()?;
+        if let Some((node, pool, digest)) = pending {
+            let slot = pools.get(&pool).ok_or_else(store_unavailable)?;
+            if self.slots[slot].node != node {
+                return Err(store_unavailable());
+            }
+            let report = self
+                .provider
+                .call(json!({"action":"custom-fence","slot_id":slot,"sha256":digest}))?;
+            report.as_array().ok_or_else(store_unavailable)?;
+            self.ledger.verify()?;
+            self.ledger.mutate(|tx| {
+                tx.execute(
+                    "DELETE FROM image_import WHERE node=? AND pool=? AND sha256=?",
+                    params![node, pool, digest],
+                )?;
+                Ok(())
+            })?;
+        }
         // 1. Downloads.
         let fetch: Option<Value> = self
             .database()
@@ -488,10 +659,7 @@ impl Controller {
         if let Some(row) = fetch {
             let owner = row["owner"].as_str().unwrap_or_default().to_owned();
             let digest = row["sha256"].as_str().unwrap_or_default().to_owned();
-            let mut usage = self.usage(&owner)?;
-            usage.owner_images -= 1;
-            usage.digests = usage.digests.saturating_sub(1);
-            match self.store()?.quota.admit(&usage, true) {
+            match self.upload_allowance() {
                 Ok(limit) => {
                     return Ok(Some(ImageJob::Fetch {
                         owner,
@@ -540,13 +708,44 @@ impl Controller {
                     // A removal in flight finishes before the template is rebuilt.
                     Some(_) => complete = false,
                     None => {
-                        return Ok(Some(ImageJob::Install {
-                            digest: digest.clone(),
-                            pool: pool.clone(),
-                            slot: slot.clone(),
-                            path: directory.join(format!("{digest}.raw.zst")),
-                            display,
-                        }));
+                        // Reconcile any earlier intent first, even if its local
+                        // feeder is still being reaped. Defer a new install
+                        // before claiming it so its registration stays active
+                        // and its blob cannot be collected as a failed job.
+                        return crate::image_process::prepare_install(|| -> Result<_, Rejected> {
+                            // Snapshot the remaining physical budget under the same
+                            // controller lock as acquire, grow and reservations.
+                            let observed = self.provider.call(json!({"action":"image-budget","slot_id":slot,
+                                "reservations":self.totals(slot)?, "host_leases":self.host_leases(slot)?}))?;
+                            let budget = observed["disk_mib"]
+                                .as_i64()
+                                .and_then(|mib| mib.checked_mul(crate::capacity::MIB))
+                                .ok_or_else(store_unavailable)?;
+                            let held = observed["held_bytes"]
+                                .as_i64()
+                                .filter(|n| *n >= 0)
+                                .ok_or_else(store_unavailable)?;
+                            let node = &self.slots[slot].node;
+                            self.ledger.verify()?;
+                            self.ledger.mutate(|tx| {
+                                tx.execute(
+                                    "INSERT INTO image_import(node,pool,sha256) VALUES(?,?,?)",
+                                    params![node, pool, digest],
+                                )?;
+                                Ok(())
+                            })?;
+                            Ok(ImageJob::Install {
+                                budget,
+                                held,
+                                digest: digest.clone(),
+                                pool: pool.clone(),
+                                slot: slot.clone(),
+                                path: directory.join(format!("{digest}.raw.zst")),
+                                display,
+                            })
+                        })
+                        .map_err(|_| store_unavailable())?
+                        .transpose();
                     }
                 }
             }
@@ -655,6 +854,7 @@ impl Controller {
                 self.fail_image(&owner, &name, &error)
             }
             (ImageJob::Install { digest, pool, .. }, ImageOutcome::Installed(template)) => self.ledger.mutate(|tx| {
+                tx.execute("DELETE FROM image_import WHERE pool=? AND sha256=?", [&pool, &digest])?;
                 tx.execute(
                     "INSERT OR REPLACE INTO image_template (sha256,pool,template_id,template_name,template_uuid,disk_mib,state)
                      VALUES (?,?,?,?,?,?,'ready')",
@@ -740,15 +940,63 @@ mod tests {
     use super::store_stream;
 
     #[test]
+    fn only_abandoned_registered_transfers_are_recovered() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = super::ImageStore {
+            directory: dir.path().into(),
+            fetch_ca: None,
+            template_slots: 1,
+            reconciled: Default::default(),
+        };
+        let db = rusqlite::Connection::open_in_memory().unwrap();
+        let digest = "a".repeat(64);
+        db.execute("CREATE TABLE custom_image (sha256 TEXT)", [])
+            .unwrap();
+        db.execute("INSERT INTO custom_image VALUES (?)", [&digest])
+            .unwrap();
+        let interrupted = store.part(&digest);
+        let foreign = store.part(&"b".repeat(64));
+        let link = store.part(&digest);
+        let cancelled = store.part(&digest);
+        for path in [&interrupted, &foreign, &cancelled] {
+            std::fs::write(path, b"x").unwrap();
+        }
+        std::os::unix::fs::symlink(&foreign, &link).unwrap();
+        drop(super::Partial(Some(cancelled.clone())));
+        assert!(!cancelled.exists());
+        store.recover(&db).unwrap();
+        assert!(!interrupted.exists());
+        assert!(foreign.exists() && link.is_symlink());
+
+        db.execute("CREATE TABLE image_blob (sha256 TEXT)", []).unwrap();
+        let verified = super::hex(ring::digest::digest(&ring::digest::SHA256, b"ok").as_ref());
+        db.execute("INSERT INTO custom_image VALUES (?)", [&verified]).unwrap();
+        std::fs::write(store.blob(&verified), b"ok").unwrap();
+        std::fs::write(store.blob(&digest), b"wrong").unwrap();
+        let unknown = store.blob(&"c".repeat(64));
+        std::fs::write(&unknown,b"other").unwrap();
+        assert_eq!(store.unrecorded_blobs(&db).unwrap(),vec![(verified.clone(),2)]);
+        db.execute("INSERT INTO image_blob VALUES (?)", [&verified]).unwrap();
+        assert!(store.unrecorded_blobs(&db).unwrap().is_empty());
+        assert!(unknown.exists() && store.blob(&digest).exists());
+    }
+
+    #[test]
     fn a_stored_image_is_hashed_and_bounded() {
         let directory = tempfile::tempdir().unwrap();
         let part = directory.path().join("part");
         let (size, digest) = store_stream(&b"abc"[..], &part, 3).unwrap();
         assert_eq!(size, 3);
-        assert_eq!(digest, "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+        assert_eq!(
+            digest,
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
         assert_eq!(std::fs::read(&part).unwrap(), b"abc");
+        assert!(store_stream(&b"abc"[..], &part, 3).is_err());
+        assert_eq!(std::fs::read(&part).unwrap(), b"abc");
+        std::fs::remove_file(&part).unwrap();
         let error = store_stream(&b"abcd"[..], &part, 3).unwrap_err();
-        assert_eq!(error.code(), "image_quota_exceeded");
+        assert_eq!(error.code(), "image_storage_exhausted");
         assert!(!part.exists(), "a refused image leaves no partial file");
     }
 }

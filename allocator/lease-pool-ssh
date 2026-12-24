@@ -7,7 +7,7 @@
 #                                and PREFIXIsoReader
 #   isos=STORAGE                 the ISO-only storage consoles may attach from
 #   templates=A-B                a custom-image pool's template range, with
-#   max_disk=GIB                 its largest image disk, its network bridge
+#   max_disk=GIB                 ignored legacy pin
 #   bridge=vmbrN                 and the clone grants
 #   clone=GRANTS                 USER[!TOKEN]:ROLE[,...], written on each template it builds
 # export_pool_disk.pl sits beside this script; sudoers pins every mode.
@@ -33,7 +33,7 @@ for pin in "$@"; do
 done
 [ -z "$isos" ] || [ -n "$console" ] || exit 64
 if [ -n "$templates$max_disk$bridge$clone" ]; then
-    [ -n "$templates" ] && [ -n "$max_disk" ] && [ -n "$bridge" ] && [ -n "$clone" ] || exit 64
+    [ -n "$templates" ] && [ -n "$bridge" ] && [ -n "$clone" ] || exit 64
 fi
 set -- ${SSH_ORIGINAL_COMMAND-}
 case "${1-}" in
@@ -41,9 +41,9 @@ case "${1-}" in
     read-dynamic) [ "$#" -eq 6 ] && exec /usr/bin/sudo -n "$helper" read "$first" "$last" "$store" "$@" ;;
     install-image) [ "$#" -eq 3 ] && [ -n "$image" ] && exec /usr/bin/sudo -n "$helper" image "$first" "$last" "$store" $image $display "$@" ;;
     console-grant|console-revoke) [ "$#" -eq 3 ] && [ -n "$console" ] && exec /usr/bin/sudo -n "$helper" console "$first" "$last" "$store" "$console" "${isos:--}" "$@" ;;
-    custom-install) [ "$#" -eq 3 ] && [ -n "$templates" ] && exec /usr/bin/sudo -n "$helper" custom "$first" "$last" "$store" "$templates" "$max_disk" "$bridge" "$clone" "$@" ;;
-    custom-remove) [ "$#" -eq 2 ] && [ -n "$templates" ] && exec /usr/bin/sudo -n "$helper" custom "$first" "$last" "$store" "$templates" "$max_disk" "$bridge" "$clone" "$@" ;;
-    custom-list) [ "$#" -eq 1 ] && [ -n "$templates" ] && exec /usr/bin/sudo -n "$helper" custom "$first" "$last" "$store" "$templates" "$max_disk" "$bridge" "$clone" "$@" ;;
+    custom-install-v2) [ "$#" -eq 5 ] && [ -n "$templates" ] && exec /usr/bin/sudo -n "$helper" custom "$first" "$last" "$store" "$templates" "${max_disk:-physical}" "$bridge" "$clone" "$@" ;;
+    custom-remove|custom-fence-v2|custom-page) [ "$#" -eq 2 ] && [ -n "$templates" ] && exec /usr/bin/sudo -n "$helper" custom "$first" "$last" "$store" "$templates" "${max_disk:-physical}" "$bridge" "$clone" "$@" ;;
+    custom-list) [ "$#" -eq 1 ] && [ -n "$templates" ] && exec /usr/bin/sudo -n "$helper" custom "$first" "$last" "$store" "$templates" "${max_disk:-physical}" "$bridge" "$clone" "$@" ;;
     console-token) [ "$#" -eq 4 ] && [ -n "$console" ] && exec /usr/bin/sudo -n "$helper" console "$first" "$last" "$store" "$console" "${isos:--}" "$@" ;;
 esac
 exit 2

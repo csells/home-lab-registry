@@ -4,6 +4,8 @@
 # thin-pool storage in authorized_keys and sudoers; the client supplies only
 # the request words, which are validated here.
 #
+#   inventory capacity
+#       Reports writable data bytes and the kernel thin metadata watermark.
 #   inventory VMID
 #       Lists the volumes VMID owns on the storage, from LVM itself.
 #   read-dynamic LEASE UUID GENERATION VOLUME DISK_MIB
@@ -16,13 +18,16 @@
 #       UUID, bridge and display, so every pool clones the same versioned image.
 #       The display defaults to the serial console; a desktop recipe pins a
 #       graphical one.
-#   custom-install SHA256 DISPLAY      (mode "custom", pinned TEMPLATES=A-B,
-#   custom-remove SHA256                MAX_DISK GiB, BRIDGE and CLONE grants)
+#   custom-fence-v2 SHA256           (locked digest lookup and one-use install ticket)
+#   custom-page FIRST                (bounded inventory for reconciliation)
+#   custom-install-v2 SHA256 DISPLAY AVAILABLE_BYTES HELD_BYTES
+#       stdin starts with a canonical ticket UUID and LF, then image bytes.
+#   custom-remove SHA256             (pinned TEMPLATES=A-B, BRIDGE and CLONE grants)
 #   custom-list
 #       Manage a custom-image pool's per-digest templates, which live in the
 #       pinned template range outside the lease slots. An install reads an
 #       owner's zstd-compressed raw image on stdin, checks its SHA-256, refuses
-#       one that decompresses beyond MAX_DISK GiB, and builds the template
+#       one that decompresses beyond the measured physical budget, and builds the template
 #       lease-image-<first 12 hex> in the lowest free ID with a new hardware
 #       UUID. An existing template with that digest is reused. Each pinned
 #       USER[!TOKEN]:ROLE grant, whose role holds exactly VM.Audit and VM.Clone,
@@ -41,7 +46,7 @@
 #       user's tokens and then the user, which removes its permissions.
 use strict;
 use warnings;
-use Fcntl qw(O_RDONLY SEEK_END);
+use Fcntl qw(O_RDONLY SEEK_END O_CREAT O_RDWR O_NOFOLLOW F_SETFD :flock);
 use POSIX qw(dup2);
 use JSON::PP qw(encode_json);
 use Digest::SHA;
@@ -55,15 +60,15 @@ my ($mode, $first, $last, $store, @request) = @ARGV;
 my ($template, $template_name, $template_uuid, $bridge);
 my $display = 'serial0';
 my ($role_prefix, $iso_store);
-my ($templates_first, $templates_last, $max_disk_gib, @clone_grants);
+my ($templates_first, $templates_last, @clone_grants);
 if (($mode // '') eq 'custom') {
     my ($range, $max, $custom_bridge, $grants) = splice(@request, 0, 4);
     die "Invalid custom image scope\n" unless defined $grants && $range =~ /^([1-9][0-9]{2,8})-([1-9][0-9]{2,8})$/;
     ($templates_first, $templates_last) = ($1, $2);
     die "Invalid custom image scope\n" unless $templates_first <= $templates_last &&
-        $templates_last - $templates_first < 16 && $max =~ /^[1-9][0-9]{0,3}$/ &&
+        $max =~ /^(?:physical|[1-9][0-9]*)$/ &&
         $custom_bridge =~ /^vmbr[0-9]{1,4}$/;
-    ($max_disk_gib, $bridge) = ($max, $custom_bridge);
+    $bridge = $custom_bridge;
     for my $grant (split /,/, $grants) {
         # A privilege-separated token holds only what both it and its user
         # are granted, so a grant names the user, the token or both.
@@ -85,7 +90,7 @@ if (($mode // '') eq 'image') {
 }
 die "Invalid pool scope\n" unless defined $store && $mode =~ /^(inventory|read|image|console|custom)$/ &&
     $first =~ /^[1-9][0-9]{2,8}$/ && $last =~ /^[1-9][0-9]{2,8}$/ && $first <= $last &&
-    $last - $first < 64 && $store =~ /^[A-Za-z0-9-]+$/;
+    $store =~ /^[A-Za-z0-9-]+$/;
 
 my $scfg = PVE::Storage::config();
 my $spec = PVE::Storage::storage_config($scfg, $store);
@@ -102,7 +107,27 @@ if ($mode eq 'console') {
     exit 0;
 }
 if ($mode eq 'custom') {
-    custom_request();
+    # Read just the fixed header before taking the storage lock. Never put
+    # the ticket in sudo arguments, diagnostics or a scratch file.
+    my $ticket;
+    if ($verb eq 'custom-install-v2') {
+        die "Invalid custom image request\n" unless @request == 4;
+        binmode(STDIN) or die "Cannot open image stream\n";
+        my $frame = '';
+        while (length($frame) < 37) {
+            my $count = sysread(STDIN, $frame, 37 - length($frame), length($frame));
+            die "Incomplete image header\n" unless $count;
+        }
+        ($ticket) = $frame =~ /\A([a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})\n\z/;
+        die "Invalid image header\n" unless defined $ticket;
+    }
+    # Serialize inventory and mutation on the pinned storage across SSH
+    # disconnects. Keep the lock inherited by foreground import processes.
+    sysopen(my $lock, "/run/lease-pool-$store.lock", O_CREAT | O_RDWR | O_NOFOLLOW, 0600)
+        or die "Cannot open image lock\n";
+    flock($lock, LOCK_EX | LOCK_NB) or die "An image operation is still in progress\n";
+    fcntl($lock, F_SETFD, 0) or die "Cannot retain image lock\n";
+    custom_request($lock, $ticket);
     exit 0;
 }
 if ($mode eq 'image') {
@@ -190,6 +215,52 @@ if ($mode eq 'image') {
     print encode_json({ installed => $version, changed => JSON::PP::true }), "\n";
     exit 0;
 }
+# No caller-selected device or command. Only the storage pinned by sudoers.
+sub read_line {
+    open(my $fh, '-|', @_) or die "Cannot read host capacity\n";
+    my @lines = <$fh>;
+    close($fh) && @lines == 1 or die "Invalid capacity report\n";
+    chomp($lines[0]);
+    return $lines[0];
+}
+
+sub pool_capacity {
+    my $node = PVE::INotify::nodename();
+    my $report = { node => $node, storage => $store, type => $spec->{type} };
+    if ($spec->{type} eq 'zfspool') {
+        my $pool = $spec->{pool};
+        die "Invalid dataset\n" unless $pool =~ /^[a-zA-Z0-9][a-zA-Z0-9_.\/-]*$/;
+        my $free = read_line('/usr/sbin/zfs', 'get', '-Hp', '-o', 'value', 'available', $pool);
+        die "Invalid dataset capacity\n" unless $free =~ /^\d+$/;
+        my $used = read_line('/usr/sbin/zfs', 'get', '-Hp', '-o', 'value', 'used', $pool);
+        die "Invalid dataset usage\n" unless $used =~ /^\d+$/;
+        return { %$report, available => 0 + $free, total => $free + $used };
+    }
+    my @names = @$spec{qw(vgname thinpool)};
+    for (@names) {
+        die "Invalid thin pool\n" unless defined && /^[a-zA-Z0-9_.+][a-zA-Z0-9_.+-]*$/;
+        s/-/--/g;
+    }
+    my $device = join('-', @names, 'tpool');
+    my $table = read_line('/usr/sbin/dmsetup', 'table', $device);
+    my ($sectors) = $table =~ /^0 \d+ thin-pool \d+:\d+ \d+:\d+ ([1-9]\d*) /;
+    my $status = read_line('/usr/sbin/dmsetup', 'status', $device);
+    # Kernel dm-thin status reports a metadata low watermark in blocks.
+    # Reject failed, read-only, out-of-data-space and needs_check states.
+    my ($mu,$mt,$du,$dt,$low) = $status =~
+        /^0 \d+ thin-pool \d+ (\d+)\/(\d+) (\d+)\/(\d+) (?:-|\d+) rw (?:no_)?discard_passdown (?:queue|error)_if_no_space - (\d+)\s*$/;
+    die "Thin pool status unverified\n" unless defined($low) && $sectors && $mt && $dt &&
+        $mu <= $mt && $du <= $dt && $low < $mt;
+    die "Thin metadata at kernel watermark\n" if $mt - $mu <= $low;
+    return { %$report, available => ($dt - $du) * $sectors * 512,
+        total => $dt * $sectors * 512, metadata_free => $mt - $mu, metadata_low => 0 + $low };
+}
+
+if ($mode eq 'inventory' && $verb eq 'inventory' && @request == 1 && $request[0] eq 'capacity') {
+    print encode_json(pool_capacity()), "\n";
+    exit 0;
+}
+
 if ($mode eq 'inventory') {
     my ($id) = @request;
     die "Invalid inventory request\n" unless $verb eq 'inventory' && @request == 1 && pooled($id);
@@ -343,20 +414,73 @@ sub custom_request {
         return undef;
     };
     my $local = sub { -e "/etc/pve/nodes/$node/qemu-server/$_[0].conf" };
-    # A template is ours only with the exact name, template flag and marker.
+    my $page = $verb eq 'custom-page';
+    my $all = $verb eq 'custom-list' || $page;
+    my $start = $templates_first;
+    if ($page) {
+        die "Invalid image cursor\n" unless @request == 1 && $request[0] =~ /^[1-9][0-9]{2,8}$/
+            && $request[0] >= $templates_first && $request[0] <= $templates_last;
+        $start = $request[0];
+    } elsif (!$all) {
+        die "Invalid image digest\n" unless @request && $request[0] =~ /^[a-f0-9]{64}$/;
+    }
+    # A completed template must be clonable by every enrolled principal.
+    # qm template can succeed before either of the ACL writes completes.
+    my ($roles, $acls);
+    my $verify_roles = sub {
+        $roles //= { map { $_->{roleid} => join(',', sort split /,/, $_->{privs} // '') }
+            @{ pve_json('pveum', 'role', 'list') } };
+        for my $grant (@clone_grants) {
+            die "Unexpected image role\n" unless ($roles->{$grant->[1]} // '') eq 'VM.Audit,VM.Clone';
+        }
+    };
     my $describe = sub {
         my ($id) = @_;
         return undef unless $local->($id);
         my $conf = PVE::QemuConfig->load_config($id);
         my ($sha) = ($conf->{description} // '') =~ /^lease-image custom sha256=([a-f0-9]{64})\s*$/;
-        return undef unless $sha && $conf->{template} && ($conf->{name} // '') eq 'lease-image-' . substr($sha, 0, 12);
+        return undef unless $sha && ($all || $sha eq $request[0]);
         my ($uuid) = ($conf->{smbios1} // '') =~ /(?:^|,)uuid=([a-f0-9-]{36})(?:,|$)/;
-        my ($size) = ($conf->{scsi0} // '') =~ /(?:^|,)size=([0-9]+)G(?:,|$)/;
-        return undef unless $uuid && $size;
+        my ($size) = ($conf->{scsi0} // '') =~ /(?:^|,)size=([1-9][0-9]*)G(?:,|$)/;
+        my $volume = "$store:base-$id-disk-0";
+        die "Unsettled image template requires reconciliation\n" unless $uuid && $size &&
+            $conf->{template} && !$conf->{lock} && !keys %{$conf->{pending} // {}} &&
+            ($conf->{name} // '') eq 'lease-image-' . substr($sha, 0, 12) &&
+            ($conf->{boot} // '') eq 'order=scsi0' &&
+            (split /,/, $conf->{scsi0})[0] eq $volume;
+        my $disks = PVE::Storage::vdisk_list($scfg, $store, $id);
+        die "Missing template volume\n" unless grep { $_->{volid} eq $volume } @{$disks->{$store} // []};
+        $verify_roles->();
+        $acls //= pve_json('pveum', 'acl', 'list');
+        for my $grant (@clone_grants) {
+            my $type = $grant->[2] eq '--users' ? 'user' : 'token';
+            die "Incomplete image clone grants\n" unless grep {
+                $_->{path} eq "/vms/$id" && $_->{type} eq $type && $_->{ugid} eq $grant->[0] &&
+                $_->{roleid} eq $grant->[1] && defined($_->{propagate}) && !$_->{propagate}
+            } @$acls;
+        }
         return { template_id => "$id", template_name => $conf->{name}, template_uuid => $uuid,
                  sha256 => $sha, disk_mib => $size * 1024 };
     };
-    my @held = grep { defined } map { $describe->($_) } $templates_first .. $templates_last;
+    my @held;
+    opendir(my $dir, "/etc/pve/nodes/$node/qemu-server") or die "Cannot inspect templates\n";
+    my @ids = sort { $a <=> $b } grep { $_ >= $start && $_ <= $templates_last }
+        map { m{^([1-9][0-9]{2,8})\.conf$} ? $1 : () } readdir($dir);
+    closedir($dir) or die "Cannot close template inventory\n";
+    for my $id (@ids) {
+        my $template = $describe->($id) or next;
+        if ($page && length(encode_json({ templates => [@held, $template], next => $templates_last })) + 1 > 64 * 1024) {
+            die "Template exceeds helper frame\n" unless @held;
+            print encode_json({ templates => \@held, next => 0 + $id }), "\n";
+            return;
+        }
+        die "Duplicate image digest requires reconciliation\n" if !$all && @held;
+        push @held, $template;
+    }
+    if ($page) {
+        print encode_json({ templates => \@held, next => 0 }), "\n";
+        return;
+    }
     my $clone_in_flight = sub {
         for my $id ($first .. $last) {
             my $path = "/etc/pve/nodes/$node/qemu-server/$id.conf";
@@ -371,7 +495,22 @@ sub custom_request {
         print encode_json(\@held), "\n";
         return;
     }
-    my ($sha, $display) = @request;
+    # Each fenced listing invalidates any install still delayed in SSH.
+    # The lock is shared across this storage. Bind its ticket to the exact
+    # enrolled range and consume it before reading any image bytes.
+    my ($lock, $ticket) = @_;
+    my $scope = "v2:$first-$last:$templates_first-$templates_last";
+    if ($verb eq 'custom-fence-v2') {
+        die "Invalid custom image request\n" unless @request == 1;
+        $ticket = read_line('/usr/bin/cat', '/proc/sys/kernel/random/uuid');
+        die "Cannot create ticket\n" unless $ticket =~ /^[a-f0-9-]{36}$/;
+        my $record = "$scope:$request[0]:$ticket";
+        truncate($lock, 0) && syswrite($lock, $record) == length($record)
+            or die "Cannot record ticket\n";
+        print encode_json({ templates => \@held, ticket => $ticket }), "\n";
+        return;
+    }
+    my ($sha, $display, $budget, $held_bytes) = @request;
     die "Invalid custom image request\n" unless defined $sha && $sha =~ /^[a-f0-9]{64}$/;
     my ($existing) = grep { $_->{sha256} eq $sha } @held;
     if ($verb eq 'custom-remove') {
@@ -386,13 +525,11 @@ sub custom_request {
         print encode_json({ removed => JSON::PP::true }), "\n";
         return;
     }
-    die "Invalid custom image request\n" unless $verb eq 'custom-install' && @request == 2 &&
+    die "Invalid custom image request\n" unless $verb eq 'custom-install-v2' && @request == 4 && defined $ticket && $held_bytes =~ /^[0-9]+$/ && $budget =~ /^[1-9][0-9]*$/ &&
         $display =~ /^(serial0|std|virtio)$/;
-    my $roles = { map { $_->{roleid} => join(',', sort split /,/, $_->{privs} // '') } @{ pve_json('pveum', 'role', 'list') } };
-    for my $grant (@clone_grants) {
-        die "Role $grant->[1] must hold exactly VM.Audit and VM.Clone\n"
-            unless ($roles->{$grant->[1]} // '') eq 'VM.Audit,VM.Clone';
-    }
+    my $record = <$lock> // '';
+    die "Stale image install ticket\n" unless $record eq "$scope:$sha:$ticket" && truncate($lock, 0);
+    $verify_roles->();
     my $template_name = 'lease-image-' . substr($sha, 0, 12);
     if ($existing) {
         print encode_json({ %$existing, changed => JSON::PP::false }), "\n";
@@ -400,32 +537,53 @@ sub custom_request {
     }
     # The lowest ID that no guest anywhere in the cluster holds and no volume
     # on the pool storage still names.
-    my ($id) = grep {
-        !$conf_path->($_) && !@{ PVE::Storage::vdisk_list($scfg, $store, $_)->{$store} // [] }
-    } $templates_first .. $templates_last;
+    my $id;
+    for my $candidate ($templates_first .. $templates_last) {
+        next if $conf_path->($candidate) || @{ PVE::Storage::vdisk_list($scfg, $store, $candidate)->{$store} // [] };
+        $id = $candidate;
+        last;
+    }
     die "Every image template ID is in use; retire an image first\n" unless defined $id;
-    my $limit = $max_disk_gib * 1073741824;
+    # Use the unprivileged space on the actual staging filesystem.
+    my $scratch = sub {
+        my $stat = read_line('/usr/bin/stat', '-f', '-c', '%a %S', '/var/tmp');
+        my ($blocks, $unit) = $stat =~ /^(\d+) ([1-9]\d*)$/;
+        die "Cannot verify image scratch space\n" unless defined $blocks;
+        return $blocks * $unit;
+    };
+    my $limit = $scratch->();
     my $work = tempdir('lease-image-XXXXXX', DIR => '/var/tmp', CLEANUP => 1);
     open(my $out, '>', "$work/image.raw.zst") or die "Cannot stage the image\n";
-    binmode(STDIN); binmode($out);
+    binmode($out);
     my $digest = Digest::SHA->new(256);
     my $read = 0;
-    while (my $count = read(STDIN, my $chunk, 1 << 20)) {
+    while (1) {
+        my $count = sysread(STDIN, my $chunk, 1 << 20);
+        die "Cannot read image stream\n" unless defined $count;
+        last unless $count;
         $read += $count;
-        die "The compressed image is larger than the pool's image limit\n" if $read > $limit;
+        die "The compressed image exceeds available scratch space\n" if $read > $limit;
         $digest->add($chunk);
         print {$out} $chunk or die "Cannot stage the image\n";
     }
     close($out) or die "Cannot stage the image\n";
     die "Image SHA-256 mismatch\n" unless $digest->hexdigest eq $sha;
-    # The file-size limit stops a decompression bomb at the pool's largest disk.
+    # Keep a hard decompression bound. Recheck the scratch filesystem after
+    # staging the compressed input and cap at actual pool data and budget.
+    $limit = $scratch->();
+    my $available = pool_capacity()->{available} - $held_bytes;
+    $limit = $available if $available < $limit;
+    $limit = $budget if $budget < $limit;
+    die "No room to decompress the image\n" unless $limit > 0;
     system('/usr/bin/prlimit', "--fsize=$limit", '--', '/usr/bin/zstd', '-q', '-d', '--sparse',
         "$work/image.raw.zst", '-o', "$work/image.raw") == 0
-        or die "The image does not decompress within ${max_disk_gib} GiB\n";
+        or die "The image does not decompress within $limit bytes\n";
     unlink("$work/image.raw.zst");
     my $bytes = -s "$work/image.raw";
     die "The image is empty\n" unless $bytes;
     my $gib = int(($bytes + 1073741823) / 1073741824);
+    die "Insufficient physical space for the template\n"
+        if $gib * 1073741824 > $budget || $gib * 1073741824 > pool_capacity()->{available} - $held_bytes;
     open(my $random, '<', '/proc/sys/kernel/random/uuid') or die "Cannot create a hardware UUID\n";
     chomp(my $uuid = <$random>);
     my $run = sub { system(@_) == 0 or die "Template build failed: $_[0] $_[1]\n" };
@@ -450,9 +608,18 @@ sub custom_request {
     };
     if (!$built) {
         my $error = $@;
-        system('qm', 'destroy', $id, '--purge', '1') if $local->($id);
+        # A competing creator can win the ID after inventory. Never remove
+        # a guest on the strength of an ID alone.
+        if ($local->($id)) {
+            my $conf = PVE::QemuConfig->load_config($id);
+            system('qm', 'destroy', $id, '--purge', '1')
+                if ($conf->{name} // '') eq $template_name &&
+                   ($conf->{description} // '') =~ /^lease-image custom sha256=\Q$sha\E\s*$/ &&
+                   ($conf->{smbios1} // '') =~ /(?:^|,)uuid=\Q$uuid\E(?:,|$)/;
+        }
         die $error;
     }
+    undef $acls;
     my $template = $describe->($id) or die "The built template does not describe itself\n";
     print encode_json({ %$template, changed => JSON::PP::true }), "\n";
 }

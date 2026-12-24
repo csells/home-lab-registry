@@ -40,7 +40,7 @@ python3 qualify-tart-recipe.py --registry-client PATH/TO/registry.py \
 ```
 
 It refuses to start unless exactly one stopped template exists, measured free
-memory covers the template plus 4 GiB, and the data volume has 100 GiB free.
+and reclaimable memory cover the template, and Tart storage has free space.
 It clones the template without Tart's automatic pruning, registers the clone as
 a two-hour disposable machine, boots it headless and checks the guest agent.
 It then builds and runs native Swift, optionally the Metal compute check, boots
