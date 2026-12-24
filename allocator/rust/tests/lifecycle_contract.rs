@@ -90,7 +90,12 @@ fn a_release_before_ready_is_recorded_and_the_expiry_sweep_finishes_it() {
         owner_hold: None,
         reviewer_hold: None,
     };
-    for phase in [LeasePhase::Cloning, LeasePhase::Resizing, LeasePhase::ResizingActive, LeasePhase::Starting] {
+    for phase in [
+        LeasePhase::Cloning,
+        LeasePhase::Resizing,
+        LeasePhase::ResizingActive,
+        LeasePhase::Starting,
+    ] {
         lease.phase = phase;
         assert_eq!(lease.release(&json!({})).unwrap(), ReclaimAction::WhenReady);
     }
@@ -146,8 +151,14 @@ fn a_lease_held_for_the_owners_review_outlives_its_deadline_until_the_hold_ends(
         reviewer_hold: None,
     };
     // Days past its deadline, a lease awaiting review keeps running.
-    assert_eq!(lease.advance(100.0 + 7.0 * 86400.0, 20.0), ReclaimAction::Wait);
+    assert_eq!(
+        lease.advance(100.0 + 7.0 * 86400.0, 20.0),
+        ReclaimAction::Wait
+    );
     // Clearing the hold when the review ends lets expiry reclaim it.
     lease.owner_hold = None;
-    assert_eq!(lease.advance(100.0 + 7.0 * 86400.0, 20.0), ReclaimAction::Discard);
+    assert_eq!(
+        lease.advance(100.0 + 7.0 * 86400.0, 20.0),
+        ReclaimAction::Discard
+    );
 }

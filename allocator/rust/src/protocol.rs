@@ -42,11 +42,22 @@ mod tests {
         let mut wire = b"\0\0\0\x0bssh-ed25519\0\0\0 ".to_vec();
         wire.extend([7u8; 32]);
         let bare = format!("ssh-ed25519 {}", STANDARD.encode(wire));
-        for given in [bare.clone(), format!("{bare} agent@host\n"), format!("{bare} two words")] {
+        for given in [
+            bare.clone(),
+            format!("{bare} agent@host\n"),
+            format!("{bare} two words"),
+        ] {
             assert_eq!(public_key(&json!(given)).unwrap(), bare);
         }
-        for refused in [format!("{bare}\n{bare}"), format!("command=\"x\" {bare}"), "ssh-rsa AAAA".into()] {
-            assert_eq!(public_key(&json!(refused)).unwrap_err().code(), "invalid_ssh_key");
+        for refused in [
+            format!("{bare}\n{bare}"),
+            format!("command=\"x\" {bare}"),
+            "ssh-rsa AAAA".into(),
+        ] {
+            assert_eq!(
+                public_key(&json!(refused)).unwrap_err().code(),
+                "invalid_ssh_key"
+            );
         }
     }
 }

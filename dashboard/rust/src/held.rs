@@ -26,9 +26,9 @@ pub(crate) fn annotate(report: &mut Value, records: &[Value], nodes: &HashMap<St
             .map(|host| format!("machine-{host}"));
         let record = records.iter().find(|record| {
             record["guest_id"] == guest["id"]
-                && record["guest_of"].as_str().is_some_and(|parent| {
-                    parent == machine || by_host.as_deref() == Some(parent)
-                })
+                && record["guest_of"]
+                    .as_str()
+                    .is_some_and(|parent| parent == machine || by_host.as_deref() == Some(parent))
         });
         guest["record"] = record.map_or(Value::Null, |record| record["id"].clone());
         guest["owner"] = record.map_or(Value::Null, |record| record["owner"].clone());

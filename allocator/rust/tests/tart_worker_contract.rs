@@ -12,7 +12,10 @@ fn preflight_checks_the_pinned_recipe_and_refuses_unresolved_work() {
     fs::create_dir(&state).unwrap();
     let recipe = br#"{"cpuCount":2,"cpuCountMin":2,"memorySize":4194304,"memorySizeMin":2097152}"#;
     let digest: String = ring::digest::digest(&ring::digest::SHA256, recipe)
-        .as_ref().iter().map(|byte| format!("{byte:02x}")).collect();
+        .as_ref()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
     fs::write(template.join("config.json"), recipe).unwrap();
     let binary = root.path().join("tart");
     fs::write(&binary, "#!/bin/sh\ncase $1 in\nlist) printf '%s' '[{\"Name\":\"qualified-template\",\"Source\":\"local\",\"Running\":false}]' ;;\n*) exit 7 ;;\nesac\n").unwrap();
@@ -56,7 +59,11 @@ fn preflight_checks_the_pinned_recipe_and_refuses_unresolved_work() {
     let v2 = preflight(&physical);
     #[cfg(target_os = "macos")]
     {
-        assert!(v2.status.success(), "{}", String::from_utf8_lossy(&v2.stderr));
+        assert!(
+            v2.status.success(),
+            "{}",
+            String::from_utf8_lossy(&v2.stderr)
+        );
         let report: Value = serde_json::from_slice(&v2.stdout).unwrap();
         assert_eq!(report["capacity"]["capacity_version"], 2);
         assert_eq!(report["capacity"]["allocation"]["memory_mib"], 2);

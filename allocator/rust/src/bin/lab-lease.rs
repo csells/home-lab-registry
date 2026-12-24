@@ -273,10 +273,8 @@ fn resolve(args: &Args) -> Result<(TaskClient, Option<PathBuf>), TaskError> {
                 .join(".config/home-lab/lab-lease/launcher.json"),
         };
         // The launcher is installed beside this client.
-        let prepare = std::env::current_exe()?.with_file_name(format!(
-            "lab-prepare-task{}",
-            std::env::consts::EXE_SUFFIX,
-        ));
+        let prepare = std::env::current_exe()?
+            .with_file_name(format!("lab-prepare-task{}", std::env::consts::EXE_SUFFIX,));
         let session = TaskSession::refreshed(path, now, &launcher, &prepare)?;
         let client = TaskClient::new(&session.endpoint, session.ca, session.token)?;
         return Ok((client, Some(session.identity)));

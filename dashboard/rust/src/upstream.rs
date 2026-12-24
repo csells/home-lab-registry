@@ -35,7 +35,10 @@ pub(crate) fn lease_query(raw: &str) -> Result<(String, Option<String>), &'stati
         match key.as_ref() {
             "scope"
                 if scope.is_none()
-                    && matches!(value.as_ref(), "all" | "current" | "released" | "counts" | "held") =>
+                    && matches!(
+                        value.as_ref(),
+                        "all" | "current" | "released" | "counts" | "held"
+                    ) =>
             {
                 scope = Some(value.into_owned());
             }
@@ -205,7 +208,9 @@ pub(crate) async fn lease_page(
 }
 
 /// Each provider node's registry machine ID, from the lease review settings.
-pub(crate) async fn lease_nodes(config: &Path) -> Result<std::collections::HashMap<String, String>, &'static str> {
+pub(crate) async fn lease_nodes(
+    config: &Path,
+) -> Result<std::collections::HashMap<String, String>, &'static str> {
     Ok(read_json::<LeaseSettings>(config).await?.inventory_machines)
 }
 

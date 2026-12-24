@@ -85,9 +85,33 @@ fn review_labels_each_lease_image_and_console_without_template_identity() {
         "template_uuid":"private-uuid","sha256":digest,"readiness":"ssh"});
     for (id, phase, recipe, requirements, console, image, template) in [
         ("debian", "ready", "debian13-amd64", "{}", None, None, None),
-        ("custom", "ready", "custom-image", r#"{"console":true}"#, Some("granted"), Some("cachyos-desktop"), Some(pin.to_string())),
-        ("pending", "cloning", "custom-image", r#"{"console":true}"#, None, Some(&*format!("sha256:{digest}")), None),
-        ("closed", "released", "custom-image", r#"{"console":true}"#, Some("revoked"), Some("cachyos-desktop"), Some(pin.to_string())),
+        (
+            "custom",
+            "ready",
+            "custom-image",
+            r#"{"console":true}"#,
+            Some("granted"),
+            Some("cachyos-desktop"),
+            Some(pin.to_string()),
+        ),
+        (
+            "pending",
+            "cloning",
+            "custom-image",
+            r#"{"console":true}"#,
+            None,
+            Some(&*format!("sha256:{digest}")),
+            None,
+        ),
+        (
+            "closed",
+            "released",
+            "custom-image",
+            r#"{"console":true}"#,
+            Some("revoked"),
+            Some("cachyos-desktop"),
+            Some(pin.to_string()),
+        ),
     ] {
         db.execute(
             "INSERT INTO lease (id,phase,task,deadline,owner,recipe,requirements,console_state,image,image_template)
@@ -96,21 +120,38 @@ fn review_labels_each_lease_image_and_console_without_template_identity() {
         ).unwrap();
     }
     let current = lease_review(&mut db, None, "current", 100.0).unwrap();
-    let rows: std::collections::HashMap<_, _> = current["leases"].as_array().unwrap().iter()
-        .map(|row| (row["id"].as_str().unwrap().to_owned(), row.clone())).collect();
+    let rows: std::collections::HashMap<_, _> = current["leases"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| (row["id"].as_str().unwrap().to_owned(), row.clone()))
+        .collect();
     assert_eq!(rows["debian"]["recipe"], "debian13-amd64");
     assert!(rows["debian"]["image"].is_null());
     assert!(rows["debian"]["console"].is_null());
     assert_eq!(rows["custom"]["recipe"], "custom-image");
-    assert_eq!(rows["custom"]["image"], json!({"name":"cachyos-desktop","digest":"sha256:e693668b6568"}));
+    assert_eq!(
+        rows["custom"]["image"],
+        json!({"name":"cachyos-desktop","digest":"sha256:e693668b6568"})
+    );
     assert_eq!(rows["custom"]["console"], "granted");
-    assert_eq!(rows["pending"]["image"], json!({"name":null,"digest":"sha256:e693668b6568"}));
+    assert_eq!(
+        rows["pending"]["image"],
+        json!({"name":null,"digest":"sha256:e693668b6568"})
+    );
     assert_eq!(rows["pending"]["console"], "requested");
     let history = lease_review(&mut db, None, "released", 100.0).unwrap();
     assert_eq!(history["leases"][0]["image"]["name"], "cachyos-desktop");
     assert_eq!(history["leases"][0]["console"], "revoked");
     let text = format!("{current}{history}");
-    for private in ["3612", "private-uuid", "lease-image-", "requirements", "image_template", digest] {
+    for private in [
+        "3612",
+        "private-uuid",
+        "lease-image-",
+        "requirements",
+        "image_template",
+        digest,
+    ] {
         assert!(!text.contains(private), "{private}");
     }
 }
