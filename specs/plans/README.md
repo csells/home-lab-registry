@@ -14,7 +14,7 @@ the public repository and this index.
 | [0005 Inventory coverage and change delivery](0005-inventory-coverage-and-change-delivery.md) | One closing item: enroll the user-service publisher, whose candidate passed staging. |
 | [0013 Local agent archive](0013-local-agent-archive.md) | Production serves ranked native files from compressed storage. Follow the next daily receipt, storage growth, recovery and outstanding producer coverage. |
 | [0014 Pool images for every test VM](0014-pool-recipes-for-every-test-vm.md) | Open: moving hand-made test guests into pools and the NVMe move. The shipped design is in the architecture. |
-| [0015 Leases on demand](0015-leases-on-demand.md) | Remove barriers between agents and leases: admission by physical use, self-refreshing task credentials, review holds instead of 24-hour timers, visible held capacity, and a lease on every pool host. |
+| [0015 Leases on demand](0015-leases-on-demand.md) | Production admits by physical capacity without floors or quotas, with long-lived task access. Open: the Mac worker, image-import edge cases and a pinned compiler. |
 
 ## Archived
 

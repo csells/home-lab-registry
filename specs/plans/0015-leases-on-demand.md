@@ -1,6 +1,6 @@
 # Leases on demand
 
-Status: active, planned 2026-12-13. Extends
+Status: active. Planned 2026-12-13, in production since 2026-12-24. Extends
 [plan 0014](0014-pool-recipes-for-every-test-vm.md).
 
 ## Decision
@@ -24,29 +24,54 @@ limited to the owner. Nothing here opens a new external route.
 - Capacity held by expired leases, hand-made test guests outside the pools and
   oversized leases is invisible until admission refuses a request.
 
-## Work
+## Owner decisions
 
-- [ ] Admit leases against physical use. Count thin storage at what each guest
-  actually occupies, refuse a lease when physical free space would fall below
-  the host's floor, and raise the floor or stop admitting as the pool fills, so
-  thin storage cannot run out. Keep memory and vCPU admission as they are.
-  Stage it against the real pool hosts, show the refused-before and
-  admitted-after numbers, and verify a lease on each pool host.
-- [ ] Keep task credentials alive while their task is. The lease client
-  refreshes an expired task credential itself through the installed launcher
-  path, without the agent relaunching and without widening the credential's
-  scope or lifetime beyond its task.
-- [ ] Hold leases that wait on the owner. A lease awaiting the owner's review
-  uses the allocator's review hold instead of a 24-hour renewal timer, so it is
-  neither reclaimed mid-review nor kept after the review ends. Document the
-  agent procedure in the home-lab skill.
-- [ ] Show held capacity. The dashboard reports capacity held by overdue leases,
-  hand-made test guests outside the pools and leases far larger than their use,
-  with owner and age, so it can be freed. Observation only; deletion still
-  requires the owner.
-- [ ] Verify a real Debian lease on every pool host under the release that
-  ships this plan (acquire, SSH, renew, release, guest removed). This replaces
-  the retained-host check carried in plan 0014.
+- Only actual physical insufficiency, or protecting someone else's work,
+  justifies refusing an agent. No floors, quotas or set-asides (2026-12-19 and
+  2026-12-24).
+- The Mac keeps one lease at a time (2026-12-24).
 
-Each item is a service change: disposable staging against the real lab, the
-owner's review, then promotion as one platform release.
+## Delivered (2026-12-24, release `68790f1c`, commit `bf67ce7`)
+
+- [x] Admission by physical capacity for new leases, disk growth, image writes and
+  reservations, with no memory floors, vCPU share or image quotas.
+- [x] Task access of 30 days by default and up to a year. The client still renews
+  an expired session itself.
+- [x] Release accepted before a guest is ready or while its disk grows; growth of
+  held and overdue leases; sizes rounded up to a whole GiB; public keys accepted
+  with their comment; unknown requirements answered with the valid names.
+- [x] A `running` review hold keeps a lease past its deadline.
+- [x] **Held capacity** in the dashboard.
+- [x] A pool fullness notification at 85, 90 and 95 percent.
+
+Evidence. In 45 days of agent sessions the most common client failure was an
+expired task credential (about 130 sessions), followed by capacity refusals.
+Before the change both pool hosts offered 0 MiB of disk with about 256 and
+138 GiB physically free, and refused a 10 GiB lease. In staging against the
+real hosts, the release admitted that request and 40 GiB leases on each host,
+refused 300 GiB with the physical numbers, and admitted exactly one of two
+competing acquires, growths, and an acquire against a growth. Rollback to
+`f45e2683` and forward again kept the ledger and witness matched. All suites
+passed on macOS and Linux.
+
+Production took a ledger, witness and configuration backup, restored and
+checked it on another machine, replaced both host helper pairs, and activated
+the release with about seven seconds of allocator downtime. Existing leases
+kept their address, deadline and hold. Under the new release a 10 GiB lease and
+a 40 GiB lease on each pool host were acquired, reached over SSH, renewed and
+released, with guests and volumes gone; 300 GiB was refused with physical
+numbers. The staging environment was removed.
+
+## Open
+
+- [ ] Replace the Apple worker with the same-commit build and verify a real Mac
+  lease. Stop counting unrelated Linux guests against the Mac's slot.
+- [ ] Qualify sized Mac leases (capacity protocol version 2), still one at a time.
+- [ ] Skip an image template with an incomplete clone grant instead of failing the
+  pool's whole image listing, and say so when a controller stop interrupted an
+  import.
+- [ ] Pin the compiler in the repository so that a commit always builds the same
+  release. `68790f1c` was built with Rust 1.100.1; CI uses 1.98.0.
+- [ ] The controller starts even when the image store's filesystem is missing, and
+  would then write images to its system disk. A guard is on a separate review
+  branch. Production currently stores no custom image.

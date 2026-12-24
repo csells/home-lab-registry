@@ -1,6 +1,6 @@
 # Current home-lab architecture
 
-Reconciled 2026-12-14 UTC against main, platform release `f45e2683`
+Reconciled 2026-12-24 UTC against main, platform release `68790f1c`
 and the production archive release `78151bc`. The archive reader and
 controller have their own deployment lifecycle.
 Use the registry for current inventory, access and operational evidence.
@@ -209,17 +209,20 @@ then verified a replacement pool on existing thin storage. The custom-image
 pool shares that host since release `b1babbda` (2026-12-13). The allocator still
 supports fixed slots. A host pool expands into one slot per reserved guest
 ID and admits several leases at once, each sized to the request with
-no shape maximum. Admission reads live provider state and the ledger: every
-pool guest counts at the larger of its commitment and what the host reports,
-VMs at their maximum memory and running containers at their use, thin storage
-at the provisioned size from guest configurations, and vCPUs against a
-configured share of hardware threads. A refusal names each host's free and
-requested amounts. Each pool sets its own floors (`minimum_storage_mib`,
-`minimum_memory_mib`, `other_reserved_memory_mib`) and protected guest IDs, so a
-pool on a host that also runs production holds extra memory for production
-growth. Storage floors stay small (20 GiB) because admission already counts
-every guest disk at its full provisioned size; on 2026-12-12 a 50 GiB floor on
-such a host refused leases with hundreds of GiB physically free. Capacity reservations exist but production configures
+no shape maximum. Since release `68790f1c` (2026-12-24) admission refuses only
+what the host physically cannot supply: a thin pool offers its measured free
+space, less disks still being placed, pending growth and explicit reservations;
+memory counts VMs at their maximum and running containers at their use; a
+request may ask for up to the host's hardware threads. There are no storage or
+memory floors, vCPU shares, or custom-image quotas. The older floor and quota
+settings stay in the private configuration for rollback and are ignored. A refusal
+names each host's free and requested amounts. Simultaneous requests for the
+same space admit exactly one.
+
+Pools are therefore overcommitted by design, and a full pool stalls the guests on
+it. A scheduled read-only check outside the platform notifies the owner when a
+pool's data or metadata reaches 85, 90 or 95 percent, or cannot be read.
+Capacity reservations exist but production configures
 no reservation credential: the owner decided on 2026-12-06 to issue one only
 when a workflow needs it, and staging verified reservations by pool name. This replaced, on 2026-12-06, single-guest dynamic slots
 capped by a configured maximum, which refused requests while hosts sat idle.
@@ -262,13 +265,13 @@ provenance is the owner's attestation, stored and shown with the image. The
 file arrives by upload (`PUT /v1/images/{name}/content`, `lab-lease image
 upload`) or by an allocator fetch that trusts the system roots and an optional
 configured CA. It streams into the controller's image store while it is
-hashed; a digest mismatch or a file over the owner's remaining quota keeps
+hashed; a digest mismatch or a file larger than the store's free space keeps
 nothing.
 
 A background worker builds each stored digest's template in every
 custom-image pool, one job at a time and outside the controller lock, recording
 each step in the ledger. The pool's host helper rechecks the digest,
-decompresses within the pool's `max_disk_mib`, and builds
+decompresses within the pool's physical free space, and builds
 `lease-image-<first 12 hex>` in the lowest free template ID with a new hardware
 UUID and a `sha256=` marker. The image is `ready` when every custom pool holds
 its template; an existing template for the digest is reused. Every ten minutes
@@ -343,7 +346,11 @@ export phases are discarded. A background sweep (`Lifecycle::advance` in
 `allocator/rust/src/lifecycle.rs`) carries every lease's in-flight provider
 work, including a release's shutdown and delete, to completion without the
 owner polling; only the expiry discard depends on the lease's reclamation
-policy (`allocator/rust/tests/lifecycle_contract.rs`). A release's shutdown
+policy (`allocator/rust/tests/lifecycle_contract.rs`). A release requested
+before the guest is ready, or while its disk grows, is recorded at once
+(`release-scheduled`) and the sweep finishes it. Held and overdue leases can still
+grow their disks. Task access lasts 30 days by default and up to a year, like a
+lease, so credentials do not expire under running work. A release's shutdown
 falls back to a forced stop, and a failed stop task is judged by the guest's
 observed state (`LeasePhase::after_failed_stop`): a stopped guest is removed and
 a running one is stopped again, so a slow shutdown no longer strands the lease
