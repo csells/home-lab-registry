@@ -252,6 +252,10 @@ fields that older clients send, and acquisition refuses their `resume_from`
 and `checkpoint_id` fields. A lease that was waiting for an export under an
 earlier release is removed the same way.
 
+A lease can be released at any point. A release requested before the guest is
+ready, or while its disk grows, returns `release-scheduled`; the guest is
+removed as soon as that provider work finishes. Only a review hold blocks it.
+
 Every new lease is reclaimed on expiry. The default `reclamation.grace_seconds`
 is 7200, and a lease remains renewable during grace.
 
@@ -292,7 +296,7 @@ cleanup and safety time. A preflight budget refusal is not a rejected renewal.
 Before a long stage, proactively obtain sufficient grant budget:
 
 ```sh
-lab-prepare-task CONFIG TASK_REF --reuse --seconds 3600 --minimum-remaining 3000
+lab-prepare-task CONFIG TASK_REF --reuse --minimum-remaining 3000
 lab-lease --session SESSION leases
 lab-lease --session SESSION renew LEASE_ID --seconds 3600
 ```
@@ -324,6 +328,9 @@ in force. Respect holds, coordinated handoffs and other owners throughout.
 Configure `task_issuer_tokens` with one secret file per trusted job launcher.
 The launcher issues a scoped credential with `issue-task-credential
 --task-ref <task-ref> --seconds <duration> --write-token <private-file>`.
+Task access may last as long as a lease, up to one year; the operator can set a
+lower `task_credential_max_seconds`. `lab-prepare-task` asks for 30 days unless
+given `--seconds`.
 Give the task only the issued credential, its own SSH key and the CA.
 The launcher cannot acquire, inspect or operate task leases with its issuer
 credential. Each launcher owns a separate task namespace.
@@ -585,7 +592,8 @@ Install [the growth helper and its systemd timer](recipes/debian13-amd64)
 on a disposable SCSI/ext4 image, verify the mounted root and guest-agent
 file access, and set `dynamic.online_disk_growth` to true for that recipe.
 The owner runs `lab-lease resize LEASE --disk-mib 9216` with an absolute
-whole-GiB target. The controller checks the growth delta against live free space,
+target; the controller rounds it up to a whole GiB. A held or overdue lease can
+still grow. The controller checks the growth delta against live free space,
 other pending writes and reservations, then journals the request before starting the Proxmox task.
 Inspect the lease until it returns to ready with `allocated_disk_mib`.
 Replaying the same target does not dispatch a second resize. The controller

@@ -82,6 +82,29 @@ fn every_release_discards_without_a_capture_and_renewal_never_shortens() {
 }
 
 #[test]
+fn a_release_before_ready_is_recorded_and_the_expiry_sweep_finishes_it() {
+    let mut lease = Lifecycle {
+        phase: LeasePhase::Starting,
+        reclaim_on_expiry: true,
+        deadline: 1_000.0,
+        owner_hold: None,
+        reviewer_hold: None,
+    };
+    for phase in [LeasePhase::Cloning, LeasePhase::Resizing, LeasePhase::ResizingActive, LeasePhase::Starting] {
+        lease.phase = phase;
+        assert_eq!(lease.release(&json!({})).unwrap(), ReclaimAction::WhenReady);
+    }
+    // The controller ends the deadline and grace; the start still finishes first.
+    lease.deadline = 100.0 - 20.0;
+    assert_eq!(lease.advance(100.0, 20.0), ReclaimAction::Inspect);
+    lease.phase = LeasePhase::Ready;
+    assert_eq!(lease.advance(100.0, 20.0), ReclaimAction::Discard);
+    lease.phase = LeasePhase::ResizingActive;
+    lease.reviewer_hold = Some("disk");
+    assert_eq!(lease.release(&json!({})).unwrap_err().code(), "lease_held");
+}
+
+#[test]
 fn a_failed_stop_continues_when_the_guest_stopped_and_retries_only_a_release() {
     use lab_allocator::FailedStop;
     // Proxmox fails a shutdown that outlives its timeout even if the guest

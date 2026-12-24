@@ -3,7 +3,7 @@ use serde_json::Value;
 
 use crate::Rejected;
 
-const MAX_SECONDS: u64 = 365 * 86400;
+pub(crate) const MAX_SECONDS: u64 = 365 * 86400;
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "kebab-case")]
@@ -34,6 +34,9 @@ impl LeasePhase {
 pub enum ReclaimAction {
     Wait,
     Inspect,
+    /// Released before its start or disk growth finished: record the release
+    /// now, and remove the guest as soon as that provider work ends.
+    WhenReady,
     /// Stop the guest if needed and remove it: delete a dynamic or Apple
     /// guest, roll a fixed slot back to its clean snapshot. Leases are
     /// disposable staging guests, so nothing is captured first.
@@ -123,21 +126,11 @@ impl Lifecycle<'_> {
             | LeasePhase::AwaitingExport
             | LeasePhase::Resetting
             | LeasePhase::Deleting => return Ok(ReclaimAction::Inspect),
-            LeasePhase::Ready => {}
-            LeasePhase::ResizingActive => {
-                return Err(Rejected::new(
-                    "resize_in_progress",
-                    "Wait for the recorded disk expansion before releasing this lease.",
-                    409,
-                ));
-            }
-            _ => {
-                return Err(Rejected::new(
-                    "lease_not_releasable",
-                    "Inspect the start operation before requesting release.",
-                    409,
-                ));
-            }
+            LeasePhase::Ready
+            | LeasePhase::Cloning
+            | LeasePhase::Resizing
+            | LeasePhase::ResizingActive
+            | LeasePhase::Starting => {}
         }
         // Older clients still send preserve_checkpoint or discard_disposable_data;
         // every release removes the guest without a capture.
@@ -148,6 +141,9 @@ impl Lifecycle<'_> {
                 "Clear the review hold before releasing the guest.",
                 409,
             ));
+        }
+        if self.phase != LeasePhase::Ready {
+            return Ok(ReclaimAction::WhenReady);
         }
         Ok(ReclaimAction::Discard)
     }

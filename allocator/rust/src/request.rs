@@ -210,7 +210,7 @@ pub fn canonical_requirements(value: &Value) -> Result<String, Rejected> {
             _ => {
                 return Err(Rejected::new(
                     "unsupported_capability",
-                    format!("This pool cannot qualify requirement {key:?}."),
+                    format!("Unknown requirement {key:?}. Use vcpus, memory_mib, disk_mib, os, architecture, distribution, gpu, console or dependencies."),
                     422,
                 ));
             }

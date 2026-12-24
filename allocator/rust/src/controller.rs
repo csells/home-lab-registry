@@ -173,7 +173,7 @@ impl Controller {
             })?;
         let task_ttl = private
             .get("task_credential_max_seconds")
-            .map_or(Some(86400), Value::as_u64)
+            .map_or(Some(crate::lifecycle::MAX_SECONDS), Value::as_u64)
             .filter(|seconds| *seconds > 0)
             .ok_or_else(|| {
                 Rejected::new(
@@ -1011,14 +1011,14 @@ impl Controller {
     pub fn grow_disk(&mut self, id: &str, owner: &str, command: &Value) -> Result<Value, Rejected> {
         let target = command["disk_mib"]
             .as_i64()
-            .filter(|size| {
-                *size >= 1024 && size % 1024 == 0 && *size as u64 <= crate::request::MAX_MIB
-            })
+            .filter(|size| *size >= 1 && *size as u64 <= crate::request::MAX_MIB / 1024 * 1024)
+            // Disks grow in whole GiB, so an in-between size gets the next one.
+            .map(|size| (size + 1023) / 1024 * 1024)
             .filter(|_| command.as_object().is_some_and(|fields| fields.len() == 1))
             .ok_or_else(|| {
                 Rejected::new(
                     "invalid_resize",
-                    "Specify a positive whole-GiB disk_mib.",
+                    "Specify a positive disk_mib.",
                     400,
                 )
             })?;
@@ -1027,14 +1027,11 @@ impl Controller {
             return self.inspect(id, owner);
         }
         if phase(&row)? != LeasePhase::Ready
-            || !row["deadline"].as_f64().is_some_and(|until| now() < until)
             || !row["address"].is_string()
-            || row["hold_mode"].is_string()
-            || row["reviewer_hold"].is_string()
         {
             return Err(Rejected::new(
                 "resize_unavailable",
-                "Resize requires a ready, unexpired lease without a hold.",
+                "Resize requires a ready lease with an address.",
                 409,
             ));
         }
@@ -1247,6 +1244,19 @@ impl Controller {
         if action == ReclaimAction::Inspect {
             return self.inspect(id, owner);
         }
+        if action == ReclaimAction::WhenReady {
+            // Ending the deadline and its grace lets the ordinary expiry sweep
+            // remove the guest once the provider work in flight finishes.
+            let ended = now() - self.grace;
+            let updated = self.ledger.mutate(|tx| {
+                tx.execute(
+                    "UPDATE lease SET deadline=min(deadline,?),reclaim_on_expiry=1 WHERE id=?",
+                    params![ended, id],
+                )?;
+                lease(tx, id, Some(owner))
+            })?;
+            return self.public(&updated, Some("release-scheduled"));
+        }
         let updated = self.discard(&row)?;
         self.public(&updated, None)
     }
@@ -1352,7 +1362,7 @@ impl Controller {
             ReclaimAction::Discard => {
                 self.discard(row)?;
             }
-            ReclaimAction::Wait => {}
+            ReclaimAction::Wait | ReclaimAction::WhenReady => {}
         }
         Ok(())
     }

@@ -38,7 +38,7 @@ struct Options {
     /// Explicitly reauthenticate this task through its authorized issuer.
     #[arg(long, requires = "reuse")]
     refresh_credential: bool,
-    #[arg(long, default_value_t=3600, value_parser=clap::value_parser!(u64).range(1..))]
+    #[arg(long, default_value_t=2_592_000, value_parser=clap::value_parser!(u64).range(1..))]
     seconds: u64,
 }
 
@@ -385,7 +385,7 @@ mod budget_tests {
         assert!(require_budget(3000.0, Some(2880), 120.0).is_err());
         assert!(require_budget(3000.0, Some(2880), 119.9).is_ok());
         assert!(require_budget(f64::NAN, Some(1), 0.0).is_err());
-        for minimum in ["3600", "3601"] {
+        for minimum in ["2592000", "2592001"] {
             let error = run(options(&["--minimum-remaining", minimum])).unwrap_err();
             assert!(error.to_string().contains("--seconds greater"));
         }
