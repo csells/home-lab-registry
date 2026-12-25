@@ -56,6 +56,53 @@ Archive validation checks gzip completion and tar headers without rewriting the
 export. Mac PAX extension metadata remains in the original bytes for native restore;
 it does not produce GNU tar's repeated unknown-extension warnings on Linux.
 
+## Backup failure email
+
+Two small programs cover every enabled Backrest plan.
+
+- [backup_report.py](backup_report.py) runs on the backup controller. It reads
+  the enabled plans and their results from Backrest and publishes each to its
+  `drive-backup-PLAN` registry record. A plan is unhealthy when its last run
+  failed or its last good backup is over 30 hours old. The `central-backup`
+  record reports problems with the controller as a whole: an enabled plan
+  without a registry record, or cleanup of old snapshots that has failed for
+  more than two days.
+- [backup_alert.py](backup_alert.py) runs on another machine and reads those
+  records. It sends one email when a problem has lasted 20 minutes and one
+  when it is over. Published results expire after 30 minutes, so a dead
+  controller is reported as a single problem. So is an unreadable registry.
+
+Give a new plan an active `drive-backup-PLAN` record with the `backup-health`
+capability. List a plan that has its own alerts in `monitored_elsewhere`.
+
+Backrest removes the history entry of a snapshot that its retention policy
+has removed. Count past runs from the service journal instead.
+
+`report.json` on the controller:
+
+```json
+{"backrest_url": "http://127.0.0.1:9898", "backrest_login": "LOGIN_JSON",
+ "backrest_config": "BACKREST_CONFIG_JSON", "registry": "REGISTRY_JSON",
+ "monitored_elsewhere": ["agent-conversation-archive"]}
+```
+
+`backup_report.py report.json --dry-run` prints the results without publishing.
+
+`alert.json` on the other machine. `registry.curl` holds the registry URL, CA
+and reader token as [curl options](https://curl.se/docs/manpage.html#-K).
+`mail.json` holds `username` and `password`. Use an app password that can only
+send and only from that machine.
+
+```json
+{"registry_command": ["/usr/bin/curl", "-q", "--fail", "--silent", "--max-time", "30",
+                      "--config", "${CREDENTIALS_DIRECTORY}/registry"],
+ "state": "${STATE_DIRECTORY}/state.json", "hold_minutes": 20, "link": "DASHBOARD_URL",
+ "mail": {"credential": "${CREDENTIALS_DIRECTORY}/mail", "host": "SMTP_HOST", "recipient": "ADDRESS"}}
+```
+
+Install the matching [units](systemd) `lab-backup-report` and
+`lab-backup-alert`. Both run every ten minutes.
+
 ## Agent session exporters
 
 Run `bb_history.py` beside the BB server. It archives readable timelines, raw

@@ -1,0 +1,16 @@
+[Unit]
+Description=Email when a backup fails, goes silent or recovers
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+DynamicUser=yes
+StateDirectory=lab-backup-alert
+LoadCredential=mail:/etc/lab-backup-monitor/mail.json
+LoadCredential=registry:/etc/lab-backup-monitor/registry.curl
+ExecStart=/usr/bin/python3 -B /opt/lab-backup-monitor/backup_alert.py /etc/lab-backup-monitor/alert.json
+TimeoutStartSec=3m
+ProtectSystem=strict
+ProtectHome=yes
+NoNewPrivileges=yes

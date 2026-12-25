@@ -1,0 +1,10 @@
+[Unit]
+Description=Publish Backrest plan results to the home-lab registry
+After=backrest.service network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 -B /opt/lab-backup-monitor/backup_report.py /etc/lab-backup-monitor/report.json
+TimeoutStartSec=5m
+UMask=0077

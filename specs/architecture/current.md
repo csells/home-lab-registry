@@ -697,6 +697,16 @@ requires its runtime dependencies and a viable destination. Archive validation,
 application restoration and whole-lab recovery are different levels of evidence.
 There is no implied automatic host failover or zero-data-loss disaster recovery.
 
+Plan results reach the registry every ten minutes. Until December 25 nothing
+read them, so a failed plan was visible only on the dashboard, while the
+conversation archive had its own email. A [reporter](../../backup/backup_report.py)
+on the controller and a [mailer](../../backup/backup_alert.py) on the registry
+host are staged and not yet deployed. They derive the plans from Backrest and
+send one email per problem and one on recovery
+([operation](../../backup/README.md#backup-failure-email)). The mailer runs
+apart from the controller so that it also notices the controller's silence.
+Nothing reports a failure of the registry host itself.
+
 ## Change, failure and verification boundaries
 
 Service source development runs in an isolated disposable VM. Stable promotion
