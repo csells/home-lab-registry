@@ -124,3 +124,29 @@ writes before filesystem compression.
 - That one receipt added 1.75 GB of index, because grown sessions are still
   indexed whole. Consolidation reclaims it. Purging 290 files took at least
   13 minutes, so step 2 still has something to win.
+
+## Production
+
+Release `5863f6d` was installed on December 25 with one rebuild. The verified
+midnight checkpoint in Drive already held the serving index, so it was the
+rollback point.
+
+| | Before | After |
+| --- | ---: | ---: |
+| Index | 37.5 GB | 8.1 GB |
+| Index volume used | 30.2 GiB | 5.0 GiB |
+| Searchable distinct files | 7,208 | 9,287 |
+
+- The rebuild and switch took 20 minutes and issued 70 GB of writes. It used
+  about 4 GB of RAM and left at least 6.9 GiB free on the index volume.
+  Searches kept working.
+- 293 of 293 random items were found in the file they came from.
+- All 1,030 earlier top-ten results were still found. None of 115 queries
+  failed. One had failed before. The median was 0.08 s and the longest 1.3 s.
+- The operator client passed its six acceptance checks. The dashboard's
+  reader returned an old session and a newly searchable tool output
+  that matched their digests.
+- A new checkpoint was saved to Drive and all 28 members were read back. It
+  took 17 minutes, against 66 for the old index the same night.
+
+The first daily receipt written by the new release is still to come.

@@ -12,7 +12,7 @@ the public repository and this index.
 | Plan | Current state |
 | --- | --- |
 | [0005 Inventory coverage and change delivery](0005-inventory-coverage-and-change-delivery.md) | One closing item: enroll the user-service publisher, whose candidate passed staging. |
-| [0013 Local agent archive](0013-local-agent-archive.md) | Production serves ranked native files from compressed storage. Seven daily receipts applied since. Open: index growth and write cost, alert and rollback checks, and producer coverage. |
+| [0013 Local agent archive](0013-local-agent-archive.md) | Production serves ranked native files from compressed storage. Everything readable is indexed since December 25, in an index a quarter of the former size. Open: daily index cost in production, text in older revisions, alert and rollback checks, and producer coverage. |
 | [0014 Pool images for every test VM](0014-pool-recipes-for-every-test-vm.md) | Open: moving hand-made test guests into pools, the NVMe move, and plan 0015's remainder: sized Mac leases, image-import edge cases and a pinned compiler. |
 
 ## Archived

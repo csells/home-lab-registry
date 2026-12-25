@@ -1,7 +1,7 @@
 # Current home-lab architecture
 
-Reconciled 2026-12-24 UTC against main, platform release `68790f1c`
-and the production archive release `78151bc`. The archive reader and
+Reconciled 2026-12-25 UTC against main, platform release `68790f1c`
+and the production archive release `5863f6d`. The archive reader and
 controller have their own deployment lifecycle.
 Use the registry for current inventory, access and operational evidence.
 
@@ -573,12 +573,13 @@ grew from 11.6 to 46.6 GiB used in eleven days
 ([observations](../plans/0013-local-agent-archive.md#production-observations-through-december-25)).
 Ranking at full size remains unverified.
 
-The next release, qualified on staging and not yet deployed, passes native
-files through a [text filter](../../backup/searchable_text.py). It indexes every
+Since December 25 release `5863f6d` passes native files through a
+[text filter](../../backup/searchable_text.py). It indexes every
 distinct name and value once per file and leaves out only encoded images and
 ciphertext. It also indexes saved output and text attachments, packs each
-segment before publishing it and adds an operator `--rebuild`
-([evidence](../research/2026-12-25-archive-index-growth.md#step-1-on-staging)).
+segment before publishing it and adds an operator `--rebuild`. One rebuild
+took the index from 37.5 to 8.1 GB
+([evidence](../research/2026-12-25-archive-index-growth.md#production)).
 
 The Drive receiver and experimental direct writer publish the latest pins before
 [automatic maintenance](../../backup/index_maintenance.py).

@@ -713,9 +713,9 @@ file proves that the text reached the index. A build missing that term in any
 file fails and leaves the published index in place. Each segment is packed
 with `xapian-compact` before it is published.
 
-After installing a release that changes these rules, set `segment_flush_mb` to
-512 in the receiver configuration and rebuild on the writer. The rebuild used
-about 4 GB of RAM and 26 minutes on staging:
+After installing a release that changes these rules, install `xapian-tools`
+on the writer, set `segment_flush_mb` to 512 in the receiver configuration and
+rebuild. The production rebuild took 20 minutes and about 4 GB of RAM:
 
 ```sh
 sudo -u WRITER python3 -B receive_search_receipt.py CONFIG --rebuild
@@ -728,12 +728,12 @@ or is finished by the next delivery. Allow space beside the existing index
 for the new one twice over, once before packing and once after. Take
 an index checkpoint before a rebuild and another after it.
 
-#### Smaller index writes in staging
+#### Smaller index writes
 
 Install the matching reader, writer, [maintenance module](index_maintenance.py)
 and checkpoint tools together, including `xapian-compact` and `xapian-check`.
 The local writer uses segmented updates by default on a populated archive.
-Staging also sets `segment_flush_mb` to 512. This
+Production sets `segment_flush_mb` to 512. This
 applies only to building new indexes and used about 2.5 GiB of RAM in
 the [comparison](../specs/research/2026-12-12-local-archive.md#segmented-index-updates).
 Omit the flush setting to use the existing Recoll configuration. Use a

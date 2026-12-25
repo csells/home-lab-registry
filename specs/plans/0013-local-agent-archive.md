@@ -1,8 +1,8 @@
 # Local agent archive
 
-Status: active, reconciled 2026-12-25 UTC. Production release `78151bc`
-has run since 2026-12-14 UTC, with
-[seven daily receipts applied](#production-observations-through-december-25).
+Status: active, reconciled 2026-12-25 UTC. Production has run since
+2026-12-14 UTC, on release `5863f6d` since December 25. Release `78151bc`
+applied [eight daily receipts](#production-observations-through-december-25).
 The [production evidence](../research/2026-12-14-archive-release.md) and
 [architecture](../architecture/current.md#agent-conversation-archive)
 describe the local production reader and its encrypted recovery path.
@@ -157,9 +157,11 @@ measure, so they do not decide what may be left out.
   size, writes and time. Find random phrases, identifiers, numbers, digests,
   times and field names drawn from random archived files.
 
-Implemented and qualified on staging December 25. It is not deployed. The
-installed writer keeps its current rules until promotion and one rebuild.
-[Results](../research/2026-12-25-archive-index-growth.md#step-1-on-staging).
+Qualified on staging and deployed December 25 with one rebuild.
+[Results](../research/2026-12-25-archive-index-growth.md#production).
+
+- [ ] Record index time, writes and growth for the first daily receipts the
+  new writer applies in production. Step 2 is decided on these.
 
 - [ ] Make text that survives only in an older revision searchable. Codex
   and Claude files only grow, so their newest copy holds everything. A
