@@ -126,14 +126,59 @@ experiments. They are superseded as production requirements.
   See the [observations](#production-observations-through-december-25).
 - [ ] Bring index growth and write cost under control before the index
   volume fills. The [growth study](../research/2026-12-25-archive-index-growth.md)
-  found the causes. Clean the text before indexing and compact each segment
-  before publishing it. Then decide on Tantivy fed from appended tails.
+  found the causes. The work is split into the
+  [two steps below](#index-growth-work).
 - [ ] Check automatic alert delivery and recovery during a real incident,
   including mailbox visibility. Staging proved delivery outside Inbox.
   A real incident on December 24 cleared without a manual retry. Whether
   its message reached the mailbox was not checked.
 - [ ] Exercise a paired writer and reader rollback with intervening receipts
   on isolated infrastructure before retiring the previous configuration.
+
+### Index growth work
+
+Decided December 25 after the [growth study](../research/2026-12-25-archive-index-growth.md).
+Native files, pins and original names do not change in either step.
+
+**Step 1: index the text, on the current engine.**
+
+The requirement is that anything can be found. Past queries are not the
+measure, so they do not decide what may be left out.
+
+- [x] Index every distinct name and value once per file, including
+  identifiers, numbers, times and whole digests. Leave out only encoded
+  images and ciphertext, recognized by content. Keep phrase search.
+- [x] Index the full output and text attachments that agents save beside a
+  session. They were never searchable.
+- [x] Compact each new segment before publishing it.
+- [x] Rebuild the existing index under the same rules while searches
+  continue, with recovery from interruption.
+- [x] Verify on staging with the production index and a real daily receipt:
+  size, writes and time. Find random phrases, identifiers, numbers, digests,
+  times and field names drawn from random archived files.
+
+Implemented and qualified on staging December 25. It is not deployed. The
+installed writer keeps its current rules until promotion and one rebuild.
+[Results](../research/2026-12-25-archive-index-growth.md#step-1-on-staging).
+
+- [ ] Make text that survives only in an older revision searchable. Codex
+  and Claude files only grow, so their newest copy holds everything. A
+  rewritten BB export can drop text: 19 of 20 older copies checked held
+  some that the current one lacks, 1.7% of their text in total. PDFs saved
+  beside a session also need text extraction.
+
+**Step 2: index only what was appended.** Decide after step 1 has run
+in production, using its measured daily writes and time.
+
+- [ ] Compare a Tantivy index fed from appended tails with the step 1 index.
+  It would retire the segment, repacking and consolidation code.
+- [ ] Give rewritten BB exports an event identity. Codex and Claude
+  files were pure appends in all 31 cases checked.
+- [ ] Preserve quoted phrases, stemming, provider filters and paging.
+
+Not adopted: Pond, which omits tool output, phrases and BB threads, and cass,
+whose license excludes parties acting for Anthropic or OpenAI. The object
+store's repeated versions (95 GB for 32 GB of newest copies) are separate work.
 
 ### Production observations through December 25
 

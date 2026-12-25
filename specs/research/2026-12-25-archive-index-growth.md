@@ -86,3 +86,41 @@ retire the segment, fold and compaction code.
 
 The object store has a related cost: 95 GB of distinct versions, of which
 the newest copy of each file is 32 GB.
+
+The queries behind these comparisons are ones agents had already run. They
+were later rejected as the measure of what to index: anything readable must
+be findable. The step 1 index therefore keeps the identifiers, field names,
+numbers and times that "cleaned" dropped above.
+
+## Step 1 on staging
+
+A disposable guest (8 cores, 8 GB) held a restored copy of the production
+index and locator with the native files. Its answers matched production on all
+114 comparable queries before any change.
+
+| | Production | Step 1 |
+| --- | ---: | ---: |
+| Index | 37.5 GB | 8.1 GB |
+| Searchable distinct files | 7,208 | 9,287 |
+| December 24 receipt, index time | 73 min | 4 min |
+| December 24 receipt, index writes | 330 GB | 6.8 GB |
+
+The hardware differs. Production also repacked 4.8 GB of surviving files for
+that receipt, which a freshly rebuilt index does not need. Both columns count
+writes before filesystem compression.
+
+- The rebuild took 26 minutes with `segment_flush_mb` at 512 and about 4 GB of
+  RAM in use. The default flush took 44 minutes and wrote 153 GB instead of 70,
+  even on the smaller first version of the text.
+- 564 of 564 random phrases, identifiers, numbers, digests, times and field
+  names were found in the file they came from, in two samples of files. The sampler
+  decodes native files itself and rejects a query that matches everything.
+- A 64-character digest used to fail, or match every file when quoted.
+  Recoll dropped words over 40 characters. The limit is now 80.
+- Killing the writer during a build left all 115 query results unchanged.
+  A real-Recoll test also kills it at the switch.
+- Searches ran during a rebuild. Median query time afterward was 0.1 s.
+- An exported checkpoint restored with every published location.
+- That one receipt added 1.75 GB of index, because grown sessions are still
+  indexed whole. Consolidation reclaims it. Purging 290 files took at least
+  13 minutes, so step 2 still has something to win.

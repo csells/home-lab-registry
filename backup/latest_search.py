@@ -1,5 +1,6 @@
 """Keep Recoll postings for the newest retained transcript members."""
 import hashlib
+import itertools
 import os
 import re
 import resource
@@ -13,9 +14,22 @@ from pathlib import Path
 
 from archive_index import FOLDED, HEX, index_lock, search_paths, segments
 from prompt_history import VIRTUAL, location
+import searchable_text
 from exporters.session_tree import primary_stream
 
 TEXT_SUFFIXES = {".json", ".jsonl", ".ndjson", ".md", ".txt", ".log", ".yaml", ".yml"}
+# Folders where agents save full output or received files beside the session.
+COMPANIONS = {"outputs", "tool-results", "attachments"}
+
+
+def searchable(row):
+    """Companions often have no extension. The text filter skips binary content."""
+    suffix = Path(row["path"]).suffix.lower()
+    return row["bytes"] and (suffix in TEXT_SUFFIXES or not suffix and companion(row))
+
+
+def companion(row):
+    return not COMPANIONS.isdisjoint(Path(row["path"]).parts[5:-1])
 
 
 def supplemental_member(agent, identity, physical):
@@ -105,12 +119,12 @@ def select_latest(rows):
                 continue
         if rank[0] < bb_exports.get(session, rank[0]):
             continue
-        if row["bytes"] and Path(row["path"]).suffix.lower() in TEXT_SUFFIXES:
+        if searchable(row):
             yield row
 
 
 def search_members(rows):
-    """Index native session streams. Retain every member in the file catalog."""
+    """Index native session streams and the full output saved beside them."""
     primary = set()
     fallback = {}
     for row in select_latest(rows):
@@ -135,6 +149,8 @@ def search_members(rows):
                 fallback[session] = priority[leaf], row
             continue
         if tail and not primary_stream(provider, identity, leaf):
+            if companion(row):
+                yield row
             continue
         primary.add(session)
         yield row
@@ -154,11 +170,15 @@ def recoll_files(confdir, keys=()):
 
 
 def edit_index(confdir, flags, paths):
+    if not paths:
+        return {"seconds": 0, "output_blocks": 0}
+    return measured(["recollindex", "-c", str(confdir), *flags], path_list(paths))
+
+
+def measured(command, data=b""):
     start = time.monotonic()
     blocks = resource.getrusage(resource.RUSAGE_CHILDREN).ru_oublock
-    if paths:
-        subprocess.run(["recollindex", "-c", str(confdir), *flags], input=path_list(paths),
-                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
+    subprocess.run(command, input=data, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
     return {"seconds": round(time.monotonic() - start, 3),
             "output_blocks": resource.getrusage(resource.RUSAGE_CHILDREN).ru_oublock - blocks}
 
@@ -169,23 +189,24 @@ def observations(db):
         ) AS local_capture FROM files f JOIN publications p USING(snapshot)""")
 
 
-def index_input(mount, row, objects):
+def index_input(mount, row, objects, *, fresh=None):
     source = mount / row["snapshot"] / row["member"].lstrip("/")
     pin = row["hash"]
     # A restore retains prompt objects and their raw aggregates, but not
     # generated projection scratch. Missing local originals must still fail.
-    if objects is not None and not source.exists() and (
-            not row["local_capture"] or location(row["member"])):
+    suffix = Path(row["path"]).suffix.lower()
+    if objects is not None and (fresh or not suffix or not source.exists() and (
+            not row["local_capture"] or location(row["member"]))):
         if not HEX.fullmatch(pin):
             raise ValueError("Invalid object pin")
-        folder = mount / "index-inputs"
+        folder = mount / (fresh or "index-inputs")
         folder.mkdir(mode=0o700, exist_ok=True)
         if folder.resolve(strict=True) != folder:
             raise ValueError("Unexpected index input directory")
         obj = objects / pin
         if obj.resolve(strict=True) != obj or not obj.is_file():
             raise ValueError("Missing immutable archive object")
-        source = folder / (pin + Path(row["path"]).suffix.lower())
+        source = folder / (pin + (suffix or ".txt"))
         if not source.exists():
             os.link(obj, source)
         if not source.samefile(obj):
@@ -215,16 +236,24 @@ def build_segment(confdir, paths, flush_mb):
     key = hashlib.sha256(path_list(paths)).hexdigest()
     with tempfile.TemporaryDirectory(dir=root, prefix=".building-") as directory:
         scratch = Path(directory)
-        for name in ("backends", "mimeconf", "mimemap", "mimeview", "ptrans"):
+        for name in ("backends", "mimemap", "mimeview", "ptrans"):
             if (confdir / name).is_file():
                 shutil.copyfile(confdir / name, scratch / name)
-        (scratch / "recoll.conf").write_bytes(settings)
+        searchable_text.configure(scratch, settings)
         stats = edit_index(scratch, ["-i", "-f"], paths)
         if recoll_files(scratch) != paths:
             raise ValueError("Incomplete change index")
+        if {path for path, in search_paths(scratch, searchable_text.COMPLETE)} != paths:
+            raise ValueError("Recoll indexed a file without its text")
+        # Incremental writes leave most blocks half empty. This index never
+        # changes again, so publish the packed copy.
+        packed = scratch / "packed"
+        cost = measured(["xapian-compact", scratch / "xapiandb", packed])
+        stats = {field: round(stats[field] + cost[field], 3) for field in stats}
+        stats["index_bytes"] = sum(p.stat().st_size for p in packed.glob("*.glass"))
         target = root / key
         target.mkdir()
-        (scratch / "xapiandb").rename(target / "xapiandb")
+        packed.rename(target / "xapiandb")
     return key, stats
 
 
@@ -275,7 +304,7 @@ def partition_segments(previous, wanted):
 
 
 def prepare_segments(confdir, base, active, wanted, added, survivors, flush_mb):
-    stats = dict(seconds=0, output_blocks=0)
+    stats = dict(seconds=0, output_blocks=0, index_bytes=0)
     # Keep survivors separate. Otherwise the same cold files would be
     # copied every time a growing session is replaced.
     for paths in (added, survivors):
@@ -291,12 +320,17 @@ def prepare_segments(confdir, base, active, wanted, added, survivors, flush_mb):
     return stats
 
 
-def publish_latest(database, confdir, mount, *, objects=None, segmented=None, flush_mb=None):
+def publish_latest(database, confdir, mount, *, objects=None, segmented=None, flush_mb=None, rebuild=False):
     """Stage missing postings, switch the visible heads together, then prune obsolete postings.
 
     Each retry inventories Recoll itself, including abandoned work from a previous process.
     The receipt importer serializes writers with its file lock.
+
+    A rebuild indexes every visible file again as one new segment. Readers keep
+    the old view until it commits. Consolidation then drops the unused base.
     """
+    if rebuild and (objects is None or not segmented):
+        raise ValueError("A rebuild requires the object library and segmented updates")
     if segmented is not None and type(segmented) is not bool:
         raise ValueError("index_segments must be a boolean")
     with closing(sqlite3.connect(database, timeout=60)) as db:
@@ -320,6 +354,16 @@ def publish_latest(database, confdir, mount, *, objects=None, segmented=None, fl
             retire_segments(confdir, previous)
         base = recoll_files(confdir)
         existing = base.union(*previous.values()) if segmented else base
+        fresh = None
+        if rebuild:
+            # Queries must split words by the same rules as the new index.
+            replacement = confdir / "recoll.conf.new"
+            replacement.write_bytes(searchable_text.settings((confdir / "recoll.conf").read_bytes()))
+            replacement.replace(confdir / "recoll.conf")
+            # New locations keep the replacement distinct from every current posting.
+            fresh = next(name for n in itertools.count(1) if (name := f"index-inputs-{n}")
+                         and not any(p.startswith(f"{mount / name}/") for p in existing))
+            existing, previous = set(), {}
         by_hash = {}
         for row in rows:
             if row["local"] in existing:
@@ -328,9 +372,9 @@ def publish_latest(database, confdir, mount, *, objects=None, segmented=None, fl
         for row in heads:
             checksum = row["hash"]
             if checksum not in by_hash:
-                by_hash[checksum] = index_input(mount, row, objects)
+                by_hash[checksum] = index_input(mount, row, objects, fresh=fresh)
                 added.add(by_hash[checksum])
-        if not heads and existing:
+        if not heads and (existing or base):
             raise ValueError("Refusing to empty a populated session index")
         active, repacked = {}, set()
         if segmented:

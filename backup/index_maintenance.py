@@ -123,10 +123,20 @@ def consolidate(work, publication, reserve, reason):
         indexes = [original, *map(Path, extra_indexes(conf, active))]
         if original.resolve(strict=True) != original or (original / FOLDED).exists():
             raise ValueError("Unexpected maintenance source")
+        wanted = {r[0] for r in db.execute("SELECT DISTINCT local FROM search_files")}
+        base = recoll_files(conf)
+        obsolete = base - wanted
+        if not wanted or len(obsolete) != publication["hidden_base_locations"]:
+            raise ValueError("Unexpected publication before maintenance")
+        purged = len(obsolete)
+        if active and obsolete == base:
+            # After a rebuild nothing in the old base is visible. Leave it out
+            # of the merge instead of copying and pruning all of it.
+            indexes, obsolete = indexes[1:], set()
         size = sum(p.stat().st_size for index in indexes for p in index.glob("*.glass"))
         # Allow one merge plus a second packed copy after pruning. Guard
         # the reserve while the tools run too, as allocation can vary.
-        pruning = bool(publication["hidden_base_locations"])
+        pruning = bool(obsolete)
         split = pruning and work.stat().st_dev != conf.stat().st_dev
         required = reserve + size * (2 if pruning and not split else 1)
         report = dict(reason=reason, required_free_bytes=required, input_bytes=size)
@@ -134,10 +144,6 @@ def consolidate(work, publication, reserve, reason):
             report["required_work_free_bytes"] = reserve + size
         if shutil.disk_usage(conf).free < required or (split and shutil.disk_usage(work).free < reserve + size):
             return dict(report, state="deferred")
-        wanted = {r[0] for r in db.execute("SELECT DISTINCT local FROM search_files")}
-        obsolete = recoll_files(conf) - wanted
-        if not wanted or len(obsolete) != publication["hidden_base_locations"]:
-            raise ValueError("Unexpected publication before maintenance")
         with workspace(conf) as scratch:
             try:
                 candidate = build(conf, scratch, indexes, obsolete, reserve, work if split else conf)
@@ -160,4 +166,4 @@ def consolidate(work, publication, reserve, reason):
                 finish_fold(db, conf)
             retire_segments(conf, {})
             return dict(report, state="completed", output_bytes=output,
-                        purged_locations=len(obsolete), merged_segments=len(active))
+                        purged_locations=purged, merged_segments=len(active))

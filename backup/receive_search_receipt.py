@@ -318,6 +318,26 @@ def maintain(config):
         print(json.dumps(result))
 
 
+def rebuild(config):
+    """Index every visible file again under the current text rules. Run by an operator."""
+    work = Path(config["work"])
+    pointer = work / "drive-index.json"
+    with (work / "locations.lock").open("r") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        library = local_library(config)
+        index_maintenance.cleanup(work / "config")
+        if (work / "drive-pending.json").exists():
+            raise ValueError("Finish receiving the pending snapshot before a rebuild")
+        head = json.loads(pointer.read_bytes())
+        head["publication"] = publish_latest(work / "locations.db", work / "config", work / "mount",
+                                             objects=library / "objects", segmented=True,
+                                             flush_mb=config.get("segment_flush_mb"), rebuild=True)
+        save(pointer, head)
+        print(json.dumps(head["publication"]), flush=True)
+    # A deferred or interrupted switch is retried by the next scheduled delivery.
+    maintain(config)
+
+
 def health(config):
     from archive_status import status
 
@@ -341,11 +361,16 @@ def health(config):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("config", type=Path)
+    parser.add_argument("--rebuild", action="store_true", help="index every visible file again (operator only)")
     args = parser.parse_args()
     cfg = json.loads(args.config.read_bytes())
     os.umask(0o027 if "library" in cfg else 0o077)
     command = os.environ.get("SSH_ORIGINAL_COMMAND")
-    if command == "status":
+    if args.rebuild:
+        if command:
+            raise SystemExit("A rebuild runs only from a local shell")
+        rebuild(cfg)
+    elif command == "status":
         if "library" in cfg:
             local_library(cfg)
         print(json.dumps(sorted(p.name for p in (Path(cfg["work"]) / "applied").glob("*") if HEX.fullmatch(p.name))))

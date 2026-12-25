@@ -88,15 +88,17 @@ works across many files in one call.
 
 Quote a phrase inside the query to match consecutive indexed words. For `--path`, copy a
 folder prefix from an actual result, starting with `/`. Advance `--offset`
-by the number of entries returned. JSON escapes such as `\n` can join the
-first word to the escape in the index. If a phrase is missing, search an
-interior fragment and check the full string with
-`exec rg -ilF -- 'phrase' agent-sessions history`. Verify the pinned
-record before concluding a phrase was present or absent.
+by the number of entries returned. Everything readable is indexed, including
+tool output, field names, identifiers, numbers and whole digests. Encoded
+images, ciphertext, PDFs and older revisions are not. To confirm that a phrase
+is absent, also run `exec rg -ilF -- 'text' agent-sessions history`. Native
+files keep JSON escapes, so use a fragment without line breaks or quotes there.
+Verify the pinned record before concluding a phrase was present or absent.
 
-Counts describe matching main files. Sometimes a prompt or rendering is all
-that survives. Use `list` or `exec` for attachments, sidecars, older revisions
-and companion files outside search. A prompt alone establishes a request.
+Counts describe matching files, not sessions. A session can match in its main
+file and again in saved output under `outputs`, `tool-results` or `attachments`.
+Sometimes a prompt or rendering is all that survives. Use `list` or `exec` for
+binary attachments, sidecars and older revisions. A prompt alone establishes a request.
 
 For chronology, the date in a path describes when a session started. A
 request may arrive months later. Locate the original message, confirm its

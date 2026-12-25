@@ -573,6 +573,13 @@ grew from 11.6 to 46.6 GiB used in eleven days
 ([observations](../plans/0013-local-agent-archive.md#production-observations-through-december-25)).
 Ranking at full size remains unverified.
 
+The next release, qualified on staging and not yet deployed, passes native
+files through a [text filter](../../backup/searchable_text.py). It indexes every
+distinct name and value once per file and leaves out only encoded images and
+ciphertext. It also indexes saved output and text attachments, packs each
+segment before publishing it and adds an operator `--rebuild`
+([evidence](../research/2026-12-25-archive-index-growth.md#step-1-on-staging)).
+
 The Drive receiver and experimental direct writer publish the latest pins before
 [automatic maintenance](../../backup/index_maintenance.py).
 The initial policy triggers at eight segments or one hidden base location

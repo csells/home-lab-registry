@@ -691,6 +691,43 @@ A successful capture or index update gives no assurance of off-host recovery.
 Keep the old production checkpoint, reader and backup chain independently
 recoverable during migration.
 
+#### What the index contains
+
+Everything readable is searchable: messages, tool calls and output, field
+names, identifiers, numbers, times and whole digests. The
+[text filter](searchable_text.py) indexes each distinct value once per file,
+so a replayed history costs nothing and history seen only in a replay is still
+found. It leaves out only encoded images and ciphertext, which it recognizes by
+content and never by field name. JSON inside a string is decoded. A short
+value follows its name, so the phrase `"exit_code 137"` matches. A file the
+filter cannot parse is indexed as plain text.
+
+Full output and received files saved beside a session are indexed too:
+`outputs`, `tool-results` and `attachments`, when they hold text. PDF files,
+images, renderings of an indexed session and older revisions are not. Use
+`exec rg` on the native files for those.
+
+The filter runs from the installed release for every new segment. It does not
+depend on the restored or installed Recoll configuration. Its last term in each
+file proves that the text reached the index. A build missing that term in any
+file fails and leaves the published index in place. Each segment is packed
+with `xapian-compact` before it is published.
+
+After installing a release that changes these rules, set `segment_flush_mb` to
+512 in the receiver configuration and rebuild on the writer. The rebuild used
+about 4 GB of RAM and 26 minutes on staging:
+
+```sh
+sudo -u WRITER python3 -B receive_search_receipt.py CONFIG --rebuild
+```
+
+Searches continue on the old index until one SQLite commit switches to the
+new one. Deliveries wait for the writer lock. Consolidation then replaces the
+old base without copying it. A killed rebuild leaves the old index published
+or is finished by the next delivery. Allow space beside the existing index
+for the new one twice over, once before packing and once after. Take
+an index checkpoint before a rebuild and another after it.
+
 #### Smaller index writes in staging
 
 Install the matching reader, writer, [maintenance module](index_maintenance.py)

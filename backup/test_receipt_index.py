@@ -34,7 +34,19 @@ class ReceiptIndexTests(unittest.TestCase):
         native = dict(path=base + ".jsonl", member="/original/session.jsonl", bytes=10, stamp="1", snapshot="1")
         tool = dict(path=path, member=member, bytes=20, stamp="2", snapshot="2")
         self.assertCountEqual(select_latest([native, tool]), [native, tool])
-        self.assertEqual(list(search_members([native, tool])), [native])
+        self.assertCountEqual(search_members([native, tool]), [native, tool])
+        prompt = dict(native, path="/mac/claude-code/unknown-start/" + identity + "/current/prompt-history.jsonl",
+                      member="/.session-search/claude-prompts/A/hash/history.jsonl")
+        self.assertIn(prompt, search_members([prompt, tool]))
+
+    def test_saved_output_is_searchable_without_an_extension(self):
+        base = "/mac/bb/2026-12-01/thr_A/current/"
+        def row(leaf, **extra):
+            return dict(dict(path=base + leaf, member="/capture/bb-current/thr_A/" + leaf, bytes=10,
+                             stamp="1", snapshot="1"), **extra)
+        kept = [row("events.json"), row("outputs/evt_a"), row("attachments/note.md")]
+        self.assertCountEqual(search_members([*kept, row("LICENSE"), row("attachments/x.png"),
+                                              row("outputs/evt_b", bytes=0)]), kept)
 
     def test_codex_projection_and_native_singleton_survive_in_either_order(self):
         identity = "12345678-1234-1234-1234-123456789abc"
