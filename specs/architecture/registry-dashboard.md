@@ -217,6 +217,11 @@ console, a badge beside the phase: `Console` while granted, otherwise
 for a Debian lease, a released CachyOS console lease and macOS Xcode leases.
 [Lease cards](../../dashboard/frontend/lease-view.tsx)
 
+Its **Held capacity** view shows each pool host's free thin storage, overdue
+leases, guests outside the pools and leases larger than their use. The
+[dashboard](../../dashboard/rust/src/held.rs) adds each outside guest's owner
+from the registry to the allocator's report. The view changes nothing.
+
 Persistent services and disposable development have different lifecycles. Service
 source changes require an isolated staging VM and explicit promotion approval;
 promotion includes verified cleanup of dedicated staging resources. Existing

@@ -1,6 +1,6 @@
 # Inventory coverage and change delivery
 
-Status: active, reconciled 2026-12-12 UTC. Its delivered design (catalog
+Status: active, reconciled 2026-12-24. Its delivered design (catalog
 change feed, event-assisted guest delivery, hardware observations, native
 deployment sync and runtime publishers) is recorded in the
 [registry and dashboard architecture](../architecture/registry-dashboard.md#native-inventory-and-deployment-evidence).
@@ -18,7 +18,9 @@ it is enrolled, archive the plan. It extends archived
   staging has ended and its staging enrollment was removed. The candidate
   ships in a platform release after its own review; the team that operates
   the per-user service then binds its production record and confirms a fresh
-  `present` observation when it next deploys.
+  `present` observation when it next deploys. On 2026-12-24 the candidate was
+  still one unpublished commit outside `main`. It merges with `main` without
+  conflicts, but it has not been rebuilt or tested on the current release.
 
 ## Continuing rule
 

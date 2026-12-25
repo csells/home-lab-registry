@@ -58,7 +58,7 @@ Restore the application's backup and verify integrations, automations, radio/USB
 
 ## Operate the host and guests
 
-Keep application services and build runtimes in guests. Reserve host and persistent-service resources before admitting disposable work; read each machine's headroom policy from its registry record rather than assuming a universal Proxmox minimum. Recheck configured guest RAM as well as available RAM, disk allocation and real consumption. Keep explicit free-space headroom and bound temporary transcode/download usage.
+Keep application services and build runtimes in guests. Admit disposable work against what the host can physically supply, with no reserve held back. Recheck configured guest RAM as well as available RAM, disk allocation and real consumption. Bound temporary transcode/download usage, because a full thin pool stalls every guest on it.
 
 Use stable host addressing and deliberate guest addressing. Record a missing DHCP reservation as a gap; assigning a currently leased address statically does not reserve it in the router. Protect administration with LAN/private authenticated access and least-privilege credentials. Finalize identity/addressing before considering clustering. A cluster adds quorum obligations; it does not create backups or make a GPU-bound service freely migratable. [Cluster guidance](https://github.com/proxmox/pve-docs/blob/master/pvecm.adoc)
 

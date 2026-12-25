@@ -12,9 +12,8 @@ the public repository and this index.
 | Plan | Current state |
 | --- | --- |
 | [0005 Inventory coverage and change delivery](0005-inventory-coverage-and-change-delivery.md) | One closing item: enroll the user-service publisher, whose candidate passed staging. |
-| [0013 Local agent archive](0013-local-agent-archive.md) | Production serves ranked native files from compressed storage. Follow the next daily receipt, storage growth, recovery and outstanding producer coverage. |
-| [0014 Pool images for every test VM](0014-pool-recipes-for-every-test-vm.md) | Open: moving hand-made test guests into pools and the NVMe move. The shipped design is in the architecture. |
-| [0015 Leases on demand](0015-leases-on-demand.md) | Production admits by physical capacity without floors or quotas, with long-lived task access. Open: sized Mac leases, image-import edge cases and a pinned compiler. |
+| [0013 Local agent archive](0013-local-agent-archive.md) | Production serves ranked native files from compressed storage. Seven daily receipts applied since. Open: index growth and write cost, alert and rollback checks, and producer coverage. |
+| [0014 Pool images for every test VM](0014-pool-recipes-for-every-test-vm.md) | Open: moving hand-made test guests into pools, the NVMe move, and plan 0015's remainder: sized Mac leases, image-import edge cases and a pinned compiler. |
 
 ## Archived
 
@@ -29,3 +28,4 @@ the public repository and this index.
 | [0009 Production platform verification](archive/0009-production-platform-verification.md) | Verified the combined releases through `4c6b4959` in production, retired the old pool and primary slot, and added the replacement pool. Its NVMe move went to plan 0014. |
 | [0010 Service secret management in OpenBao](archive/0010-service-secret-management.md) | Agents delete and purge their secrets in production, workload sign-ins enroll and retire without root, and the skill client is installed. The owner dropped co-editing and per-service ownership mapping on 2026-12-12; the plan keeps their text. |
 | [0011 Cumulative agent session files](archive/0011-cumulative-agent-session-files.md) | Shipped the production Recoll index, unattended daily receipts, pinned Drive reads and an encrypted baseline restore without rebuilding. Plan 0013 superseded its serving design and carries its open checks. |
+| [0015 Leases on demand](archive/0015-leases-on-demand.md) | Production admits by physical capacity without floors or quotas, with task access of 30 days to a year, early release, growth of held leases, the held-capacity view and a pool fullness notification. Plan 0014 carries its remainder. |

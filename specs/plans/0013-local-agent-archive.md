@@ -1,6 +1,8 @@
 # Local agent archive
 
-Status: active follow-up after production release `78151bc`, 2026-12-14 UTC.
+Status: active, reconciled 2026-12-25 UTC. Production release `78151bc`
+has run since 2026-12-14 UTC, with
+[seven daily receipts applied](#production-observations-through-december-25).
 The [production evidence](../research/2026-12-14-archive-release.md) and
 [architecture](../architecture/current.md#agent-conversation-archive)
 describe the local production reader and its encrypted recovery path.
@@ -118,13 +120,51 @@ experiments. They are superseded as production requirements.
 
 ### Production follow-up
 
-- [ ] Check the next new daily receipt on the permanent volumes. Measure
+- [x] Check the next new daily receipt on the permanent volumes. Measure
   data growth and index regrowth, verify the new pins and confirm a
   quiet repeat. Preserve the last working rollback configuration.
+  See the [observations](#production-observations-through-december-25).
+- [ ] Bring index growth and write cost under control before the index
+  volume fills. The observations below give the numbers.
 - [ ] Check automatic alert delivery and recovery during a real incident,
   including mailbox visibility. Staging proved delivery outside Inbox.
+  A real incident on December 24 cleared without a manual retry. Whether
+  its message reached the mailbox was not checked.
 - [ ] Exercise a paired writer and reader rollback with intervening receipts
   on isolated infrastructure before retiring the previous configuration.
+
+### Production observations through December 25
+
+Read on 2026-12-25 UTC from the applied receipts, the two volumes, the
+service record and the operator client. Dates are the capture date in the
+controller's time zone. Index writes come from the receiver's block count.
+
+| Receipt | Added | Repacked | Index time | Index writes |
+| --- | ---: | ---: | ---: | ---: |
+| December 14 | 2.7 GB | 0 | 6 min | 60 GB |
+| December 15 | 3.2 GB | 0.3 GB | 9 min | 84 GB |
+| December 19 | 6.8 GB | 0.3 GB | 58 min | 271 GB |
+| December 20 | 5.4 GB | 2.4 GB | 41 min | 215 GB |
+| December 21 | 8.0 GB | 0.7 GB | 118 min | 348 GB |
+| December 22 | 7.4 GB | 1.8 GB | 90 min | 315 GB |
+| December 23 | 3.4 GB | 6.0 GB | 78 min | 338 GB |
+
+- Indexed files grew from 6,565 to 7,381. The December 24 receipt was still
+  being indexed at the time of the check.
+- No receipt was applied for December 16, 17 or 18. The cause is not established.
+- The data volume went from 15.2 to 35.3 GiB used, with 14.3 GiB available.
+  The index volume went from 11.6 to 46.6 GiB used, with 7.2 GiB available
+  while the December 24 segment was being built. Three segments and 27 hidden
+  base locations are far below both maintenance triggers, so nothing has
+  been consolidated.
+- Files from sessions of December 18 and 19 were found by search and read
+  back by pin with matching sizes and digests.
+- After the December 23 receipt, later deliveries on December 24 succeeded
+  with the same applied snapshot and nothing pending.
+- On December 24 the archive guest came back from a restart on another
+  address and lost its delivery route. After the address was reserved and
+  restored, the scheduled delivery and freshness check succeeded unattended.
+  That day's midnight index checkpoint failed and had not yet been repeated.
 
 ### Further qualification
 
@@ -194,6 +234,9 @@ design. Its collection, history, identity and coverage requirements still
 apply. The archived plan keeps the evidence gathered for each item.
 
 - [ ] Confirm a naturally missed production delivery once one occurs.
+  Deliveries resumed unattended after the December 24 outage, but no new
+  receipt was waiting then. December 16 to 18 have no receipt; establish
+  whether those days were captured and are covered by the December 19 one.
 - [ ] Verify actual worker turns when the source begins recording them.
 - [ ] Retain historical T3 evidence. A new T3 exchange or attachment can only
   be qualified if a live successor is enrolled. Verify new non-default profiles

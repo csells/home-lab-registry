@@ -1,7 +1,10 @@
 # Leases on demand
 
-Status: active. Planned 2026-12-13, in production since 2026-12-24. Extends
-[plan 0014](0014-pool-recipes-for-every-test-vm.md).
+Status: finished with a remainder, reconciled 2026-12-24. Planned 2026-12-13, in
+production since 2026-12-24 as release `68790f1c`. The design is in the
+[environment allocator architecture](../../architecture/current.md#environment-allocator).
+The open items moved to
+[plan 0014](../0014-pool-recipes-for-every-test-vm.md#carried-from-archived-plans).
 
 ## Decision
 
@@ -66,7 +69,7 @@ a 40 GiB lease on each pool host were acquired, reached over SSH, renewed and
 released, with guests and volumes gone; 300 GiB was refused with physical
 numbers. The staging environment was removed.
 
-## Open
+## Open at archive, carried to plan 0014
 
 - [ ] Qualify sized Mac leases (capacity protocol version 2), still one at a time.
 - [ ] Skip an image template with an incomplete clone grant instead of failing the

@@ -217,11 +217,26 @@ request may ask for up to the host's hardware threads. There are no storage or
 memory floors, vCPU shares, or custom-image quotas. The older floor and quota
 settings stay in the private configuration for rollback and are ignored. A refusal
 names each host's free and requested amounts. Simultaneous requests for the
-same space admit exactly one.
+same space admit exactly one. Tests in
+[`proxmox_dynamic.rs`](../../allocator/rust/src/proxmox_dynamic.rs) cover this,
+including `thin_storage_admits_against_physical_use_not_provisioned_size` and
+`no_legacy_floor_and_one_byte_short_is_refused`.
 
 Pools are therefore overcommitted by design, and a full pool stalls the guests on
 it. A scheduled read-only check outside the platform notifies the owner when a
 pool's data or metadata reaches 85, 90 or 95 percent, or cannot be read.
+The [held-capacity report](../../allocator/rust/src/held.rs) shows what could be
+freed: overdue leases, guests outside the pools and leases using at most a
+quarter of their memory. It only observes.
+
+The Mac serves one lease at a time, an owner decision of 2026-12-24, in a fixed
+shape. Known limits: one image template with an incomplete clone grant fails its
+pool's whole image listing; the controller starts, and would write images to its
+system disk, when the image store's filesystem is missing; and no compiler is
+pinned, so a commit can build to different release IDs.
+[Plan 0014](../plans/0014-pool-recipes-for-every-test-vm.md#carried-from-archived-plans)
+tracks them.
+
 Capacity reservations exist but production configures
 no reservation credential: the owner decided on 2026-12-06 to issue one only
 when a workflow needs it, and staging verified reservations by pool name. This replaced, on 2026-12-06, single-guest dynamic slots
@@ -282,17 +297,15 @@ template's ID, name, UUID, volume, disk size and marker.
 
 Only the registering principal may use an image; anyone else gets
 `unknown_image`, the same answer as for a missing name. Owners who register the
-same digest share its template and file. The controller's `images` settings
-bound one file (`max_image_bytes`), one owner's stored bytes
-(`max_owner_bytes`) and active images (`max_owner_images`), and the whole store
-(`max_store_bytes`); each pool's `templates` count bounds active digests across
-owners. A refusal gives the numbers, and a shared digest counts against each
-owner. Templates occupy host storage that admission counts as used. Retiring an
+same digest share its template and file. Stored files are bounded by the image
+store's free space, and each pool's `templates` count bounds active digests
+across owners (`register_image` in `allocator/rust/src/controller/image_registry.rs`). The
+per-owner and store quotas were removed in release `68790f1c`. Templates occupy host storage that admission counts as used. Retiring an
 image (`lab-lease image retire`) refuses new leases at once; running leases
 keep their guests. Collection then removes the digest's templates and stored
 file once no active name or unreleased lease needs it, and the helper will not
-remove a template while a clone is in flight. A failed image keeps its error,
-counts against no quota and can be registered again.
+remove a template while a clone is in flight. A failed image keeps its error
+and can be registered again.
 
 An `ssh` image boots with SeaBIOS, runs cloud-init from the NoCloud seed on
 `ide2` and the QEMU guest agent with file read and write, has the user
@@ -349,7 +362,9 @@ owner polling; only the expiry discard depends on the lease's reclamation
 policy (`allocator/rust/tests/lifecycle_contract.rs`). A release requested
 before the guest is ready, or while its disk grows, is recorded at once
 (`release-scheduled`) and the sweep finishes it. Held and overdue leases can still
-grow their disks. Task access lasts 30 days by default and up to a year, like a
+grow their disks. A `running` review hold keeps a guest past its deadline until
+the hold ends (`a_lease_held_for_the_owners_review_outlives_its_deadline_until_the_hold_ends`
+in the same tests). Task access lasts 30 days by default and up to a year, like a
 lease, so credentials do not expire under running work. A release's shutdown
 falls back to a forced stop, and a failed stop task is judged by the guest's
 observed state (`LeasePhase::after_failed_stop`): a stopped guest is removed and
@@ -552,8 +567,11 @@ The [replay test](../../backup/test_segmented_index.py) checks that
 public pins through consolidation. A larger flush setting applies only
 to new segments in the installed staging writer. The [longer replay](../research/2026-12-12-local-archive.md#successive-updates-and-consolidation)
 measured repeated repacking and changes in top-ten order on subsets of
-real local captures. Full-size costs and ranking on permanent storage
-remain unverified.
+real local captures. On permanent storage each daily update since cutover
+wrote 60 to 348 GB of index for 3 to 9 GB of input, and the index volume
+grew from 11.6 to 46.6 GiB used in eleven days
+([observations](../plans/0013-local-agent-archive.md#production-observations-through-december-25)).
+Ranking at full size remains unverified.
 
 The Drive receiver and experimental direct writer publish the latest pins before
 [automatic maintenance](../../backup/index_maintenance.py).

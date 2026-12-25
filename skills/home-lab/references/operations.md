@@ -36,7 +36,7 @@ Use this path only for an authorized operation when a suitable allocator is unav
 
 Query machine records for validated templates and compatible hardware. Use a minimal maintained Linux cloud image for ordinary application tests; match the production OS when relevant. Size CPU, RAM and disk for the actual workload. Do not assume a small smoke-test template includes browsers, Docker, development tools or coding agents.
 
-Before cloning, check live guest allocations, available memory, storage consumption and registered reservations. Honor recorded host headroom and persistent-service constraints. If no allocator exists, serialize provisioning and explicitly track ownership and expiry; a lease written in a description is not automatic cleanup.
+Before cloning, check live guest allocations, available memory, storage consumption and registered reservations. Admit against what the host can physically supply, and honor persistent-service constraints. If no allocator exists, serialize provisioning and explicitly track ownership and expiry; a lease written in a description is not automatic cleanup.
 
 Choose an unused guest ID on the verified host. Use that machine's registered template ID, clone mode, access user and initialization instructions. Wait for initialization and guest-agent readiness, retrieve the guest address from the guest/hypervisor, then exercise the requested workload. Export logs and artifacts outside the guest before deleting it. Recheck exact host, guest ID, name and ownership before teardown; never delete a template, persistent guest or shared dependency as job cleanup.
 
