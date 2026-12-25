@@ -91,7 +91,10 @@ has removed. Count past runs from the service journal instead.
 `alert.json` on the other machine. `registry.curl` holds the registry URL, CA
 and reader token as [curl options](https://curl.se/docs/manpage.html#-K).
 `mail.json` holds `username` and `password`. Use an app password that can only
-send and only from that machine.
+send. Do not tie it to an address that can change, since the alerts would then
+stop silently. Make `alert.json` and the CA file readable to all, because the
+service runs under a temporary account. Keep the two credentials readable
+only by root.
 
 ```json
 {"registry_command": ["/usr/bin/curl", "-q", "--fail", "--silent", "--max-time", "30",
