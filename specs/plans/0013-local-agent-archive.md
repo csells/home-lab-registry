@@ -125,7 +125,9 @@ experiments. They are superseded as production requirements.
   quiet repeat. Preserve the last working rollback configuration.
   See the [observations](#production-observations-through-december-25).
 - [ ] Bring index growth and write cost under control before the index
-  volume fills. The observations below give the numbers.
+  volume fills. The [growth study](../research/2026-12-25-archive-index-growth.md)
+  found the causes. Clean the text before indexing and compact each segment
+  before publishing it. Then decide on Tantivy fed from appended tails.
 - [ ] Check automatic alert delivery and recovery during a real incident,
   including mailbox visibility. Staging proved delivery outside Inbox.
   A real incident on December 24 cleared without a manual retry. Whether
