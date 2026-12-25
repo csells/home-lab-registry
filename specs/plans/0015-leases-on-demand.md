@@ -43,6 +43,10 @@ limited to the owner. Nothing here opens a new external route.
 - [x] A `running` review hold keeps a lease past its deadline.
 - [x] **Held capacity** in the dashboard.
 - [x] A pool fullness notification at 85, 90 and 95 percent.
+- [x] The Apple worker runs the same-commit build. A real Mac lease was acquired,
+  reached over SSH, renewed and released. Its running-guest limit no longer
+  lets unrelated Linux guests block the slot; no such guest was running during
+  that check.
 
 Evidence. In 45 days of agent sessions the most common client failure was an
 expired task credential (about 130 sessions), followed by capacity refusals.
@@ -64,8 +68,6 @@ numbers. The staging environment was removed.
 
 ## Open
 
-- [ ] Replace the Apple worker with the same-commit build and verify a real Mac
-  lease. Stop counting unrelated Linux guests against the Mac's slot.
 - [ ] Qualify sized Mac leases (capacity protocol version 2), still one at a time.
 - [ ] Skip an image template with an incomplete clone grant instead of failing the
   pool's whole image listing, and say so when a controller stop interrupted an
