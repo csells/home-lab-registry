@@ -315,7 +315,7 @@ def capture_group(root: Path, output: Path, required: set[Path], optional: set[P
 def sqlite_source_copy(source: Path, scratch: Path | None = None, *, reserve=0):
     """Copy a stable SQLite file set without opening the source with SQLite."""
     with tempfile.TemporaryDirectory(dir=scratch, prefix="sqlite-source-") as directory:
-        output = Path(directory)
+        output = Path(directory).resolve()
         database = Path(source.name)
         journals = {Path(source.name + suffix) for suffix in ("-wal", "-journal")}
         _, _, deferred = capture_group(
@@ -330,16 +330,21 @@ def capture(root: Path, output: Path, rules: dict, previous: dict | None = None,
             prior_retention=None, retry=(), prior_mac=None) -> dict:
     mac = rules.get("mac_conversations", False)
     reserve = rules.get("minimum_free_bytes", 1024**3 if mac else 0)
+    if mac and rules.get("goose_databases"):
+        # Its sessions would move to another folder and look lost.
+        raise ValueError("The Mac scan finds Goose stores itself")
     if mac:
         import mac_conversations
         import session_tree
         history = session_tree.CLAUDE_HISTORY
         stores, profiles, issues, aliases, skipped, odd = mac_conversations.inventory(root, rules)
         # Keep this census independent of the broad legacy file selectors.
-        matched = set()
-        observed = discover_profiles(root, profiles, matched, set(), mac_conversations.secret)
+        matched, hidden = set(), set()
+        observed = discover_profiles(root, profiles, matched, set(), mac_conversations.secret, hidden)
     required, databases, coverage = discover(root, rules)
     if mac:
+        coverage["protected_files"] = sorted(set(coverage.get("protected_files", ()))
+                                             | {str(p.relative_to(root)) for p in hidden})
         coverage.setdefault("agent_profiles", []).extend(observed)
         required.update(matched)
     projection = rules.get("codex_projection_database")
@@ -363,7 +368,7 @@ def capture(root: Path, output: Path, rules: dict, previous: dict | None = None,
         report = coverage["mac_conversations"] = {
             "stores": {}, "issues": issues, "aliases": aliases, "rows": {},
             "rewritten": list(prior_mac.get("rewritten", [])), "skipped": skipped,
-            "unmatched": sorted(map(str, mac_conversations.unmatched(root, profiles, required) | (odd - required))),
+            "unmatched": sorted(map(str, mac_conversations.unmatched(root, profiles, required, issues) | (odd - required))),
             "reviewed": mac_conversations.validate_reviewed(rules.get("reviewed", {})),
         }
         if any(path.is_relative_to("goose/sessions") for path in required):
@@ -493,7 +498,7 @@ def capture(root: Path, output: Path, rules: dict, previous: dict | None = None,
             if name == history or name not in manifest["revisions"]:
                 continue
             session = session_tree.identify(matchers, name, session_tree.UNKNOWN_START)
-            if session is None and name not in prior_mac.get("streams", []):
+            if session is None and (name in changed or name not in prior_mac.get("streams", [])):
                 # An unchanged file is not sent again. Read its first record in
                 # place, or a renamed transcript would look like an unknown file.
                 try:
@@ -501,7 +506,7 @@ def capture(root: Path, output: Path, rules: dict, previous: dict | None = None,
                         name, (output if name in changed else root) / path, session_tree.UNKNOWN_START)
                 except FileNotFoundError:
                     pass
-            if session is None and name in prior_mac.get("streams", []):
+            if session is None and name not in changed and name in prior_mac.get("streams", []):
                 report["members"].append(name)
                 report["streams"].append(name)
                 continue
@@ -559,7 +564,7 @@ def capture(root: Path, output: Path, rules: dict, previous: dict | None = None,
         # Keep the previous digest if a store disappears and later returns.
         report["rows"] = baseline.get("rows", {}) | report["rows"]
         report["message_peaks"] = peaks
-        report["regressed"] = sorted(key for key, n in peaks.items() if counts.get(key, -1) < n)
+        report["regressed"] = sorted(f"{key} below {n}" for key, n in peaks.items() if counts.get(key, -1) < n)
     if projection is not None:
         if projection.as_posix() in manifest["sqlite_databases"]:
             from codex_projection import export
@@ -602,13 +607,23 @@ def required_reports(source):
     return required
 
 
+class Problem(str):
+    """A warning, with a mark for each item behind it. A new gap can be told
+    from a known one without its private path leaving the archive."""
+
+    def __new__(cls, text, items=()):
+        self = super().__new__(cls, text)
+        self.marks = sorted({hashlib.sha256(f"{text.split(' ', 1)[0]}/{item}".encode()).hexdigest()[:12]
+                             for item in items or [text]})
+        return self
+
+
 def discovery_gaps(source, gaps):
-    """Count each kind and mark each item, so that a new gap can be told from
-    a known one without its private path leaving the archive."""
+    # Older reports hold a count where newer ones name each item.
+    gaps = {kind: items if isinstance(items, (list, dict)) else [str(items)] for kind, items in gaps.items()}
     counts = ", ".join(f"{kind} {len(items)}" for kind, items in sorted(gaps.items()))
-    marks = sorted({hashlib.sha256(f"{source}/{kind}/{item}".encode()).hexdigest()[:12]
-                    for kind, items in gaps.items() for item in items})
-    return f"{source} has unresolved conversation discovery gaps ({counts}) " + " ".join("#" + m for m in marks)
+    return Problem(f"{source} has unresolved conversation discovery gaps ({counts})",
+                   [f"{kind}/{item}" for kind, items in gaps.items() for item in items])
 
 
 def coverage_problems(source, manifest):
@@ -640,8 +655,10 @@ def coverage_problems(source, manifest):
             gaps["enrollment"] = ["missing"]
         if gaps:
             problems.append(discovery_gaps(name, gaps))
-    if any(profile["status"] in ("inaccessible", "symlink") for profile in coverage.get("agent_profiles", [])):
-        problems.append(f"{name} has inaccessible agent profiles")
+    closed = [profile["root"] for profile in coverage.get("agent_profiles", [])
+              if profile["status"] in ("inaccessible", "symlink")]
+    if closed:
+        problems.append(Problem(f"{name} has inaccessible agent profiles", closed))
     if any(not location["enrolled"] for location in coverage.get("gas_city_observe_paths", [])):
         problems.append(f"{name} has unenrolled Gas City transcript directories")
     if source.get("require_thread_census"):
@@ -654,7 +671,8 @@ def coverage_problems(source, manifest):
         if "server_provider_threads" not in coverage and "server_provider_threads" not in required:
             problems.append(f"{name} has no provider inventory")
         elif set(coverage.get("server_provider_threads", {})) != set(source["enrolled_provider_ids"]):
-            problems.append(f"{name} has unenrolled providers")
+            problems.append(Problem(f"{name} has unenrolled providers", [
+                f"provider/{p}" for p in set(coverage.get("server_provider_threads", {})) ^ set(source["enrolled_provider_ids"])]))
     retention = coverage.get("native_retention")
     if retention is not None:
         if not retention["journals"] and "native_retention" in required:
@@ -677,10 +695,10 @@ def coverage_problems(source, manifest):
     if partial:
         problems.append(f"{name} has {partial} incomplete worker journals")
     if manifest.get("deferred"):
-        problems.append(f"{name} has deferred inputs")
+        problems.append(Problem(f"{name} has deferred inputs", [f"deferred/{p}" for p in manifest["deferred"]]))
     if manifest.get("missing_attachments"):
         problems.append(f"{name} has {manifest['missing_attachments']} missing attachments")
-    return problems
+    return [p if isinstance(p, Problem) else Problem(p) for p in problems]
 
 
 def require_space(directory, reserve, additional=0):
@@ -835,7 +853,7 @@ def main() -> int:
         prior_retention = checkpoint.get("coverage", {}).get("native_retention")
     root = args.root.resolve(strict=True)
     with tempfile.TemporaryDirectory() as directory:
-        output = Path(directory)
+        output = Path(directory).resolve()
         reserve = rules.get("minimum_free_bytes", 1024**3 if rules.get("mac_conversations") else 0)
         if rules.get("mac_conversations") and not reserve:
             raise ValueError("A positive producer reserve is required")

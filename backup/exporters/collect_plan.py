@@ -323,7 +323,8 @@ def check(config: dict, staging: Path, max_age_hours: int) -> None:
             manifest = json.loads(payload)
             problems.extend(session_files.coverage_problems(source, manifest))
     if problems:
-        raise RuntimeError(", ".join(problems))
+        marks = sorted({mark for p in problems for mark in getattr(p, "marks", ())})
+        raise RuntimeError(" ".join([", ".join(problems), *("#" + mark for mark in marks)]))
     if in_progress:
         print("Archive attempt in progress")
         return

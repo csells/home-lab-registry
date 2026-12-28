@@ -355,8 +355,36 @@ class CaptureTests(unittest.TestCase):
         for name in ("oauth_creds.json", "google_accounts.json", "api_key.json", "id_ed25519", ".netrc",
                      "cookies.sqlite", ".env.local", "server.pem"):
             self.assertTrue(mac_conversations.secret(name), name)
-        for name in ("-Users-x-token-service", "auth.md", "token-usage.txt", "backup", "-Users-x-secrets"):
+        for name in ("auth.toml", "auth-profiles.json", "auth.json.bak", ".credentials.json.backup", ".git-credentials",
+                     "access_token", "secrets.env", "tokens.txt", "passwords.csv", "Cookies"):
+            self.assertTrue(mac_conversations.secret(name), name)
+        for name in ("-Users-x-token-service", "auth.md", "token-usage.txt", "backup", "-Users-x-my-secrets", "authors.json"):
             self.assertFalse(mac_conversations.secret(name), name)
+
+    def test_transcript_that_loses_its_first_record_is_unclassified(self):
+        name = "evidence/run.jsonl"
+        (self.root / name).parent.mkdir()
+        record = json.dumps(dict(type="thread.started", thread_id="00000000-0000-4000-8000-000000000001"))
+        head, prior = {}, None
+        for step, content in enumerate((record, record, "", "{}", record)):
+            (self.root / name).write_text(content)
+            (self.root / str(step)).mkdir()
+            head = session_files.capture(self.root, self.root / str(step), dict(mac_conversations=True, file_globs=[name]),
+                                         head.get("revisions"), prior_mac=prior)
+            prior = head["coverage"]["mac_conversations"]
+            found = content == record
+            self.assertEqual((prior["streams"], prior["unclassified"]), ([name], []) if found else ([], [name]))
+
+    def test_every_warning_carries_marks_and_counts_are_accepted(self):
+        def marks(**manifest):
+            manifest = {"coverage": {}, **manifest}
+            return {m for p in session_files.coverage_problems(dict(id="n"), manifest) for m in p.marks}
+        self.assertEqual(len(marks(coverage=dict(orphan_events=3))), 1)
+        one, two = marks(deferred=["a"]), marks(deferred=["a", "b"])
+        self.assertTrue(one < two)
+        closed = [dict(agent="codex", root=r, status="inaccessible") for r in ("x", "y")]
+        self.assertEqual(len(marks(coverage=dict(agent_profiles=closed))), 2)
+        self.assertNotEqual(marks(missing_attachments=1), marks(missing_attachments=2))
 
     def test_reviewed_losses_clear_without_hiding_the_next(self):
         folder = self.root / ".claude/projects/p"
@@ -398,7 +426,7 @@ class CaptureTests(unittest.TestCase):
         self.assertEqual(scan("reviewed"), [])
         files[1].unlink()
         self.assertIn("(lost_members 1)", scan("next")[0])
-        self.assertNotIn(first.split("#")[1], scan("still")[0])
+        self.assertFalse(set(first.marks) & set(scan("still")[0].marks))
         rules["reviewed"]["lost_members"].append(str(files[1].relative_to(self.root)))
         # Keep the first inode occupied so that the replacement cannot reuse it.
         (self.root / store).rename(self.root / "retired.db")
@@ -406,7 +434,8 @@ class CaptureTests(unittest.TestCase):
         self.assertIn("issues 1", scan("replaced")[0])
         rules["expected_mac"]["stores"][store] = pin
         self.assertEqual(scan("enrolled"), [])
-        for reviewed in (dict(lost_members=[".claude/*"]), dict(unclassified=["**/*"]), dict(other=[])):
+        for reviewed in (dict(lost_members=[".claude/*"]), dict(unclassified=["**/*"]), dict(unclassified=["*.json*"]),
+                         dict(unclassified=["*l"]), dict(other=[])):
             with self.assertRaises(ValueError):
                 mac_conversations.validate_reviewed(reviewed)
 

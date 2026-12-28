@@ -54,9 +54,15 @@ PROFILES = {
 # Directories that hold the sessions of each producer, relative to its root.
 SESSION_DIRS = {"codex": ("sessions", "archived_sessions"), "claude-code": ("projects",), "pi": ("sessions",),
                 "pi-bridge": (".",), "spork": (".",), "copilot": ("session-state",), "gemini": ("tmp",),
-                "continue": ("sessions",)}
+                "continue": ("sessions",), "vscode-chat": ("workspaceStorage", "globalStorage")}
+# These producers keep other data beside their transcripts.
+TRANSCRIPT_FOLDERS = {"gemini": {"chats"}, "vscode-chat": {"chatSessions", "emptyWindowChatSessions",
+                                                           "transferredChatSessions"}}
 TRANSCRIPT = re.compile(r"\.(jsonl|ndjson|json)(\.(zst|gz|br|xz))?$", re.I)
 SIDECARS = ("sessions-index.json", "*.meta.json")
+
+
+SECRET_WORDS = r"credentials?|creds?|secrets?|tokens?|passwords?|cookies?|api[-_]?keys?|oauth"
 
 
 def secret(name):
@@ -64,11 +70,12 @@ def secret(name):
     lower = name.casefold()
     return bool(
         lower in {".ssh", ".aws", ".gnupg", ".netrc", ".npmrc", ".pypirc", "keychains", "credentials", "secrets",
-                  "auth.json", "settings.json", "google_accounts.json", "apikey.txt", "api_key.txt"}
+                  "settings.json", "google_accounts.json", "hosts.yml"}
         or lower.startswith(".env") or lower.endswith((".pem", ".p12", ".pfx", ".key", ".keychain-db"))
         or re.fullmatch(r"id_(rsa|dsa|ecdsa|ed25519)(\.pub)?", lower)
-        or re.search(r"(^|[-_.])(credentials?|creds?|secrets?|tokens?|passwords?|cookies?|api[-_]?keys?|oauth)"
-                     r"([-_.].*)?\.(json|ya?ml|toml|ini|db|sqlite3?)$", lower))
+        or re.fullmatch(rf"\.?([a-z]+[-_])?({SECRET_WORDS})(\.(txt|csv|env))?", lower)
+        or re.search(rf"(^|[-_.])({SECRET_WORDS}|auth)([-_.].*)?"
+                     r"\.(json|ya?ml|toml|ini|cfg|conf|env|db|sqlite3?|bak|backup|old|orig)$", lower))
 
 
 def protected(name):
@@ -94,7 +101,7 @@ def candidates(root, pattern, issues, links, skipped):
             try:
                 if part == "*":
                     with os.scandir(parent) as entries:
-                        children = [parent / e.name for e in entries if not secret(e.name)]
+                        children = [parent / e.name for e in entries]
                 else:
                     children = [parent / part]
                 for path in children:
@@ -118,10 +125,11 @@ def candidates(root, pattern, issues, links, skipped):
 
 def inventory(root, rules):
     issues, stores, profiles, links = set(), set(), [], set()
-    profile_links, skipped, folders, odd = set(), set(), set(), set()
+    skipped, folders, odd = set(), set(), set()
+    profile_links = {agent: set() for agent in PROFILES}
     for agent, patterns in PROFILES.items():
         for pattern in patterns:
-            for directory in candidates(root, pattern, issues, profile_links, skipped):
+            for directory in candidates(root, pattern, issues, profile_links[agent], skipped):
                 profiles.append(dict(agent=agent, root=str(directory.relative_to(root)),
                                      literal_root=True, files=list(FILES[agent])))
     roots = list(ROOTS)
@@ -164,25 +172,31 @@ def inventory(root, rules):
         else:
             issues.add(str(link.relative_to(root)))
     # A store beside a linked profile does not account for the profile's sessions.
-    captured = {root / profile["root"] for profile in profiles}
-    for link in sorted(profile_links):
-        target = Path(os.path.abspath(link.parent / os.readlink(link)))
-        (aliases.append if target in captured else issues.add)(str(link.relative_to(root)))
+    for agent, linked in profile_links.items():
+        captured = {root / profile["root"] for profile in profiles if profile["agent"] == agent}
+        for link in sorted(linked):
+            target = Path(os.path.abspath(link.parent / os.readlink(link)))
+            (aliases.append if target in captured else issues.add)(str(link.relative_to(root)))
     return stores, profiles, sorted(issues), sorted(set(aliases)), sorted(str(p.relative_to(root)) for p in skipped), odd
 
 
-def unmatched(root, profiles, known):
+def unmatched(root, profiles, known, issues):
     """Transcript-like files in a session directory that no rule selects."""
     found = set()
+
+    def unreadable(error):
+        if not isinstance(error, FileNotFoundError):
+            issues.append(str(Path(error.filename).relative_to(root)))
+
     for profile in profiles:
         for folder in SESSION_DIRS.get(profile["agent"], ()):
-            for parent, directories, names in os.walk(root / profile["root"] / folder):
-                directories[:] = [name for name in directories if not secret(name)]
-                if profile["agent"] == "gemini" and Path(parent).name != "chats":
+            holders = TRANSCRIPT_FOLDERS.get(profile["agent"])
+            for parent, _, names in os.walk(root / profile["root"] / folder, onerror=unreadable):
+                if holders and not holders & set(Path(parent).relative_to(root).parts):
                     continue
                 for name in names:
                     relative = (Path(parent) / name).relative_to(root)
-                    if (TRANSCRIPT.search(name) and relative not in known and not secret(name)
+                    if (TRANSCRIPT.search(name) and relative not in known
                             and not any(fnmatchcase(name, pattern) for pattern in SIDECARS)):
                         found.add(relative)
     return found
@@ -200,8 +214,12 @@ def validate_reviewed(reviewed):
     # A wildcard here would also accept a loss nobody has looked at.
     if any(c in name for kind in EXACT for name in reviewed.get(kind, []) for c in "*?["):
         raise ValueError("Name each reviewed loss exactly")
-    if any(not name.strip("*?/[]") for kind in PATTERNS for name in reviewed.get(kind, [])):
-        raise ValueError("Unbounded reviewed pattern")
+    # Each pattern names at least one folder, or one exact file.
+    for name in (name for kind in PATTERNS for name in reviewed.get(kind, [])):
+        parts = Path(name).parts
+        literal = [part for part in parts if not any(c in part for c in "*?[")]
+        if not literal or (literal == [parts[-1]] and len(parts) > 1):
+            raise ValueError("Unbounded reviewed pattern")
     return reviewed
 
 

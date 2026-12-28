@@ -18,6 +18,7 @@ from pathlib import Path, PurePosixPath
 
 from archive_status import legacy_unknowns
 from exporters.mac_conversations import accepted
+from exporters.session_tree import UNKNOWN_START, identify, matchers
 from archive_index import FOLDED, HEX, REPO, segments
 import index_maintenance
 from local_archive import publish, retire_generations
@@ -138,7 +139,9 @@ def register_sources(work, destination, root, cap, sid, pin, stamp, profiles, ca
                 raise ValueError("Unpinned conversation member")
             if inventory is not None:
                 member = absolute(str(root / source / name))
-                inventory[member] = digest, name in expected_streams
+                session = identify(matchers(profile or {}, description["kind"]), name, UNKNOWN_START)
+                inventory[member] = (digest, name in expected_streams, name,
+                                     (profile or {}).get("machine"), session and session[:2])
         # Raw database groups are intentionally held by restic, independently
         # of any conversation projection indexed from the same checkpoint.
         raw = {db + suffix for db in manifest.get("sqlite_databases", [])
@@ -167,6 +170,7 @@ def register_sources(work, destination, root, cap, sid, pin, stamp, profiles, ca
             # status. Empty deltas and vanished inputs cannot clear a warning.
             unresolved = set(unknown.get(source, []))
             known = [*(reviewed or {}).get(source, []), *mac.get("reviewed", {}).get("unclassified", [])]
+            unresolved -= {hashlib.sha256(name.encode()).hexdigest() for name in known}
             for name in changed:
                 token = hashlib.sha256(name.encode()).hexdigest()
                 if name in unmapped and not accepted(name, known):
@@ -184,19 +188,29 @@ def register_sources(work, destination, root, cap, sid, pin, stamp, profiles, ca
 EMPTY_PIN = hashlib.sha256(b"").hexdigest()
 
 
-def reconcile(dbpath, library, inventory, root=None):
+def same_conversation(path, member, origin):
+    """The archive path must name the same machine, agent and session."""
+    name, machine, session = origin
+    parts = path.strip("/").split("/")
+    if len(parts) < 4 or parts[0] != machine or "versions" in parts[4:5] or not member.endswith("/" + name):
+        return False
+    return session is None or (parts[1], Path(parts[3]).stem if len(parts) == 4 else parts[3]) == tuple(session)
+
+
+def reconcile(dbpath, library, inventory):
     """Check every declared member, including deltas reusing older observations.
 
     The first captures were imported from other directories. Match those on
-    the producer's own file name together with the exact content pin.
+    the machine and session together with the producer's own file name and the
+    exact content pin.
     """
     if not inventory:
         return
     unresolved = set(inventory)
     imported = {}
-    for member, (pin, _) in inventory.items() if root else ():
-        name = PurePosixPath(member).relative_to(root).parts[1:]
-        imported.setdefault((name[-1], pin), []).append(("/" + "/".join(name), member))
+    for member, (pin, _, *origin) in inventory.items():
+        if origin:
+            imported.setdefault((member.rsplit("/", 1)[-1], pin), []).append((origin, member))
     with closing(sqlite3.connect(dbpath.as_uri() + "?mode=ro", uri=True)) as db:
         rows = db.execute("""
             SELECT f.path, f.member, f.hash, s.hash
@@ -211,11 +225,11 @@ def reconcile(dbpath, library, inventory, root=None):
             elif pin != current:
                 continue
             if member not in inventory:
-                member = next((declared for name, declared in imported.get((member.rsplit("/", 1)[-1], pin), ())
-                               if declared in unresolved and member.endswith(name)), None)
+                member = next((declared for origin, declared in imported.get((member.rsplit("/", 1)[-1], pin), ())
+                               if declared in unresolved and same_conversation(path, member, origin)), None)
             if member not in unresolved:
                 continue
-            expected, primary = inventory[member]
+            expected, primary = inventory[member][:2]
             if expected != pin:
                 continue
             # Recoll has no posting for a zero-byte stream. Its verified
@@ -352,7 +366,7 @@ def apply(config, stream):
                                         segmented=True, flush_mb=config.get("segment_flush_mb"))
             else:
                 counts = publish_latest(dbpath, p / "config", mount)
-            reconcile(dbpath, library, inventory, root)
+            reconcile(dbpath, library, inventory)
             if any(shutil.disk_usage(path).free < reserve for path in (p, p / "config")):
                 raise OSError(errno.ENOSPC, "Archive publication below reserve")
             # An empty delta is not evidence that pre-migration omissions were
@@ -492,7 +506,11 @@ def health(config):
     if head.get("maintenance") == "failed" or (
             head.get("maintenance") == "running" and not state["writer_busy"]):
         problems.append("index maintenance failed or interrupted")
-    return dict(snapshot=head.get("snapshot"), problems=problems)
+    # The names stay here. Their marks tell the monitor when a new one appears.
+    pointer = work / "drive-index.json"
+    unknown = json.loads(pointer.read_bytes()).get("unknown_members", {}) if pointer.exists() else {}
+    return dict(snapshot=head.get("snapshot"), problems=problems,
+                marks=sorted({token[:12] for tokens in unknown.values() for token in tokens}))
 
 
 def main():

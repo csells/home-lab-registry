@@ -21,12 +21,12 @@ def encoded(value) -> str:
 
 def copy_asset(data, block, destination, captured, reserve):
     """Only a typed, direct child of the store's own attachment directory."""
-    from mac_conversations import excluded
+    from mac_conversations import secret
     name = block.get("path")
     if not isinstance(name, str) or not re.fullmatch(r"attachments/[A-Za-z0-9_-][A-Za-z0-9_.-]*", name):
         return False
     path = Path(name)
-    if excluded(path.name):
+    if secret(path.name):
         return False
     try:
         before = states(data, {path}, set())[path]
@@ -62,7 +62,7 @@ def export_message(folder: Path, row: sqlite3.Row, transcript: list[str], assets
             if copy_asset(data, block, folder / relative, captured, reserve):
                 transcript.append(f"[Attachment]({relative.as_posix()})")
             else:
-                issues.append("unresolved Goose attachment")
+                issues.append(f"unresolved Goose attachment {folder.name}/{relative.name}")
         elif kind == "toolResponse":
             relative = Path("outputs") / f"{message['id']}-{index}.json"
             (folder / relative).parent.mkdir(exist_ok=True)
@@ -134,8 +134,9 @@ def capture(db_path: Path, output: Path, prefix: Path, previous: dict, *, store=
                 if continuity:
                     current = continuity[0]
                     current["rows"][identity] = dict(count=count, sha256=ledger.hexdigest())
-                    if not intact and identity not in current["rewritten"]:
-                        current["rewritten"].append(identity)
+                    replaced = f"{identity} after {old['count']} {old['sha256'][:12]}" if old else None
+                    if not intact and replaced not in current["rewritten"]:
+                        current["rewritten"].append(replaced)
                 observed += count
                 metadata = dict(session)
                 if census is not None:
@@ -173,11 +174,13 @@ def capture(db_path: Path, output: Path, prefix: Path, previous: dict, *, store=
     if assets:
         directory = data / "attachments"
         try:
-            if directory.is_symlink() or {p.name for p in directory.iterdir()} != captured:
-                issues.append("unclassified Goose attachment directory")
+            present = {p.name for p in directory.iterdir()}
+            if directory.is_symlink():
+                issues.append(f"linked Goose attachment directory {store or prefix}")
+            issues.extend(f"unclassified Goose attachment {store or prefix} {name}" for name in sorted(present ^ captured))
         except FileNotFoundError:
             if captured:
-                issues.append("vanished Goose attachments")
+                issues.append(f"vanished Goose attachments {store or prefix}")
         except (PermissionError, NotADirectoryError):
-            issues.append("inaccessible Goose attachments")
+            issues.append(f"inaccessible Goose attachments {store or prefix}")
     return files, revisions, folders, len(sessions)

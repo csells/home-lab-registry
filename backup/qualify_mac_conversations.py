@@ -251,7 +251,9 @@ publish(library, work / "locations.db", work / "mount", managed=True)
         source["command"][1] = EXPORT / source["command"][1].name
     preflight = {str(p.relative_to(home)): [p.stat().st_dev, p.stat().st_ino]
                  for p in (initial, native / "goose/sessions/sessions.db")}
-    rules.update(mac_conversations=True, expected_mac=dict(profiles=[".claude"], stores=preflight))
+    rules.update(mac_conversations=True, expected_mac=dict(profiles=[".claude"], stores=preflight),
+                 reviewed=dict(skipped=[f".local/share/{name}/native/sub/data/sessions/sessions.db"
+                                        for name in ("warp", "staging", "test")]))
     policy.write_text(json.dumps(rules))
     sources[0]["required_coverage"] = ["mac_conversations"]
     sources[1].update(require_thread_census=True, expected_threads=["thr_one"],

@@ -46,14 +46,14 @@ def run(args: argparse.Namespace, *, transport=submission) -> int:
         if status == "active":
             # The committed snapshot passed its own check. Delivery can still
             # be broken, and activity must not clear an earlier incident.
-            problems = delivery_problems(args.delivery, args.staging) if args.delivery else set()
+            problems = delivery_problems(args.delivery, args.staging, details) if args.delivery else set()
             return notify(args, problems, transport, preserve=True, details=details) if problems else 0
         if args.delivery:
-            status = ({status} if status else set()) | delivery_problems(args.delivery, args.staging)
+            status = ({status} if status else set()) | delivery_problems(args.delivery, args.staging, details)
         return notify(args, status, transport, details=details)
 
 
-def delivery_problems(config, staging):
+def delivery_problems(config, staging, details=None):
     """A fresh backup can still be absent from the search library."""
     try:
         delivery = json.loads(config.read_bytes())
@@ -63,6 +63,8 @@ def delivery_problems(config, staging):
         snapshot = latest.read_text().strip()
         grace = delivery.get("delivery_grace_seconds", 0)
         problems = report["problems"]
+        if details is not None:
+            details.update(str(mark)[:12] for mark in report.get("marks", []))
         if (not re.fullmatch("[a-f0-9]{64}", snapshot) or type(grace) is not int or grace < 0
                 or not isinstance(problems, list) or not all(isinstance(p, str) for p in problems)):
             raise ValueError("Invalid archive delivery state")

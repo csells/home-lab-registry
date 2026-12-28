@@ -114,14 +114,18 @@ class ReceiptIndexTests(unittest.TestCase):
     def test_first_import_from_another_directory_satisfies_the_census(self):
         from receive_search_receipt import reconcile
         name = ".codex/sessions/rollout.jsonl"
-        root = Path("/srv/capture/current")
-        wanted = {f"{root}/mac/{name}": ("pin", True)}
-        for member, digest, posting, found in (
-                (f"/import/payload/laptop/{name}", "pin", "pin", True),
-                (f"/import/payload/laptop/{name}", "pin", "old", False),
-                (f"/import/payload/laptop/{name}", "old", "old", False),
-                ("/import/payload/laptop/.codex/other/rollout.jsonl", "pin", "pin", False)):
-            with self.subTest(member=member, digest=digest, posting=posting), tempfile.TemporaryDirectory() as tmp:
+        wanted = {f"/capture/mac/{name}": ("pin", True, name, "mac", ("codex", "id"))}
+        bare = {f"/capture/mac/{name}": ("pin", True)}
+        kept, single = "/mac/codex/2026-01-01/id/current/rollout.jsonl", "/mac/codex/2026-01-01/id.jsonl"
+        source = f"/import/payload/laptop/{name}"
+        for path_, member, digest, posting, found in (
+                (kept, source, "pin", "pin", True), (single, source, "pin", "pin", True),
+                (kept, source, "pin", "old", False), (kept, source, "old", "old", False),
+                (kept, "/import/payload/laptop/.codex/other/rollout.jsonl", "pin", "pin", False),
+                ("/mini/codex/2026-01-01/id.jsonl", source, "pin", "pin", False),
+                ("/mac/codex/2026-01-01/other.jsonl", source, "pin", "pin", False),
+                ("/mac/codex/2026-01-01/id/versions/pin/rollout.jsonl", source, "pin", "pin", False)):
+            with self.subTest(path=path_, member=member, digest=digest, posting=posting), tempfile.TemporaryDirectory() as tmp:
                 path = Path(tmp) / "db"
                 with closing(sqlite3.connect(path)) as db:
                     db.executescript("""
@@ -130,16 +134,16 @@ class ReceiptIndexTests(unittest.TestCase):
                         CREATE TABLE search_files(path,hash);
                         INSERT INTO publications VALUES('s',1);
                     """)
-                    db.execute("INSERT INTO files VALUES('/session',?,?,'s')", (member, digest))
-                    db.execute("INSERT INTO search_files VALUES('/session',?)", (posting,))
+                    db.execute("INSERT INTO files VALUES(?,?,?,'s')", (path_, member, digest))
+                    db.execute("INSERT INTO search_files VALUES(?,?)", (path_, posting))
                     db.commit()
                 if found:
-                    reconcile(path, None, wanted, root)
+                    reconcile(path, None, wanted)
                 else:
                     with self.assertRaises(ValueError):
-                        reconcile(path, None, wanted, root)
+                        reconcile(path, None, wanted)
                 with self.assertRaises(ValueError):
-                    reconcile(path, None, wanted)
+                    reconcile(path, None, bare)
 
     def test_later_import_of_the_same_bytes_keeps_the_earlier_name(self):
         from receive_search_receipt import reconcile
@@ -159,10 +163,10 @@ class ReceiptIndexTests(unittest.TestCase):
                     db.execute("INSERT INTO search_files VALUES('/session',?)", (later,))
                     db.commit()
                 if found:
-                    reconcile(path, None, wanted, Path("/capture"))
+                    reconcile(path, None, wanted)
                 else:
                     with self.assertRaises(ValueError):
-                        reconcile(path, None, wanted, Path("/capture"))
+                        reconcile(path, None, wanted)
 
     def test_reviewed_member_is_not_counted_as_unknown(self):
         from receive_search_receipt import register_sources
