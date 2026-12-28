@@ -69,7 +69,7 @@ def secret(name):
     """Credentials only. Project folders carry ordinary words such as auth or test."""
     lower = name.casefold()
     # A database journal or an unfinished replacement holds the same secrets.
-    base = re.sub(r"(-wal|-shm|-journal|~|[-_.](tmp|temp|swp|bak|backup|old|orig|new|copy)([-_.]\w+)*|\.\d+)+$", "", lower)
+    base = re.sub(r"(-wal|-shm|-journal|~|[-_.](tmp|temp|swp|bak|backup|old|orig|new|copy)[-_.\w]*|\.\d+)$", "", lower)
     if base != lower and secret(base):
         return True
     return bool(

@@ -8,6 +8,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import time
 import unittest
 from contextlib import closing, contextmanager, redirect_stdout
 from datetime import datetime, timedelta, timezone
@@ -386,6 +387,13 @@ class CaptureTests(unittest.TestCase):
         closed = [dict(agent="codex", root=r, status="inaccessible") for r in ("x", "y")]
         self.assertEqual(len(marks(coverage=dict(agent_profiles=closed))), 2)
         self.assertNotEqual(marks(missing_attachments=1), marks(missing_attachments=2))
+
+    def test_long_names_are_classified_in_linear_time(self):
+        # An ambiguous suffix pattern once took minutes on names like this.
+        for middle in ("_a" * 60, "_" * 200, ".1" * 90):
+            start = time.monotonic()
+            self.assertFalse(mac_conversations.secret(f"notes_new{middle} (1).txt"))
+            self.assertLess(time.monotonic() - start, 1)
 
     def test_bb_housekeeping_is_not_a_loss(self):
         from bb_event_ledger import Ledger

@@ -645,7 +645,7 @@ def coverage_problems(source, manifest):
     reviewed = source.get("reviewed", {})
     if set(reviewed) - {"missing_threads", "event_gaps", "missing_assets"}:
         raise ValueError("Invalid reviewed BB coverage list")
-    deleted = set(reviewed.get("missing_threads", ()))
+    deleted = set(reviewed.get("missing_threads", ())) - set(manifest.get("event_ledgers", {}))
     for metric in reviewed.keys() & gaps.keys():
         gaps[metric] = sorted(set(gaps[metric]) - set(reviewed[metric]))
     if "missing_assets" in gaps:

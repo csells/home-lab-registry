@@ -329,6 +329,7 @@ apply. The archived plan keeps the evidence gathered for each item.
   [reconstruction procedure](../../backup/README.md#drive-backed-delivery-and-reconstruction).
 - [ ] Discover provider profile overrides and new readable database stores on
   enrolled accounts. Report metadata-only and inaccessible stores separately.
+  [Plan 0016](0016-mac-conversation-coverage.md) covers the operator Mac.
 - [ ] Measure headroom for index growth and working files during real updates.
   Verify low-space alerts, including exhaustion during publication.
 - [x] Retire the dedicated review resources after production verification.

@@ -6,7 +6,8 @@ import json
 # BB prunes these itself once a later event settles or replaces them.
 REPLACED = {"provider/rateLimits/updated", "thread/tokenUsage/updated", "thread/contextWindowUsage/updated",
             "turn/diff/updated", "item/backgroundTask/progress"}
-SPOKEN = {"agentMessage", "userMessage", "reasoning"}
+TRIMMED = {"commandExecution", "delegation", "fileChange", "fileRead", "imageGeneration", "imageView",
+           "toolCall", "webFetch", "webSearch"}
 
 
 def transient(kind):
@@ -20,7 +21,7 @@ def lasting(kind, data):
         return None
     if kind.startswith("item/"):
         item = data.get("item") if isinstance(data, dict) else None
-        if kind == "item/started" or not isinstance(item, dict) or item.get("type") not in SPOKEN:
+        if kind == "item/started" or not isinstance(item, dict) or item.get("type") in TRIMMED:
             return None
     return data
 

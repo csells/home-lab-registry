@@ -180,7 +180,13 @@ provider IDs in read-only SQLite. Set `require_thread_census` to true on the
 controller source, populate `expected_threads` and `enrolled_provider_ids`
 and keep those lists out of public configuration. New threads remain eligible.
 Missing expected threads, unknown or absent providers, orphan events, prefix
-changes and missing assets raise coverage warnings. Set `expected_source_ids`
+changes and missing assets raise coverage warnings. BB itself prunes streamed
+chunks, usage readings and progress notes, and trims diffs, environment values
+and stored tool output. The prefix check therefore compares the presence and
+order of every other event, and the full content of messages and reasoning. A
+thread deleted from BB warns until it is listed under `reviewed` on the
+controller's BB source, by exact `missing_threads`, `event_gaps` or
+`missing_assets` entry. Its archived history is kept. Set `expected_source_ids`
 separately on both controller and receiver. Recheck against the live inventory
 immediately before any authorized migration.
 
