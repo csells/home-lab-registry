@@ -387,22 +387,32 @@ class CaptureTests(unittest.TestCase):
         self.assertEqual(len(marks(coverage=dict(agent_profiles=closed))), 2)
         self.assertNotEqual(marks(missing_attachments=1), marks(missing_attachments=2))
 
-    def test_replaced_bb_readings_are_not_a_loss(self):
+    def test_bb_housekeeping_is_not_a_loss(self):
         from bb_event_ledger import Ledger
+        def item(kind, **fields):
+            return {"item": {"type": kind, **fields}}
         def ledger(rows, previous=None):
             result = Ledger(previous)
-            for number, (identity, kind) in enumerate(rows, 1):
-                result.add(identity, number, kind, {"text": identity})
+            for seq, (kind, data) in rows:
+                result.add(str(seq), seq, kind, data)
             return result
-        said, chunk = ("a", "item/completed"), ("b", "item/agentMessage/delta")
-        usage, later = ("c", "thread/tokenUsage/updated"), ("d", "turn/completed")
-        first = ledger([said, chunk, usage]).receipt()
-        self.assertEqual((first["events"], first["durable"]["events"]), (3, 1))
-        self.assertTrue(ledger([said, later], first).continuous)
-        for rows in ([later], [("a2", "item/completed")], [chunk, usage], []):
-            self.assertFalse(ledger(rows, first).continuous, rows)
+        rows = list(enumerate([
+            ("item/completed", item("agentMessage", text="hello")), ("item/agentMessage/delta", {"delta": "hel"}),
+            ("thread/tokenUsage/updated", {"total": 1}), ("item/started", item("fileChange", diff="x")),
+            ("item/backgroundTask/progress", {}), ("item/completed", item("commandExecution", output="long")),
+            ("provider.env-resolved", {"entries": [{"value": "x"}]}), ("turn/completed", {"status": "ok"})], 1))
+        first = ledger(rows).receipt()
+        self.assertEqual((first["events"], first["durable"]["events"]), (8, 5))
+        pruned = [(1, rows[0][1]), (4, ("item/started", item("fileChange"))),
+                  (6, ("item/completed", item("commandExecution"))), (7, ("provider.env-resolved", {"entries": []})),
+                  (8, rows[7][1]), (9, ("turn/started", {}))]
+        self.assertTrue(ledger(pruned, first).continuous)
+        edited = [(1, ("item/completed", item("agentMessage", text="bye"))), *pruned[1:]]
+        status = [*pruned[:4], (8, ("turn/completed", {"status": "failed"}))]
+        for lost in (edited, status, pruned[1:], [*pruned[:2], *pruned[3:]], pruned[:3], []):
+            self.assertFalse(ledger(lost, first).continuous, lost)
         # A receipt from before this distinction cannot show a loss.
-        self.assertTrue(ledger([later], dict(events=3, sha256="x")).continuous)
+        self.assertTrue(ledger(pruned, dict(events=3, sha256="x")).continuous)
 
     def test_reviewed_bb_deletion_does_not_hide_the_next(self):
         def problems(threads, assets, **reviewed):

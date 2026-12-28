@@ -3,13 +3,30 @@ import hashlib
 import json
 
 
-# BB drops streamed chunks and superseded usage readings once a turn moves on.
-# The completed item keeps the text, so their absence is not a loss.
-READINGS = {"thread/tokenUsage/updated", "thread/contextWindowUsage/updated", "provider/rateLimits/updated"}
+# BB prunes these itself once a later event settles or replaces them.
+REPLACED = {"provider/rateLimits/updated", "thread/tokenUsage/updated", "thread/contextWindowUsage/updated",
+            "turn/diff/updated", "item/backgroundTask/progress"}
+SPOKEN = {"agentMessage", "userMessage", "reasoning"}
 
 
 def transient(kind):
-    return kind in READINGS or kind.casefold().endswith("delta")
+    return kind in REPLACED or kind.casefold().endswith("delta")
+
+
+def lasting(kind, data):
+    """BB trims diffs, environment values and stored tool output in place.
+    For those events only the presence and order can be compared."""
+    if kind == "provider.env-resolved":
+        return None
+    if kind.startswith("item/"):
+        item = data.get("item") if isinstance(data, dict) else None
+        if kind == "item/started" or not isinstance(item, dict) or item.get("type") not in SPOKEN:
+            return None
+    return data
+
+
+def encoded(*fields):
+    return json.dumps(fields, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode()
 
 
 class Ledger:
@@ -22,13 +39,15 @@ class Ledger:
         self.count = self.kept = 0
 
     def add(self, identity, seq, kind, data):
-        raw = json.dumps([identity, seq, kind, data], ensure_ascii=False,
-                         sort_keys=True, separators=(",", ":")).encode()
+        raw = encoded(identity, seq, kind, data)
         self.digest.update(len(raw).to_bytes(8, "big"))
         self.digest.update(raw)
         self.count += 1
         if transient(kind):
             return
+        kept = lasting(kind, data)
+        if kept is not data:
+            raw = encoded(identity, seq, kind, kept)
         self.durable.update(len(raw).to_bytes(8, "big") + raw)
         self.kept += 1
         if self.previous and self.previous["events"] == self.kept:
