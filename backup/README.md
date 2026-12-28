@@ -194,7 +194,11 @@ environment settings of other launchers. Keep protected stores, staging,
 backups, temporary workspaces and secret directories outside enrollment.
 The new rules never recurse through the home or follow links. A data alias to
 a separately observed store counts once. Review any wider pre-existing glob
-separately. Inspect `excluded_selectors` for legacy policies crossing protected
+separately. The search for unknown stores skips credential, test, staging and
+backup folders. Files inside a captured session folder are only withheld when
+the name itself denotes a credential. `skipped` and `protected_files` name what
+either rule left out, and `unmatched` names transcript files that no rule
+selects. Inspect `excluded_selectors` for legacy policies crossing protected
 boundaries. Review `blocked_selectors`, unreadable directories and unrecognized
 formats. Old literal paths to private workspaces do not enroll future ones.
 
@@ -219,9 +223,29 @@ mismatches without opening a foreign project's attachment. Reconcile
 `attachment_associations`, `association_count`, the verified asset hashes
 and unresolved IDs in the private coverage report.
 
+**Record what has been reviewed.** Put known harmless entries under `reviewed`
+in the private native policy, by kind:
+
+| Kinds | Entry |
+| --- | --- |
+| `issues`, `lost_members`, `missing`, `regressed`, `rewritten` | The exact text from the private report. No wildcards. |
+| `protected_files`, `skipped`, `unclassified`, `unmatched` | A path, or a pattern that names at least one folder. |
+
+Everything else keeps warning. A reviewed loss that returns and is lost again
+stays reviewed, so remove its entry once the file is back. On the receiver,
+`reviewed_members` accepts exact names per source, for producers without this
+policy. `reviewed_legacy_unclassified` accepts a count per source for older
+receipts that did not record names. A higher count warns again.
+
+Each warning carries a mark, such as `#1a2b3c4d5e6f`, for every item behind it.
+The monitor compares marks, so a new gap sends a new alert while an older one is
+still open. Marks are digests and reveal no private path. Look the item up in
+the private report.
+
 Inspect the private manifest's `coverage`, `deferred` and `missing_attachments` alongside the
 receiver's `unclassified` counts. Raw-only inputs can include databases and
-auxiliary files. The receiver checks unchanged and changed members against
+auxiliary files. A conversation first imported from another directory matches
+when its machine, session, file name and digest all agree. The receiver checks unchanged and changed members against
 current browse pins, the library object links and primary search pins before
 acknowledgement. An empty primary retains its browse pin and has no text to
 index. Once populated it requires a matching search posting. An empty stream

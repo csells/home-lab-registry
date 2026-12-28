@@ -224,7 +224,7 @@ class CaptureTests(unittest.TestCase):
                 self.assertNotIn("thr_x", prior["revisions"])
                 if step:
                     self.assertEqual(prior["coverage"]["missing_threads"], ["thr_x"])
-                    self.assertEqual(prior["coverage"]["event_gaps"], ["thr_y"])
+                    self.assertRegex(prior["coverage"]["event_gaps"][0], r"^thr_y after 1 [0-9a-f]{12}$")
                     self.assertEqual(prior["coverage"]["missing_assets"], ["thr_x/asset"])
                     self.assertTrue(session_files.coverage_problems(dict(id="server"), prior))
                 else:
@@ -386,6 +386,35 @@ class CaptureTests(unittest.TestCase):
         closed = [dict(agent="codex", root=r, status="inaccessible") for r in ("x", "y")]
         self.assertEqual(len(marks(coverage=dict(agent_profiles=closed))), 2)
         self.assertNotEqual(marks(missing_attachments=1), marks(missing_attachments=2))
+
+    def test_replaced_bb_readings_are_not_a_loss(self):
+        from bb_event_ledger import Ledger
+        def ledger(rows, previous=None):
+            result = Ledger(previous)
+            for number, (identity, kind) in enumerate(rows, 1):
+                result.add(identity, number, kind, {"text": identity})
+            return result
+        said, chunk = ("a", "item/completed"), ("b", "item/agentMessage/delta")
+        usage, later = ("c", "thread/tokenUsage/updated"), ("d", "turn/completed")
+        first = ledger([said, chunk, usage]).receipt()
+        self.assertEqual((first["events"], first["durable"]["events"]), (3, 1))
+        self.assertTrue(ledger([said, later], first).continuous)
+        for rows in ([later], [("a2", "item/completed")], [chunk, usage], []):
+            self.assertFalse(ledger(rows, first).continuous, rows)
+        # A receipt from before this distinction cannot show a loss.
+        self.assertTrue(ledger([later], dict(events=3, sha256="x")).continuous)
+
+    def test_reviewed_bb_deletion_does_not_hide_the_next(self):
+        def problems(threads, assets, **reviewed):
+            source = dict(id="bb", require_thread_census=True, expected_threads=["one", "two", "live"], reviewed=reviewed)
+            manifest = dict(event_ledgers={"live": 1}, event_pins={"live": 1}, attachment_associations={},
+                            coverage=dict(missing_threads=threads, missing_assets=assets))
+            return session_files.coverage_problems(source, manifest)
+        self.assertEqual(problems(["one", "two"], ["one/x"], missing_threads=["one", "two"]), [])
+        self.assertEqual(len(problems(["one", "two"], ["one/x"], missing_threads=["one"])), 2)
+        self.assertEqual(len(problems(["one"], ["live/x"], missing_threads=["one", "two"])), 1)
+        with self.assertRaises(ValueError):
+            problems([], [], orphan_events=["1"])
 
     def test_wildcard_does_not_accept_a_loss(self):
         report = dict(lost_members=[".claude/a.jsonl", ".claude/[1].jsonl"],

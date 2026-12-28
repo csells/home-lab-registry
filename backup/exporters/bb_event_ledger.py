@@ -3,12 +3,23 @@ import hashlib
 import json
 
 
+# BB drops streamed chunks and superseded usage readings once a turn moves on.
+# The completed item keeps the text, so their absence is not a loss.
+READINGS = {"thread/tokenUsage/updated", "thread/contextWindowUsage/updated", "provider/rateLimits/updated"}
+
+
+def transient(kind):
+    return kind in READINGS or kind.casefold().endswith("delta")
+
+
 class Ledger:
+    """Every archived event is verified. Only lasting ones have to stay in BB."""
+
     def __init__(self, previous=None):
-        self.previous = previous
-        self.continuous = not previous or previous["events"] == 0
-        self.digest = hashlib.sha256()
-        self.count = 0
+        self.previous = (previous or {}).get("durable")
+        self.continuous = not self.previous or self.previous["events"] == 0
+        self.digest, self.durable = hashlib.sha256(), hashlib.sha256()
+        self.count = self.kept = 0
 
     def add(self, identity, seq, kind, data):
         raw = json.dumps([identity, seq, kind, data], ensure_ascii=False,
@@ -16,11 +27,16 @@ class Ledger:
         self.digest.update(len(raw).to_bytes(8, "big"))
         self.digest.update(raw)
         self.count += 1
-        if self.previous and self.previous["events"] == self.count:
-            self.continuous = self.receipt() == self.previous
+        if transient(kind):
+            return
+        self.durable.update(len(raw).to_bytes(8, "big") + raw)
+        self.kept += 1
+        if self.previous and self.previous["events"] == self.kept:
+            self.continuous = self.receipt()["durable"] == self.previous
 
     def receipt(self):
-        return {"events": self.count, "sha256": self.digest.hexdigest()}
+        return {"events": self.count, "sha256": self.digest.hexdigest(),
+                "durable": {"events": self.kept, "sha256": self.durable.hexdigest()}}
 
 
 def read_events(path):
@@ -78,5 +94,6 @@ def verify(path, thread, expected):
         if event["threadId"] != thread:
             raise ValueError("BB event belongs to another thread")
         ledger.add(event["id"], event["seq"], event["type"], event["data"])
-    if ledger.receipt() != expected:
+    observed = ledger.receipt()
+    if {"events", "sha256"} - set(expected) or any(observed.get(key) != value for key, value in expected.items()):
         raise ValueError("BB timeline differs from the source event ledger")

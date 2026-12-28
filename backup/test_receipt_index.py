@@ -168,6 +168,22 @@ class ReceiptIndexTests(unittest.TestCase):
                     with self.assertRaises(ValueError):
                         reconcile(path, None, wanted)
 
+    def test_health_accepts_only_the_reviewed_legacy_count(self):
+        import receive_search_receipt as receiver
+        with tempfile.TemporaryDirectory() as tmp:
+            work = Path(tmp)
+            (work / "config").mkdir()
+            for head, reviewed, expected in (
+                    (dict(unclassified={"a": 4}, legacy_unclassified={"a": 4}), {"a": 4}, []),
+                    (dict(unclassified={"a": 4}, legacy_unclassified={"a": 4}), {"a": 3},
+                     ["unresolved legacy classification counts"]),
+                    (dict(unclassified={"a": 5}, legacy_unclassified={"a": 4}), {"a": 4},
+                     ["unclassified archive members"])):
+                state = dict(delivery=head, pending=False, writer_busy=False)
+                with patch("archive_status.status", return_value=state), patch.object(receiver, "local_library"):
+                    self.assertEqual(receiver.health(dict(work=tmp, minimum_free_bytes=0,
+                                                          reviewed_legacy_unclassified=reviewed))["problems"], expected)
+
     def test_reviewed_member_is_not_counted_as_unknown(self):
         from receive_search_receipt import register_sources
         name = ".claude/projects/p/memory/MEMORY.md"

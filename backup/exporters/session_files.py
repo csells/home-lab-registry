@@ -642,6 +642,15 @@ def coverage_problems(source, manifest):
     raw = manifest.get("coverage", {})
     gaps = {metric: raw[metric] for metric in ("missing_threads", "event_gaps", "missing_assets", "orphan_events")
             if raw.get(metric)}
+    reviewed = source.get("reviewed", {})
+    if set(reviewed) - {"missing_threads", "event_gaps", "missing_assets"}:
+        raise ValueError("Invalid reviewed BB coverage list")
+    deleted = set(reviewed.get("missing_threads", ()))
+    for metric in reviewed.keys() & gaps.keys():
+        gaps[metric] = sorted(set(gaps[metric]) - set(reviewed[metric]))
+    if "missing_assets" in gaps:
+        gaps["missing_assets"] = [asset for asset in gaps["missing_assets"] if asset.split("/")[0] not in deleted]
+    gaps = {metric: items for metric, items in gaps.items() if items}
     if gaps:
         problems.append(discovery_gaps(name, gaps))
     if "mac_conversations" in coverage:
@@ -664,7 +673,7 @@ def coverage_problems(source, manifest):
     if source.get("require_thread_census"):
         observed = set(manifest.get("event_ledgers", {}))
         if (not observed or observed != set(manifest.get("event_pins", {}))
-                or set(source.get("expected_threads", [])) - observed
+                or set(source.get("expected_threads", [])) - observed - deleted
                 or "attachment_associations" not in manifest or "missing_threads" not in raw):
             problems.append(f"{name} has incomplete BB coverage report")
     if "enrolled_provider_ids" in source:

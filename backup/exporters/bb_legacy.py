@@ -184,7 +184,7 @@ def export(database: Path, output: Path, attachments: list[Path], previous: dict
             ).encode('utf-8')).hexdigest()
             ledgers[thread] = ledger.receipt()
             if not ledger.continuous:
-                gaps.add(thread)
+                gaps.add(f"{thread} after {ledger.previous['events']} {ledger.previous['sha256'][:12]}")
             if not missing_before and previous.get(thread) == current and thread in old_pins:
                 pins[thread] = old_pins[thread]
                 revisions[thread] = current

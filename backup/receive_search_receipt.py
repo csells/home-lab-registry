@@ -492,10 +492,10 @@ def health(config):
     problems = []
     # These counts have no names behind them. They can only be compared with
     # the number an operator reconciled against the earlier manifests.
-    settled = config.get("reviewed_legacy_unclassified", {})
-    if any(count > settled.get(source, 0) for source, count in head.get("legacy_unclassified", {}).items()):
+    settled, legacy = config.get("reviewed_legacy_unclassified", {}), head.get("legacy_unclassified", {})
+    if any(count > settled.get(source, 0) for source, count in legacy.items()):
         problems.append("unresolved legacy classification counts")
-    if any(head.get("unclassified", {}).values()):
+    if any(count > legacy.get(source, 0) for source, count in head.get("unclassified", {}).items()):
         problems.append("unclassified archive members")
     if min(shutil.disk_usage(path).free for path in (work, work / "config")) < config.get("minimum_free_bytes", 1024**3):
         problems.append("low disk space")
