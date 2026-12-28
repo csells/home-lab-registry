@@ -1,4 +1,5 @@
 """Bounded per-capture Mac producer census. Never search the home recursively."""
+from fnmatch import fnmatchcase
 import os
 from pathlib import Path
 import re
@@ -24,7 +25,7 @@ FILES = {
                     "projects/*/*/workflows/**/*.json", "projects/*/*/workflows/**/*.md"),
     "pi": ("sessions/**/*.jsonl",),
     "pi-bridge": ("**/*.jsonl",),
-    "spork": ("*.json",),
+    "spork": ("spork_*.json",),
     "vscode-chat": tuple(f"{folder}/*.{ext}" for folder in (
         "workspaceStorage/*/chatSessions", "globalStorage/emptyWindowChatSessions",
         "globalStorage/transferredChatSessions") for ext in ("json", "jsonl")),
@@ -50,12 +51,30 @@ PROFILES = {
 }
 
 
-def protected(name):
+# Directories that hold the sessions of each producer, relative to its root.
+SESSION_DIRS = {"codex": ("sessions", "archived_sessions"), "claude-code": ("projects",), "pi": ("sessions",),
+                "pi-bridge": (".",), "spork": (".",), "copilot": ("session-state",), "gemini": ("tmp",),
+                "continue": ("sessions",)}
+TRANSCRIPT = re.compile(r"\.(jsonl|ndjson|json)(\.(zst|gz|br|xz))?$", re.I)
+SIDECARS = ("sessions-index.json", "*.meta.json")
+
+
+def secret(name):
+    """Credentials only. Project folders carry ordinary words such as auth or test."""
     lower = name.casefold()
-    return (lower in {".ssh", ".aws", ".gnupg", "keychains", "credentials", "secrets",
-                      "auth.json", "credentials.json", "secrets.json", "tokens.json", "settings.json"}
-            or lower.startswith(".env") or lower.endswith((".pem", ".p12", ".key"))
-            or re.search(r"(^|[-_.])(credential[s]?|secret[s]?|tokens?|keychain|passwords?|auth)([-_.]|$)", lower)
+    return bool(
+        lower in {".ssh", ".aws", ".gnupg", ".netrc", ".npmrc", ".pypirc", "keychains", "credentials", "secrets",
+                  "auth.json", "settings.json", "google_accounts.json", "apikey.txt", "api_key.txt"}
+        or lower.startswith(".env") or lower.endswith((".pem", ".p12", ".pfx", ".key", ".keychain-db"))
+        or re.fullmatch(r"id_(rsa|dsa|ecdsa|ed25519)(\.pub)?", lower)
+        or re.search(r"(^|[-_.])(credentials?|creds?|secrets?|tokens?|passwords?|cookies?|api[-_]?keys?|oauth)"
+                     r"([-_.].*)?\.(json|ya?ml|toml|ini|db|sqlite3?)$", lower))
+
+
+def protected(name):
+    """Also leave test and backup copies out of the wildcard search for producers."""
+    lower = name.casefold()
+    return bool(secret(name) or re.search(r"(^|[-_.])(credential[s]?|secret[s]?|tokens?|keychain|passwords?|auth)([-_.]|$)", lower)
             or "warp" in lower
             or re.search(r"(^|[-_.])(stage|staging|test|scratch|backup|temp)([-_.]|$)", name, re.I)
             or lower in {"agent-conversation-archive", "agent-archive", "home-lab"})
@@ -65,16 +84,17 @@ def excluded(name):
     return name.startswith(".") or protected(name)
 
 
-def candidates(root, pattern, issues, links):
+def candidates(root, pattern, issues, links, skipped):
     """Descend literal components directly. Never follow a link into another root."""
     paths = [root]
+    doubtful = set()
     for part in Path(pattern).parts:
         next_paths = []
         for parent in paths:
             try:
                 if part == "*":
                     with os.scandir(parent) as entries:
-                        children = [parent / e.name for e in entries if not excluded(e.name)]
+                        children = [parent / e.name for e in entries if not secret(e.name)]
                 else:
                     children = [parent / part]
                 for path in children:
@@ -86,17 +106,22 @@ def candidates(root, pattern, issues, links):
                         links.add(path)
                     elif stat.S_ISDIR(mode):
                         next_paths.append(path)
+                        if parent in doubtful or (part == "*" and excluded(path.name)):
+                            doubtful.add(path)
             except PermissionError:
                 issues.add(str(parent.relative_to(root)))
         paths = next_paths
-    return paths
+    # Name the producers this search leaves out. A silent skip looks like coverage.
+    skipped.update(p for p in paths if p in doubtful)
+    return [p for p in paths if p not in doubtful]
 
 
 def inventory(root, rules):
     issues, stores, profiles, links = set(), set(), [], set()
+    profile_links, skipped, folders, odd = set(), set(), set(), set()
     for agent, patterns in PROFILES.items():
         for pattern in patterns:
-            for directory in candidates(root, pattern, issues, links):
+            for directory in candidates(root, pattern, issues, profile_links, skipped):
                 profiles.append(dict(agent=agent, root=str(directory.relative_to(root)),
                                      literal_root=True, files=list(FILES[agent])))
     roots = list(ROOTS)
@@ -110,7 +135,7 @@ def inventory(root, rules):
         roots.append(relative)
     for pattern in roots:
         for suffix in ("data/sessions", "sessions"):
-            for directory in candidates(root, f"{pattern}/{suffix}", issues, links):
+            for directory in candidates(root, f"{pattern}/{suffix}", issues, links, folders):
                 try:
                     with os.scandir(directory) as entries:
                         for entry in entries:
@@ -119,6 +144,9 @@ def inventory(root, rules):
                                 stores.add(relative)
                             elif entry.name.endswith((".sqlite", ".db", ".sqlite3")):
                                 issues.add(str(relative))
+                            elif entry.name.endswith(".jsonl"):
+                                # Goose wrote one stream per session before its database.
+                                odd.add(relative)
                 except PermissionError:
                     issues.add(str(directory.relative_to(root)))
     for relative in rules.get("goose_path_roots", []):
@@ -127,6 +155,7 @@ def inventory(root, rules):
     # Some launchers expose an alternate data link to an already
     # discovered store. Compare the link text only, never traverse it.
     known = {root / store for store in stores}
+    skipped.update(folder / "sessions.db" for folder in folders if (folder / "sessions.db").is_file())
     aliases = []
     for link in sorted(links):
         target = Path(os.path.abspath(link.parent / os.readlink(link)))
@@ -134,4 +163,56 @@ def inventory(root, rules):
             aliases.append(str(link.relative_to(root)))
         else:
             issues.add(str(link.relative_to(root)))
-    return stores, profiles, sorted(issues), aliases
+    # A store beside a linked profile does not account for the profile's sessions.
+    captured = {root / profile["root"] for profile in profiles}
+    for link in sorted(profile_links):
+        target = Path(os.path.abspath(link.parent / os.readlink(link)))
+        (aliases.append if target in captured else issues.add)(str(link.relative_to(root)))
+    return stores, profiles, sorted(issues), sorted(set(aliases)), sorted(str(p.relative_to(root)) for p in skipped), odd
+
+
+def unmatched(root, profiles, known):
+    """Transcript-like files in a session directory that no rule selects."""
+    found = set()
+    for profile in profiles:
+        for folder in SESSION_DIRS.get(profile["agent"], ()):
+            for parent, directories, names in os.walk(root / profile["root"] / folder):
+                directories[:] = [name for name in directories if not secret(name)]
+                if profile["agent"] == "gemini" and Path(parent).name != "chats":
+                    continue
+                for name in names:
+                    relative = (Path(parent) / name).relative_to(root)
+                    if (TRANSCRIPT.search(name) and relative not in known and not secret(name)
+                            and not any(fnmatchcase(name, pattern) for pattern in SIDECARS)):
+                        found.add(relative)
+    return found
+
+
+EXACT = ("issues", "lost_members", "missing", "regressed", "rewritten")
+PATTERNS = ("protected_files", "skipped", "unclassified", "unmatched")
+
+
+def validate_reviewed(reviewed):
+    if (not isinstance(reviewed, dict) or set(reviewed) - {*EXACT, *PATTERNS}
+            or not all(isinstance(names, list) and all(isinstance(n, str) and n for n in names)
+                       for names in reviewed.values())):
+        raise ValueError("Invalid reviewed coverage list")
+    # A wildcard here would also accept a loss nobody has looked at.
+    if any(c in name for kind in EXACT for name in reviewed.get(kind, []) for c in "*?["):
+        raise ValueError("Name each reviewed loss exactly")
+    if any(not name.strip("*?/[]") for kind in PATTERNS for name in reviewed.get(kind, [])):
+        raise ValueError("Unbounded reviewed pattern")
+    return reviewed
+
+
+def accepted(name, patterns):
+    return any(fnmatchcase(name, pattern) for pattern in patterns)
+
+
+def outstanding(report):
+    """What a person still has to look at, after the reviewed list."""
+    reviewed = report.get("reviewed", {})
+    result = {kind: sorted(set(report.get(kind, ())) - set(reviewed.get(kind, ()))) for kind in EXACT}
+    result.update({kind: sorted(n for n in report.get(kind, ()) if not accepted(n, reviewed.get(kind, ())))
+                   for kind in PATTERNS})
+    return {kind: names for kind, names in result.items() if names}

@@ -8,6 +8,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+from types import SimpleNamespace
 import unittest
 
 import bb_native_links
@@ -56,8 +57,10 @@ class ProducerCoverageTests(unittest.TestCase):
             (root / "stream").write_bytes(Path(__file__).read_bytes())
             command = [sys.executable, session_files.__file__, "--root", root, "--file", "stream"]
             source = dict(id="native", kind="native", command=list(map(str, command)))
-            with self.assertRaisesRegex(ValueError, "reserve"):
-                collect_one(source, root, None, reserve=shutil.disk_usage(tmp).free)
+            # Real free space moves while other jobs run.
+            with (patch.object(shutil, "disk_usage", return_value=SimpleNamespace(free=1000)),
+                  self.assertRaisesRegex(ValueError, "reserve")):
+                collect_one(source, root, None, reserve=1000)
             self.assertFalse((root / "native/stream").exists())
             shutil.rmtree(root / "native")
             collect_one(source, root, None, reserve=1)

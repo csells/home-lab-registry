@@ -17,6 +17,7 @@ from datetime import datetime
 from pathlib import Path, PurePosixPath
 
 from archive_status import legacy_unknowns
+from exporters.mac_conversations import accepted
 from archive_index import FOLDED, HEX, REPO, segments
 import index_maintenance
 from local_archive import publish, retire_generations
@@ -76,7 +77,7 @@ def capture_files(stream, directory, root, reserve=0):
 
 
 def register_sources(work, destination, root, cap, sid, pin, stamp, profiles, catalog, *,
-                     proof="capture", database=None, inventory=None, unknown=None, aggregates=None):
+                     proof="capture", database=None, inventory=None, unknown=None, aggregates=None, reviewed=None):
     """Map a verified raw capture using the same rules for local and restored files."""
     dbpath = database or work / "locations.db"
     mount = work / "mount"
@@ -165,9 +166,10 @@ def register_sources(work, destination, root, cap, sid, pin, stamp, profiles, ca
             # Persist unresolved identities without exposing source names in
             # status. Empty deltas and vanished inputs cannot clear a warning.
             unresolved = set(unknown.get(source, []))
+            known = [*(reviewed or {}).get(source, []), *mac.get("reviewed", {}).get("unclassified", [])]
             for name in changed:
                 token = hashlib.sha256(name.encode()).hexdigest()
-                if name in unmapped:
+                if name in unmapped and not accepted(name, known):
                     unresolved.add(token)
                 else:
                     unresolved.discard(token)
@@ -182,11 +184,19 @@ def register_sources(work, destination, root, cap, sid, pin, stamp, profiles, ca
 EMPTY_PIN = hashlib.sha256(b"").hexdigest()
 
 
-def reconcile(dbpath, library, inventory):
-    """Check every declared member, including deltas reusing older observations."""
+def reconcile(dbpath, library, inventory, root=None):
+    """Check every declared member, including deltas reusing older observations.
+
+    The first captures were imported from other directories. Match those on
+    the producer's own file name together with the exact content pin.
+    """
     if not inventory:
         return
     unresolved = set(inventory)
+    imported = {}
+    for member, (pin, _) in inventory.items() if root else ():
+        name = PurePosixPath(member).relative_to(root).parts[1:]
+        imported.setdefault((name[-1], pin), []).append(("/" + "/".join(name), member))
     with closing(sqlite3.connect(dbpath.as_uri() + "?mode=ro", uri=True)) as db:
         rows = db.execute("""
             SELECT f.path, f.member, f.hash, s.hash
@@ -194,11 +204,15 @@ def reconcile(dbpath, library, inventory):
             LEFT JOIN search_files s ON s.path=f.path
             ORDER BY f.path, p.stamp DESC, f.snapshot DESC, f.member
         """)
-        last = None
+        last = current = None
         for path, member, pin, search_pin in rows:
-            if path == last:
+            if path != last:
+                last, current = path, pin
+            elif pin != current:
                 continue
-            last = path
+            if member not in inventory:
+                member = next((declared for name, declared in imported.get((member.rsplit("/", 1)[-1], pin), ())
+                               if declared in unresolved and member.endswith(name)), None)
             if member not in unresolved:
                 continue
             expected, primary = inventory[member]
@@ -328,7 +342,7 @@ def apply(config, stream):
             else:
                 gaps = register_sources(p, destination, root, cap, sid, pin, stamp, profiles, catalog,
                                         database=candidate, inventory=inventory, unknown=unknown if library else None,
-                                        aggregates=aggregates)
+                                        aggregates=aggregates, reviewed=config.get("reviewed_members"))
             if library:
                 # Publish all pins before they can show up in search. A failed
                 # index update leaves the earlier hits readable via history.
@@ -338,7 +352,7 @@ def apply(config, stream):
                                         segmented=True, flush_mb=config.get("segment_flush_mb"))
             else:
                 counts = publish_latest(dbpath, p / "config", mount)
-            reconcile(dbpath, library, inventory)
+            reconcile(dbpath, library, inventory, root)
             if any(shutil.disk_usage(path).free < reserve for path in (p, p / "config")):
                 raise OSError(errno.ENOSPC, "Archive publication below reserve")
             # An empty delta is not evidence that pre-migration omissions were
@@ -462,7 +476,10 @@ def health(config):
     state = status(work)
     head = state["delivery"] or {}
     problems = []
-    if any(head.get("legacy_unclassified", {}).values()):
+    # These counts have no names behind them. They can only be compared with
+    # the number an operator reconciled against the earlier manifests.
+    settled = config.get("reviewed_legacy_unclassified", {})
+    if any(count > settled.get(source, 0) for source, count in head.get("legacy_unclassified", {}).items()):
         problems.append("unresolved legacy classification counts")
     if any(head.get("unclassified", {}).values()):
         problems.append("unclassified archive members")

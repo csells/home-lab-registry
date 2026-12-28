@@ -140,9 +140,11 @@ class CaptureTests(unittest.TestCase):
         link.symlink_to(root / "unrelated")
         other = root / enrolled[0] / "future.sqlite"
         other.touch()
-        stores, _, issues, _ = mac_conversations.inventory(root, {"goose_path_roots": ["custom/live"]})
+        stores, _, issues, _, skipped, _ = mac_conversations.inventory(root, {"goose_path_roots": ["custom/live"]})
         self.assertEqual(stores, {Path(p) / "sessions.db" for p in enrolled})
         self.assertCountEqual(issues, [str(p.relative_to(root)) for p in (other, link)])
+        self.assertEqual(skipped, [f".local/share/{name}/native/demo/data/sessions/sessions.db"
+                                   for name in ("staging", "warp")])
         for invalid in ("..", "/", ".ssh", ".local/share/warp", ".local/share/*"):
             with self.assertRaises(ValueError):
                 mac_conversations.inventory(root, {"goose_path_roots": [invalid]})
@@ -290,20 +292,151 @@ class CaptureTests(unittest.TestCase):
             self.assertFalse(capture["files"])
             (self.root / name).unlink(missing_ok=True)
 
-    def test_scoped_legacy_and_dynamic_selectors_reject_protected_files(self):
+    def test_unchanged_renamed_transcript_is_identified_on_migration(self):
+        name = "evidence/turn-01/transcript.jsonl"
+        (self.root / name).parent.mkdir(parents=True)
+        (self.root / name).write_text(json.dumps(dict(
+            type="system", subtype="init", session_id="00000000-0000-4000-8000-000000000001")) + "\n")
+        policy = dict(file_globs=[name])
+        head = session_files.capture(self.root, self.root / "legacy", policy)
+        policy["mac_conversations"] = True
+        prior = None
+        for step in ("first", "second"):
+            (self.root / step).mkdir()
+            head = session_files.capture(self.root, self.root / step, policy, head["revisions"], prior_mac=prior)
+            prior = head["coverage"]["mac_conversations"]
+            self.assertFalse(head["files"])
+            self.assertEqual((prior["streams"], prior["unclassified"]), ([name], []))
+
+    def test_project_names_never_hide_sessions_and_credentials_are_reported(self):
         layout = ".claude/profiles/new/projects"
         uid = "00000000-0000-4000-8000-000000000001"
-        for project in ("test", "warp", "staging", "ok", "secrets"):
+        for project in ("-x-test", "warp", "-x-staging", "-x-auth-service", "secrets"):
             folder = self.root / layout / project
             folder.mkdir(parents=True)
             (folder / (uid + ".jsonl")).write_text("{}")
             (folder / "credentials.json").write_text("excluded")
         policy = dict(mac_conversations=True, file_globs=[layout + "/**/*"])
         manifest = session_files.capture(self.root, self.root / "out", policy)
-        self.assertEqual(list(manifest["revisions"]), [layout + "/ok/" + uid + ".jsonl"])
+        kept = sorted(f"{layout}/{p}/{uid}.jsonl" for p in ("-x-test", "warp", "-x-staging", "-x-auth-service"))
+        self.assertEqual(sorted(manifest["revisions"]), kept)
+        blocked = [f"{layout}/{p}/credentials.json" for p in ("-x-auth-service", "-x-staging", "-x-test", "warp")]
+        self.assertEqual(manifest["coverage"]["protected_files"], sorted([*blocked, layout + "/secrets"]))
+        self.assertIn("protected_files 5", " ".join(session_files.coverage_problems(dict(id="n"), manifest)))
+        policy["reviewed"] = dict(protected_files=[layout + "/*/credentials.json", layout + "/secrets"])
+        (self.root / "again").mkdir()
+        manifest = session_files.capture(self.root, self.root / "again", policy)
+        self.assertNotIn("protected", " ".join(session_files.coverage_problems(dict(id="n"), manifest)))
+        # The same names are found without any selector.
+        (self.root / "scan").mkdir()
+        manifest = session_files.capture(self.root, self.root / "scan", dict(mac_conversations=True))
+        self.assertEqual(sorted(manifest["revisions"]), kept)
         policy["file_globs"] = ["**/*.jsonl"]
         with self.assertRaises(ValueError):
             session_files.capture(self.root, self.root / "unused", policy)
+
+    def test_unselected_transcripts_and_linked_profiles_are_reported(self):
+        names = [".codex/sessions/2026/rollout-x.jsonl.zst", ".gemini/tmp/w/chats/session-a.jsonl",
+                 ".copilot/session-state/flat.jsonl", ".local/share/goose/sessions/20250101.jsonl"]
+        quiet = [".gemini/tmp/w/logs.json", ".codex/sessions/note.txt", ".claude/projects/p/sessions-index.json",
+                 ".gemini/oauth_creds.json", ".bb/plugins/spork/bridge-data/config.toml"]
+        for name in names + quiet:
+            (self.root / name).parent.mkdir(parents=True, exist_ok=True)
+            (self.root / name).write_text("{}")
+        elsewhere = self.root / "elsewhere"
+        (elsewhere / "sessions").mkdir(parents=True)
+        link = self.root / ".codex/profiles/work"
+        link.parent.mkdir()
+        link.symlink_to(elsewhere)
+        report = session_files.capture(self.root, self.root / "out",
+                                       dict(mac_conversations=True))["coverage"]["mac_conversations"]
+        self.assertEqual(report["unmatched"], sorted(names))
+        self.assertEqual(report["issues"], [".codex/profiles/work"])
+        for name in ("oauth_creds.json", "google_accounts.json", "api_key.json", "id_ed25519", ".netrc",
+                     "cookies.sqlite", ".env.local", "server.pem"):
+            self.assertTrue(mac_conversations.secret(name), name)
+        for name in ("-Users-x-token-service", "auth.md", "token-usage.txt", "backup", "-Users-x-secrets"):
+            self.assertFalse(mac_conversations.secret(name), name)
+
+    def test_reviewed_losses_clear_without_hiding_the_next(self):
+        folder = self.root / ".claude/projects/p"
+        folder.mkdir(parents=True)
+        files = [folder / f"00000000-0000-4000-8000-00000000000{n}.jsonl" for n in range(3)]
+        for file in files:
+            file.write_text("{}")
+        (folder / "memory").mkdir()
+        (folder / "memory/MEMORY.md").write_text("note")
+        store = ".local/share/goose/sessions/sessions.db"
+        (self.root / store).parent.mkdir(parents=True)
+
+        def database():
+            (self.root / store).unlink(missing_ok=True)
+            with closing(sqlite3.connect(self.root / store)) as db:
+                db.executescript("CREATE TABLE sessions(id); CREATE TABLE messages(id,session_id);")
+            st = (self.root / store).stat()
+            return [st.st_dev, st.st_ino]
+
+        rules = dict(mac_conversations=True, file_globs=[".claude/projects/**/*"],
+                     expected_mac=dict(profiles=[".claude"], stores={store: database()}),
+                     reviewed=dict(unclassified=[".claude/projects/*/memory/*.md"]))
+        prior, seen = None, {}
+
+        def scan(step):
+            nonlocal prior, seen
+            (self.root / step).mkdir()
+            seen = session_files.capture(self.root, self.root / step, rules, seen.get("revisions"), prior_mac=prior)
+            prior = seen["coverage"]["mac_conversations"]
+            return session_files.coverage_problems(dict(id="n"), seen)
+
+        self.assertEqual(scan("first"), [])
+        self.assertIn(".claude/projects/p/memory/MEMORY.md", prior["unclassified"])
+        files[0].unlink()
+        first, = scan("lost")
+        self.assertIn("(lost_members 1)", first)
+        self.assertNotIn("projects", first)
+        rules["reviewed"]["lost_members"] = [str(files[0].relative_to(self.root))]
+        self.assertEqual(scan("reviewed"), [])
+        files[1].unlink()
+        self.assertIn("(lost_members 1)", scan("next")[0])
+        self.assertNotIn(first.split("#")[1], scan("still")[0])
+        rules["reviewed"]["lost_members"].append(str(files[1].relative_to(self.root)))
+        # Keep the first inode occupied so that the replacement cannot reuse it.
+        (self.root / store).rename(self.root / "retired.db")
+        pin = database()
+        self.assertIn("issues 1", scan("replaced")[0])
+        rules["expected_mac"]["stores"][store] = pin
+        self.assertEqual(scan("enrolled"), [])
+        for reviewed in (dict(lost_members=[".claude/*"]), dict(unclassified=["**/*"]), dict(other=[])):
+            with self.assertRaises(ValueError):
+                mac_conversations.validate_reviewed(reviewed)
+
+    def test_each_new_gap_sends_one_alert(self):
+        from argparse import Namespace
+        args = Namespace(staging=self.root, delivery=None, state=self.root / "incident", local=False, config="c",
+                         max_age_hours=30, recipient="reader@example.invalid", test=True)
+        sent = []
+
+        @contextmanager
+        def transport(args):
+            yield "sender@example.invalid", sent.append
+
+        def probe(*marks, error="n has unresolved conversation discovery gaps (x 1) "):
+            text = error + " ".join("#" + m * 12 for m in marks)
+            result = subprocess.CompletedProcess([], 1 if text else 0, "ok", text)
+            with patch.object(archive_alert.subprocess, "run", return_value=result), redirect_stdout(io.StringIO()):
+                archive_alert.run(args, transport=transport)
+            return len(sent)
+
+        self.assertEqual(probe("a"), 1)
+        self.assertEqual(probe("a"), 1)
+        self.assertEqual(probe("a", "b"), 2)
+        self.assertEqual(probe(error="outside the 30-hour freshness window"), 3)
+        self.assertEqual(probe("a", "b"), 4)
+        self.assertEqual(probe("b"), 4)
+        self.assertEqual(probe("a", "b"), 5)
+        self.assertEqual(probe(error=""), 5)
+        self.assertFalse(args.state.exists())
+        self.assertEqual(probe("b"), 6)
 
     def test_typed_goose_sidecars_only(self):
         (self.root / "attachments").mkdir()
@@ -319,6 +452,7 @@ class CaptureTests(unittest.TestCase):
         with closing(sqlite3.connect(self.root / "file.db")) as db:
             db.executescript("PRAGMA journal_mode=WAL; CREATE TABLE t(a); INSERT INTO t VALUES(2);")
             folder = self.root / "out"
+            folder.mkdir()
             manifest = session_files.capture(self.root, folder, {"sqlite": ["file.db"]})
             (folder / "manifest.json").write_text(json.dumps(manifest))
             self.assertIn("file.db-wal", manifest["revisions"])

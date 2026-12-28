@@ -383,7 +383,8 @@ def capture_stream(argv, incoming, checkpoint, reserve, name, timeout=3600):
                 if process.poll() is None:
                     try:
                         os.killpg(process.pid, signal.SIGKILL)
-                    except ProcessLookupError:
+                    except (ProcessLookupError, PermissionError):
+                        # macOS reports a group whose leader just exited this way.
                         pass
 
 

@@ -111,6 +111,77 @@ class ReceiptIndexTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     reconcile(path, None, {"/stream": ("current", True)})
 
+    def test_first_import_from_another_directory_satisfies_the_census(self):
+        from receive_search_receipt import reconcile
+        name = ".codex/sessions/rollout.jsonl"
+        root = Path("/srv/capture/current")
+        wanted = {f"{root}/mac/{name}": ("pin", True)}
+        for member, digest, posting, found in (
+                (f"/import/payload/laptop/{name}", "pin", "pin", True),
+                (f"/import/payload/laptop/{name}", "pin", "old", False),
+                (f"/import/payload/laptop/{name}", "old", "old", False),
+                ("/import/payload/laptop/.codex/other/rollout.jsonl", "pin", "pin", False)):
+            with self.subTest(member=member, digest=digest, posting=posting), tempfile.TemporaryDirectory() as tmp:
+                path = Path(tmp) / "db"
+                with closing(sqlite3.connect(path)) as db:
+                    db.executescript("""
+                        CREATE TABLE publications(snapshot,stamp);
+                        CREATE TABLE files(path,member,hash,snapshot);
+                        CREATE TABLE search_files(path,hash);
+                        INSERT INTO publications VALUES('s',1);
+                    """)
+                    db.execute("INSERT INTO files VALUES('/session',?,?,'s')", (member, digest))
+                    db.execute("INSERT INTO search_files VALUES('/session',?)", (posting,))
+                    db.commit()
+                if found:
+                    reconcile(path, None, wanted, root)
+                else:
+                    with self.assertRaises(ValueError):
+                        reconcile(path, None, wanted, root)
+                with self.assertRaises(ValueError):
+                    reconcile(path, None, wanted)
+
+    def test_later_import_of_the_same_bytes_keeps_the_earlier_name(self):
+        from receive_search_receipt import reconcile
+        wanted = {"/capture/mac/a.jsonl": ("pin", True)}
+        for later, found in (("pin", True), ("newer", False)):
+            with tempfile.TemporaryDirectory() as tmp:
+                path = Path(tmp) / "db"
+                with closing(sqlite3.connect(path)) as db:
+                    db.executescript("""
+                        CREATE TABLE publications(snapshot,stamp);
+                        CREATE TABLE files(path,member,hash,snapshot);
+                        CREATE TABLE search_files(path,hash);
+                        INSERT INTO publications VALUES('s',1), ('t',2);
+                        INSERT INTO files VALUES('/session','/capture/mac/a.jsonl','pin','s');
+                    """)
+                    db.execute("INSERT INTO files VALUES('/session','/sessions/a.jsonl',?,'t')", (later,))
+                    db.execute("INSERT INTO search_files VALUES('/session',?)", (later,))
+                    db.commit()
+                if found:
+                    reconcile(path, None, wanted, Path("/capture"))
+                else:
+                    with self.assertRaises(ValueError):
+                        reconcile(path, None, wanted, Path("/capture"))
+
+    def test_reviewed_member_is_not_counted_as_unknown(self):
+        from receive_search_receipt import register_sources
+        name = ".claude/projects/p/memory/MEMORY.md"
+        for reviewed, expected in ((None, 1), ({"native": [".claude/projects/*/memory/*.md"]}, 0)):
+            with tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                file = root / "data/native" / name
+                file.parent.mkdir(parents=True)
+                file.write_bytes(b"note")
+                raw = json.dumps({"files": [dict(path=name, sha256=hashlib.sha256(b"note").hexdigest())]}).encode()
+                (root / "data/native/manifest.json").write_bytes(raw)
+                receipt = {"sources": {"native": dict(kind="native", sha256=hashlib.sha256(raw).hexdigest())}}
+                unknown = {}
+                gaps = register_sources(root, root / "data", Path("/capture"), receipt, "a"*64, "b"*64,
+                                        "2026-01-01T00:00:00Z", {"native": dict(machine="mac", kind="native")}, {},
+                                        unknown=unknown, reviewed=reviewed)
+                self.assertEqual((gaps["native"], len(unknown["native"])), (expected, expected))
+
     def test_empty_primary_requires_browse_pin_and_no_stale_posting(self):
         from receive_search_receipt import reconcile
         with tempfile.TemporaryDirectory() as tmp:

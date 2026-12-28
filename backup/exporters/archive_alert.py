@@ -41,15 +41,16 @@ def run(args: argparse.Namespace, *, transport=submission) -> int:
     os.umask(0o077)
     with args.state.with_suffix(".lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        status = probe_status(args)
+        details = set()
+        status = probe_status(args, details)
         if status == "active":
             # The committed snapshot passed its own check. Delivery can still
             # be broken, and activity must not clear an earlier incident.
             problems = delivery_problems(args.delivery, args.staging) if args.delivery else set()
-            return notify(args, problems, transport, preserve=True) if problems else 0
+            return notify(args, problems, transport, preserve=True, details=details) if problems else 0
         if args.delivery:
             status = ({status} if status else set()) | delivery_problems(args.delivery, args.staging)
-        return notify(args, status, transport)
+        return notify(args, status, transport, details=details)
 
 
 def delivery_problems(config, staging):
@@ -73,7 +74,7 @@ def delivery_problems(config, staging):
     return local_problems(problems) if problems else set()
 
 
-def probe_status(args: argparse.Namespace):
+def probe_status(args: argparse.Namespace, details=None):
     if args.local:
         command = [sys.executable, Path(__file__).resolve().parents[1] / "archive_health.py", args.config, "--scheduled"]
     else:
@@ -98,6 +99,8 @@ def probe_status(args: argparse.Namespace):
             return "failed"
         print(check.stdout.strip())
         return local_problems(problems)
+    if details is not None:
+        details.update(re.findall(r" #([0-9a-f]{12})\b", check.stderr))
     if "freshness window" in check.stderr:
         return "stale"
     if any(reason in check.stderr for reason in
@@ -128,11 +131,14 @@ def local_problems(problems):
     return active or {"failed"}
 
 
-def notify(args: argparse.Namespace, status, transport, *, preserve=False) -> int:
+def notify(args: argparse.Namespace, status, transport, *, preserve=False, details=()) -> int:
     # The legacy controller probe reports one category. Local checks can
     # report several simultaneous incidents in the same submission.
     active = {status} if isinstance(status, str) else set(status or ())
-    previous = set()
+    previous, known = set(), set()
+    # Gaps are only visible while the probe reports them. Keep the known ones
+    # through a stale or failed probe, which says nothing about coverage.
+    details = set(details)
     existing = None
     if args.state.exists():
         existing = json.loads(args.state.read_bytes())
@@ -143,16 +149,24 @@ def notify(args: argparse.Namespace, status, transport, *, preserve=False) -> in
             return 0
         if existing["recipient"] == args.recipient:
             previous = set(existing.get("active", [existing["status"]]))
+            known = set(existing.get("details", []))
+            if "incomplete" not in active or not details:
+                details |= known
             if preserve or (args.local and status == "failed"):
                 # A broken probe cannot tell us which incidents cleared.
                 active.update(previous)
-            if previous - active:
+            if previous - active or known - details:
                 previous &= active
-                existing["active"] = sorted(previous)
+                known &= details
+                existing.update(active=sorted(previous), details=sorted(known))
                 save(args.state, existing)
     if not active:
         return 0
-    new = sorted(active - previous)
+    new = active - previous
+    if details - known:
+        # A long-standing gap must not hide the next one.
+        new.add("incomplete")
+    new = sorted(new)
     if not new:
         print("All current archive incidents were already reported")
         return 1
@@ -166,7 +180,7 @@ def notify(args: argparse.Namespace, status, transport, *, preserve=False) -> in
         message["Message-ID"] = make_msgid(domain=sender.split("@", 1)[1])
         intro = "This is a staging test of the archive monitor. No action is needed.\n\n" if args.test else ""
         message.set_content(intro + "\n\n".join(MESSAGES[key] for key in new))
-        evidence = {"status": status, "active": sorted(active), "recipient": args.recipient,
+        evidence = {"status": status, "active": sorted(active), "details": sorted(details), "recipient": args.recipient,
                     "message_id": str(message["Message-ID"]), "accepted": False}
         save(args.state, evidence)
         try:

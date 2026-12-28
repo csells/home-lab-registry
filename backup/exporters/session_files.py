@@ -84,7 +84,7 @@ def read_exact(source: Path, expected: FileState, destination: Path | None = Non
     return digest.hexdigest()
 
 
-def profile_matches(parent, parts, inaccessible, block=None):
+def profile_matches(parent, parts, inaccessible, block=None, skipped=None):
     """Match a scoped glob without hiding unreadable subdirectories."""
     if not parts:
         yield parent
@@ -92,6 +92,8 @@ def profile_matches(parent, parts, inaccessible, block=None):
     head, *tail = parts
     if block and not any(c in head for c in "*?["):
         if block(head):
+            if skipped is not None and (parent / head).exists():
+                skipped.add(parent / head)
             return
         path = parent / head
         try:
@@ -99,18 +101,21 @@ def profile_matches(parent, parts, inaccessible, block=None):
             if stat.S_ISLNK(mode):
                 inaccessible.add(path)
             elif not tail or stat.S_ISDIR(mode):
-                yield from profile_matches(path, tail, inaccessible, block)
+                yield from profile_matches(path, tail, inaccessible, block, skipped)
         except (FileNotFoundError, NotADirectoryError):
             pass
         except PermissionError:
             inaccessible.add(path)
         return
     if head == "**":
-        yield from profile_matches(parent, tail, inaccessible, block)
+        yield from profile_matches(parent, tail, inaccessible, block, skipped)
     try:
         with os.scandir(parent) as entries:
             for entry in entries:
                 if block and block(entry.name):
+                    folder = entry.is_dir(follow_symlinks=False)
+                    if skipped is not None and (folder and head == "**" or fnmatchcase(entry.name, head) and folder == bool(tail)):
+                        skipped.add(Path(entry.path))
                     continue
                 path = Path(entry.path)
                 if entry.is_symlink() and (head == "**" or fnmatchcase(entry.name, head)):
@@ -118,21 +123,21 @@ def profile_matches(parent, parts, inaccessible, block=None):
                     continue
                 if head == "**":
                     if entry.is_dir(follow_symlinks=False):
-                        yield from profile_matches(path, parts, inaccessible, block)
+                        yield from profile_matches(path, parts, inaccessible, block, skipped)
                     elif not tail:
                         yield path
                 elif fnmatchcase(entry.name, head):
                     if not tail:
                         yield path
                     elif entry.is_dir(follow_symlinks=False):
-                        yield from profile_matches(path, tail, inaccessible, block)
+                        yield from profile_matches(path, tail, inaccessible, block, skipped)
     except (FileNotFoundError, NotADirectoryError):
         return
     except PermissionError:
         inaccessible.add(parent)
 
 
-def discover_profiles(root, profiles, files, databases, block=None):
+def discover_profiles(root, profiles, files, databases, block=None, skipped=None):
     report = []
     for profile in profiles:
         pattern = relative_path(profile["root"])
@@ -157,7 +162,7 @@ def discover_profiles(root, profiles, files, databases, block=None):
                 matched = set()
                 for name, dest in (("files", files), ("databases", databases)):
                     for glob in profile.get(name, []):
-                        for path in profile_matches(directory, relative_path(glob).parts, inaccessible, block):
+                        for path in profile_matches(directory, relative_path(glob).parts, inaccessible, block, skipped):
                             if not path.is_symlink() and path.is_file():
                                 relative = path.relative_to(root)
                                 matched.add(relative)
@@ -184,7 +189,7 @@ def discover(root: Path, rules: dict) -> tuple[set[Path], set[Path], dict]:
     coverage = {}
     block = None
     if rules.get("mac_conversations"):
-        from mac_conversations import protected as block
+        from mac_conversations import secret as block
         if any(block(part) for rel in files | databases for part in rel.parts):
             raise ValueError("Protected explicit input")
     for key, paths in (("file_globs", files), ("sqlite_globs", databases)):
@@ -195,11 +200,13 @@ def discover(root: Path, rules: dict) -> tuple[set[Path], set[Path], dict]:
                     coverage.setdefault("excluded_selectors", []).append(pattern)
                 if any(c in parts[0] for c in "*?["):
                     raise ValueError("Unbounded Mac selector")
-                denied = set()
-                matches = {path.relative_to(root) for path in profile_matches(root, parts, denied, block)
+                denied, skipped = set(), set()
+                matches = {path.relative_to(root) for path in profile_matches(root, parts, denied, block, skipped)
                            if path.is_file()}
                 if denied:
                     coverage.setdefault("blocked_selectors", []).append(pattern)
+                protected = coverage.setdefault("protected_files", [])
+                protected.extend(sorted({str(p.relative_to(root)) for p in skipped} - set(protected)))
             else:
                 matches = {path.relative_to(root) for path in root.glob(pattern) if path.is_file()}
             paths.update(matches)
@@ -327,10 +334,10 @@ def capture(root: Path, output: Path, rules: dict, previous: dict | None = None,
         import mac_conversations
         import session_tree
         history = session_tree.CLAUDE_HISTORY
-        stores, profiles, issues, aliases = mac_conversations.inventory(root, rules)
+        stores, profiles, issues, aliases, skipped, odd = mac_conversations.inventory(root, rules)
         # Keep this census independent of the broad legacy file selectors.
         matched = set()
-        observed = discover_profiles(root, profiles, matched, set(), mac_conversations.protected)
+        observed = discover_profiles(root, profiles, matched, set(), mac_conversations.secret)
     required, databases, coverage = discover(root, rules)
     if mac:
         coverage.setdefault("agent_profiles", []).extend(observed)
@@ -340,7 +347,7 @@ def capture(root: Path, output: Path, rules: dict, previous: dict | None = None,
     if projection is not None:
         if projection.parts[0] == "codex-projection":
             raise ValueError("Codex input conflicts with the generated conversation directory")
-        if mac and any(mac_conversations.protected(part) for part in projection.parts):
+        if mac and any(mac_conversations.secret(part) for part in projection.parts):
             raise ValueError("Protected projection source")
         required.add(projection)
         databases.add(projection)
@@ -355,7 +362,9 @@ def capture(root: Path, output: Path, rules: dict, previous: dict | None = None,
         prior_mac = prior_mac or {}
         report = coverage["mac_conversations"] = {
             "stores": {}, "issues": issues, "aliases": aliases, "rows": {},
-            "rewritten": list(prior_mac.get("rewritten", [])),
+            "rewritten": list(prior_mac.get("rewritten", [])), "skipped": skipped,
+            "unmatched": sorted(map(str, mac_conversations.unmatched(root, profiles, required) | (odd - required))),
+            "reviewed": mac_conversations.validate_reviewed(rules.get("reviewed", {})),
         }
         if any(path.is_relative_to("goose/sessions") for path in required):
             raise ValueError("Goose projection overlaps native files")
@@ -396,7 +405,10 @@ def capture(root: Path, output: Path, rules: dict, previous: dict | None = None,
             force |= prior_mac.get("claude_history", {}).get("sha256") != previous.get(history)
         if mac and rel in matched and not prior_mac:
             from session_tree import scoped_identity
-            force |= scoped_identity(str(rel), "id") != "id"
+            # The earlier release mapped only the two default profiles. Its
+            # receiver may hold no posting for any other stream.
+            force |= (scoped_identity(str(rel), "id") != "id"
+                      or not str(rel).startswith((".codex/", ".claude/")))
         files, revisions, deferred = capture_group(root, output, {rel}, groups.get(rel, set()), previous, clone,
                                                   force=force, reserve=reserve)
         if deferred:
@@ -481,9 +493,15 @@ def capture(root: Path, output: Path, rules: dict, previous: dict | None = None,
             if name == history or name not in manifest["revisions"]:
                 continue
             session = session_tree.identify(matchers, name, session_tree.UNKNOWN_START)
-            if session is None and name in changed:
-                session = session_tree.identify_stream(name, output / path, session_tree.UNKNOWN_START)
-            if session is None and name not in changed and name in prior_mac.get("streams", []):
+            if session is None and name not in prior_mac.get("streams", []):
+                # An unchanged file is not sent again. Read its first record in
+                # place, or a renamed transcript would look like an unknown file.
+                try:
+                    session = session_tree.identify_stream(
+                        name, (output if name in changed else root) / path, session_tree.UNKNOWN_START)
+                except FileNotFoundError:
+                    pass
+            if session is None and name in prior_mac.get("streams", []):
                 report["members"].append(name)
                 report["streams"].append(name)
                 continue
@@ -511,12 +529,12 @@ def capture(root: Path, output: Path, rules: dict, previous: dict | None = None,
                 raise ValueError("Invalid store enrollment")
         expected.update(enrolled)
         pins = dict(baseline.get("store_pins", {}))
-        for path, pin in enrolled.items():
-            pins.setdefault(path, pin)
+        # A reviewed replacement of a store supersedes the pin seen before it.
+        pins.update(enrolled)
         for db in goose:
             st = (root / db).lstat()
             pin = [st.st_dev, st.st_ino]
-            if pins.setdefault(str(db), pin) != pin or enrolled.get(str(db), pin) != pin:
+            if pins.setdefault(str(db), pin) != pin:
                 report["issues"].append(str(db))
         report["store_pins"] = pins
         expected.update(active)
@@ -541,7 +559,7 @@ def capture(root: Path, output: Path, rules: dict, previous: dict | None = None,
         # Keep the previous digest if a store disappears and later returns.
         report["rows"] = baseline.get("rows", {}) | report["rows"]
         report["message_peaks"] = peaks
-        report["regressed"] = sum(counts.get(key, -1) < n for key, n in peaks.items())
+        report["regressed"] = sorted(key for key, n in peaks.items() if counts.get(key, -1) < n)
     if projection is not None:
         if projection.as_posix() in manifest["sqlite_databases"]:
             from codex_projection import export
@@ -584,6 +602,15 @@ def required_reports(source):
     return required
 
 
+def discovery_gaps(source, gaps):
+    """Count each kind and mark each item, so that a new gap can be told from
+    a known one without its private path leaving the archive."""
+    counts = ", ".join(f"{kind} {len(items)}" for kind, items in sorted(gaps.items()))
+    marks = sorted({hashlib.sha256(f"{source}/{kind}/{item}".encode()).hexdigest()[:12]
+                    for kind, items in gaps.items() for item in items})
+    return f"{source} has unresolved conversation discovery gaps ({counts}) " + " ".join("#" + m for m in marks)
+
+
 def coverage_problems(source, manifest):
     """Producer warnings are independent of archive byte integrity."""
     name = source["id"]
@@ -598,15 +625,21 @@ def coverage_problems(source, manifest):
         if coverage.get(metric) is None:
             problems.append(f"{name} has no {metric} coverage report")
     raw = manifest.get("coverage", {})
-    if any(raw.get(metric) for metric in ("missing_threads", "event_gaps", "missing_assets", "orphan_events")):
-        problems.append(f"{name} has unresolved conversation discovery gaps")
+    gaps = {metric: raw[metric] for metric in ("missing_threads", "event_gaps", "missing_assets", "orphan_events")
+            if raw.get(metric)}
+    if gaps:
+        problems.append(discovery_gaps(name, gaps))
     if "mac_conversations" in coverage:
+        import mac_conversations
         report = coverage["mac_conversations"]
-        if (not report["preflight"] or raw.get("blocked_selectors") or report["issues"]
-                or report["lost_members"] or report["rewritten"]
-                or report["missing"] or report["regressed"]
-                or report["unclassified"] or not report["expected"]):
-            problems.append(f"{name} has unresolved conversation discovery gaps")
+        gaps = mac_conversations.outstanding(report | {"protected_files": raw.get("protected_files", [])})
+        for metric in ("blocked_selectors", "excluded_selectors"):
+            if raw.get(metric):
+                gaps[metric] = raw[metric]
+        if not report["preflight"] or not report["expected"]:
+            gaps["enrollment"] = ["missing"]
+        if gaps:
+            problems.append(discovery_gaps(name, gaps))
     if any(profile["status"] in ("inaccessible", "symlink") for profile in coverage.get("agent_profiles", [])):
         problems.append(f"{name} has inaccessible agent profiles")
     if any(not location["enrolled"] for location in coverage.get("gas_city_observe_paths", [])):
