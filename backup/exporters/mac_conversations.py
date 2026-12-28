@@ -68,12 +68,17 @@ SECRET_WORDS = r"credentials?|creds?|secrets?|tokens?|passwords?|cookies?|api[-_
 def secret(name):
     """Credentials only. Project folders carry ordinary words such as auth or test."""
     lower = name.casefold()
+    # A database journal or an unfinished replacement holds the same secrets.
+    base = re.sub(r"(-wal|-shm|-journal|~|[-_.](tmp|temp|swp|bak|backup|old|orig|new|copy)([-_.]\w+)*|\.\d+)+$", "", lower)
+    if base != lower and secret(base):
+        return True
     return bool(
         lower in {".ssh", ".aws", ".gnupg", ".netrc", ".npmrc", ".pypirc", "keychains", "credentials", "secrets",
                   "settings.json", "google_accounts.json", "hosts.yml"}
         or lower.startswith(".env") or lower.endswith((".pem", ".p12", ".pfx", ".key", ".keychain-db"))
-        or re.fullmatch(r"id_(rsa|dsa|ecdsa|ed25519)(\.pub)?", lower)
-        or re.fullmatch(rf"\.?([a-z]+[-_])?({SECRET_WORDS})(\.(txt|csv|env))?", lower)
+        or re.fullmatch(r"id_(rsa|dsa|ecdsa|ed25519)([-_.].*)?", lower)
+        or re.search(r"service[-_]?account.*\.json$", lower)
+        or re.fullmatch(rf"\.?([a-z]+[-_])*({SECRET_WORDS})(\.(txt|csv|env))?", lower)
         or re.search(rf"(^|[-_.])({SECRET_WORDS}|auth)([-_.].*)?"
                      r"\.(json|ya?ml|toml|ini|cfg|conf|env|db|sqlite3?|bak|backup|old|orig)$", lower))
 
@@ -211,9 +216,7 @@ def validate_reviewed(reviewed):
             or not all(isinstance(names, list) and all(isinstance(n, str) and n for n in names)
                        for names in reviewed.values())):
         raise ValueError("Invalid reviewed coverage list")
-    # A wildcard here would also accept a loss nobody has looked at.
-    if any(c in name for kind in EXACT for name in reviewed.get(kind, []) for c in "*?["):
-        raise ValueError("Name each reviewed loss exactly")
+    # The exact kinds are compared literally: a wildcard there accepts nothing.
     # Each pattern names at least one folder, or one exact file.
     for name in (name for kind in PATTERNS for name in reviewed.get(kind, [])):
         parts = Path(name).parts

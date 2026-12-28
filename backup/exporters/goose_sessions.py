@@ -174,7 +174,7 @@ def capture(db_path: Path, output: Path, prefix: Path, previous: dict, *, store=
     if assets:
         directory = data / "attachments"
         try:
-            present = {p.name for p in directory.iterdir()}
+            present = {p.name for p in directory.iterdir()} - {".DS_Store"}
             if directory.is_symlink():
                 issues.append(f"linked Goose attachment directory {store or prefix}")
             issues.extend(f"unclassified Goose attachment {store or prefix} {name}" for name in sorted(present ^ captured))

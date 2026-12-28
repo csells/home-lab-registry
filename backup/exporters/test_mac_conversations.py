@@ -356,7 +356,8 @@ class CaptureTests(unittest.TestCase):
                      "cookies.sqlite", ".env.local", "server.pem"):
             self.assertTrue(mac_conversations.secret(name), name)
         for name in ("auth.toml", "auth-profiles.json", "auth.json.bak", ".credentials.json.backup", ".git-credentials",
-                     "access_token", "secrets.env", "tokens.txt", "passwords.csv", "Cookies"):
+                     "access_token", ".credentials.json.tmp.1234", "auth.json.tmp", "auth.json~", "auth.json.1",
+                     "credentials.json.20261201", "cookies.sqlite-wal", "my_github_token.txt", "id_ed25519_work", "secrets.env", "tokens.txt", "passwords.csv", "Cookies"):
             self.assertTrue(mac_conversations.secret(name), name)
         for name in ("-Users-x-token-service", "auth.md", "token-usage.txt", "backup", "-Users-x-my-secrets", "authors.json"):
             self.assertFalse(mac_conversations.secret(name), name)
@@ -385,6 +386,12 @@ class CaptureTests(unittest.TestCase):
         closed = [dict(agent="codex", root=r, status="inaccessible") for r in ("x", "y")]
         self.assertEqual(len(marks(coverage=dict(agent_profiles=closed))), 2)
         self.assertNotEqual(marks(missing_attachments=1), marks(missing_attachments=2))
+
+    def test_wildcard_does_not_accept_a_loss(self):
+        report = dict(lost_members=[".claude/a.jsonl", ".claude/[1].jsonl"],
+                      reviewed=mac_conversations.validate_reviewed(
+                          dict(lost_members=[".claude/*", ".claude/[1].jsonl"])))
+        self.assertEqual(mac_conversations.outstanding(report)["lost_members"], [".claude/a.jsonl"])
 
     def test_reviewed_losses_clear_without_hiding_the_next(self):
         folder = self.root / ".claude/projects/p"
@@ -434,7 +441,7 @@ class CaptureTests(unittest.TestCase):
         self.assertIn("issues 1", scan("replaced")[0])
         rules["expected_mac"]["stores"][store] = pin
         self.assertEqual(scan("enrolled"), [])
-        for reviewed in (dict(lost_members=[".claude/*"]), dict(unclassified=["**/*"]), dict(unclassified=["*.json*"]),
+        for reviewed in (dict(unclassified=["**/*"]), dict(unclassified=["*.json*"]),
                          dict(unclassified=["*l"]), dict(other=[])):
             with self.assertRaises(ValueError):
                 mac_conversations.validate_reviewed(reviewed)
