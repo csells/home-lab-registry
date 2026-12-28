@@ -1,7 +1,8 @@
 # Mac conversation coverage
 
-Status: active, opened 2026-12-28 UTC. The code in `backup/` is a candidate.
-Production still runs the capture release `70d8dcc` and the reader `5863f6d`.
+Status: active, opened 2026-12-28 UTC. Release `f77cbe0` has run in production
+since 03:21 UTC that day. It replaced the capture release `70d8dcc` and the
+reader `5863f6d`.
 
 ## Goal
 
@@ -49,19 +50,40 @@ custom location matched none of them, so its conversations are not archived.
 
 - [x] Pass the full workflow on `5da1944`, including the macOS job. Its first
   attempt was cancelled because no runner picked it up.
-- [ ] Pass the workflow on the final candidate. Its Python suites pass on Debian
-  13. On macOS one test needs a search tool that is not installed.
+- [x] Pass the full workflow on `f77cbe0`, including the macOS job.
 
 ### 5. Production
 
-- [x] Prepare and rehearse the install and rollback scripts. The Backrest and
-  timer steps can only run on the production controller.
-- [ ] Install the exporters, controller, monitor, receiver and policies together
-  after the staged candidate is approved.
-- [ ] Verify a scheduled capture, its delivery, search for the custom store, a
-  pinned read, and the next quiet run.
-- [ ] Record the release and its rollback in the registry and in
+- [x] Prepare the install and rollback scripts. The Mac and reader rollbacks
+  were rehearsed. The controller rollback was not.
+- [x] Install the exporters, controller, monitor, receiver and policies together.
+- [x] Verify a capture through the Backrest plan and its hooks, delivery by the
+  regular timer, search for the custom store and a pinned read.
+- [x] Record the release and its rollback in the registry and in
   [the architecture](../architecture/current.md#agent-conversation-archive).
+- [x] Remove the staging guest, its copies of the archive and its keys.
+- [ ] Verify the next captures started by the daily schedule.
+- [ ] Release the held predecessor after several good daily receipts.
+
+### Production results
+
+| Step | Result |
+| --- | --- |
+| First capture, three sources | Committed in 20 minutes, no gaps |
+| First delivery | 68 minutes on the regular timer, health clean |
+| Second capture, two sources | Committed in 14 minutes, no gaps. Delivered in 21 minutes, health clean. |
+| Custom Goose store | 32 sessions and 15,381 messages, all found by search. All 3,921 files read back with matching digests. |
+
+Reading back from Drive took most of the delivery. Each small file is a separate
+request, and one Goose session holds 3,404 saved tool outputs. The whole folder
+is sent again when that session changes.
+
+One of the three sources was retired between the first and second captures,
+because its guest was decommissioned. The controller stopped expecting it and
+the receiver did not, so the receiver refused the capture. The next attempt
+passed after its list was corrected. The 1,321 files of the retired source are
+still in search. The [archive guide](../../backup/README.md) now lists every
+place to change.
 
 ## Findings
 

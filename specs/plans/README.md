@@ -14,7 +14,7 @@ the public repository and this index.
 | [0005 Inventory coverage and change delivery](0005-inventory-coverage-and-change-delivery.md) | One closing item: enroll the user-service publisher, whose candidate passed staging. |
 | [0013 Local agent archive](0013-local-agent-archive.md) | Production serves ranked native files from compressed storage. Everything readable is indexed since December 25, in an index a quarter of the former size. Open: daily index cost in production, text in older revisions, alert and rollback checks, and producer coverage. |
 | [0014 Pool images for every test VM](0014-pool-recipes-for-every-test-vm.md) | Open: moving hand-made test guests into pools, the NVMe move, and plan 0015's remainder: sized Mac leases, image-import edge cases and a pinned compiler. |
-| [0016 Mac conversation coverage](0016-mac-conversation-coverage.md) | Candidate scanner for every agent store on the operator Mac. Corrected and rehearsed at full size on real data. Open: CI on the final candidate and production. |
+| [0016 Mac conversation coverage](0016-mac-conversation-coverage.md) | Production captures every agent store on the operator Mac since December 28. Open: the next daily receipts and release of the held predecessor. |
 | [0017 Permanent thread purge](0017-thread-purge.md) | Built and verified on staging with real threads: ownership by content, shared stores edited by row, recovery proven before backups go, and a report naming every store. Production has no purge support. |
 
 ## Archived

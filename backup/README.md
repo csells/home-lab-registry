@@ -151,7 +151,7 @@ session files hold the conversation requests.
 A changing discovered input is reported as deferred after retries. A changing
 or absent required input fails the capture.
 
-### Mac conversation discovery candidate
+### Mac conversation discovery
 
 Merge [the Mac overlay](profiles/mac-conversations.json) into the **existing**
 private native policy. Preserve the legacy selectors, required directories and
@@ -1244,6 +1244,12 @@ Configure `sources` with dedicated exporter commands and scopes,
 retired records in the read-only registry list so discovery can distinguish
 retirement from a missing binding. Unknown producers, absent bindings and
 missing enrolled sources fail collection before any exporter runs.
+
+To retire a source, remove it from `sources` and `expected_source_ids` on the
+controller and from `expected_source_ids` in the search receiver's
+`receiver.json`. The receiver refuses a capture that lacks a source it still
+expects. Make the same change in any saved rollback configuration. Search keeps
+the conversations already delivered from the retired source.
 
 For an eligible installation, put the writer under
 `/opt/agent-conversation-archive` and its private config in

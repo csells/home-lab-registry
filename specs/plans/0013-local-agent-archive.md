@@ -1,7 +1,7 @@
 # Local agent archive
 
 Status: active, reconciled 2026-12-25 UTC. Production has run since
-2026-12-14 UTC, on release `5863f6d` since December 25. Release `78151bc`
+2026-12-14 UTC, on release `5863f6d` from December 25 and `f77cbe0` since December 28. Release `78151bc`
 applied [eight daily receipts](#production-observations-through-december-25).
 The [production evidence](../research/2026-12-14-archive-release.md) and
 [architecture](../architecture/current.md#agent-conversation-archive)

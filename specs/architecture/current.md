@@ -1,7 +1,7 @@
 # Current home-lab architecture
 
-Reconciled 2026-12-25 UTC against main, platform release `68790f1c`
-and the production archive release `5863f6d`. The archive reader and
+Reconciled 2026-12-28 UTC against main, platform release `68790f1c`
+and the production archive release `f77cbe0`. The archive reader and
 controller have their own deployment lifecycle.
 Use the registry for current inventory, access and operational evidence.
 
@@ -592,6 +592,18 @@ segment before publishing it and adds an operator `--rebuild`. One rebuild
 took the index from 37.5 to 8.1 GB
 ([evidence](../research/2026-12-25-archive-index-growth.md#production)).
 
+Since December 28 release `f77cbe0` runs on all three parts of the pipeline:
+the Mac exporters, the backup controller and the search guest. The
+[Mac scanner](../../backup/exporters/mac_conversations.py) finds agent profiles
+and Goose stores in custom locations, beside the fixed selection used before.
+A capture reports what it skipped, could not read, did not recognize or no
+longer finds. Reviewed entries stay quiet, and each new gap sends its own
+alert. The [BB event ledger](../../backup/exporters/bb_event_ledger.py) compares
+only what BB never rewrites. The [receiver](../../backup/receive_search_receipt.py)
+matches an earlier import by machine, session, file name and digest.
+[Plan 0016](../plans/0016-mac-conversation-coverage.md) holds the rehearsal and
+production evidence.
+
 The Drive receiver and experimental direct writer publish the latest pins before
 [automatic maintenance](../../backup/index_maintenance.py).
 The initial policy triggers at eight segments or one hidden base location
@@ -662,8 +674,8 @@ Existing snapshot-history URLs still open individual restic captures and receipt
 Other backup plans open their snapshot lists. Production captures on December 8 and 9 passed independent
 Drive manifest and freshness checks.
 
-The candidate [collector](../../backup/exporters/collect_plan.py) validates
-source bindings against the [producer inventory](../../backup/exporters/fleet_inventory.py)
+The [collector](../../backup/exporters/collect_plan.py) can validate
+source bindings, which production does not configure, against the [producer inventory](../../backup/exporters/fleet_inventory.py)
 before running exporters. Separately owned staging guests have inventory-only
 coverage in the verification report. The [T3 exporter](../../backup/exporters/t3_sessions.py)
 retains scoped projection rows and linked files. Drive readback verified the
