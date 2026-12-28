@@ -560,7 +560,12 @@ def capture(root: Path, output: Path, rules: dict, previous: dict | None = None,
                     continue
                 if session_tree.identify(matchers, name, session_tree.UNKNOWN_START) and name not in manifest["revisions"]:
                     prior_members.add(name)
-        report["lost_members"] = sorted((prior_members | set(baseline.get("lost_members", []))) - present)
+        # Archiving a Codex thread moves its transcript. The same conversation
+        # under another captured path is not a loss.
+        held = {session_tree.identify(matchers, name, session_tree.UNKNOWN_START) for name in present} - {None}
+        absent = (prior_members | set(baseline.get("lost_members", []))) - present
+        report["lost_members"] = sorted(name for name in absent if session_tree.identify(
+            matchers, name, session_tree.UNKNOWN_START) not in held)
         # Keep the previous digest if a store disappears and later returns.
         report["rows"] = baseline.get("rows", {}) | report["rows"]
         report["message_peaks"] = peaks

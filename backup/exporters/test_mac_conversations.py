@@ -395,6 +395,30 @@ class CaptureTests(unittest.TestCase):
             self.assertFalse(mac_conversations.secret(f"notes_new{middle} (1).txt"))
             self.assertLess(time.monotonic() - start, 1)
 
+    def test_archived_codex_thread_is_not_lost(self):
+        def leaf(number):
+            return f"rollout-2026-01-01T00-00-00-00000000-0000-4000-8000-00000000000{number}.jsonl"
+        folder, archive = self.root / ".codex/sessions/2026/01/01", self.root / ".codex/archived_sessions"
+        folder.mkdir(parents=True)
+        archive.mkdir()
+        for number in (1, 2, 3):
+            (folder / leaf(number)).write_text("{}")
+        rules, head = dict(mac_conversations=True), {}
+        def scan(step):
+            nonlocal head
+            (self.root / step).mkdir()
+            head = session_files.capture(self.root, self.root / step, rules, head.get("revisions"),
+                                         prior_mac=head.get("coverage", {}).get("mac_conversations"))
+            return head["coverage"]["mac_conversations"]["lost_members"]
+        self.assertEqual(scan("a"), [])
+        (folder / leaf(1)).rename(archive / leaf(1))
+        self.assertEqual(scan("b"), [])
+        self.assertIn(f".codex/archived_sessions/{leaf(1)}", [f["path"] for f in head["files"]])
+        (folder / leaf(2)).unlink()
+        self.assertEqual(scan("c"), [f".codex/sessions/2026/01/01/{leaf(2)}"])
+        (archive / leaf(1)).unlink()
+        self.assertEqual(len(scan("d")), 2)
+
     def test_bb_housekeeping_is_not_a_loss(self):
         from bb_event_ledger import Ledger
         def item(kind, **fields):
