@@ -84,41 +84,63 @@ def read_exact(source: Path, expected: FileState, destination: Path | None = Non
     return digest.hexdigest()
 
 
-def profile_matches(parent, parts, inaccessible):
+def profile_matches(parent, parts, inaccessible, block=None):
     """Match a scoped glob without hiding unreadable subdirectories."""
     if not parts:
         yield parent
         return
     head, *tail = parts
+    if block and not any(c in head for c in "*?["):
+        if block(head):
+            return
+        path = parent / head
+        try:
+            mode = path.lstat().st_mode
+            if stat.S_ISLNK(mode):
+                inaccessible.add(path)
+            elif not tail or stat.S_ISDIR(mode):
+                yield from profile_matches(path, tail, inaccessible, block)
+        except (FileNotFoundError, NotADirectoryError):
+            pass
+        except PermissionError:
+            inaccessible.add(path)
+        return
     if head == "**":
-        yield from profile_matches(parent, tail, inaccessible)
+        yield from profile_matches(parent, tail, inaccessible, block)
     try:
         with os.scandir(parent) as entries:
             for entry in entries:
+                if block and block(entry.name):
+                    continue
                 path = Path(entry.path)
+                if entry.is_symlink() and (head == "**" or fnmatchcase(entry.name, head)):
+                    inaccessible.add(path)
+                    continue
                 if head == "**":
                     if entry.is_dir(follow_symlinks=False):
-                        yield from profile_matches(path, parts, inaccessible)
+                        yield from profile_matches(path, parts, inaccessible, block)
                     elif not tail:
                         yield path
                 elif fnmatchcase(entry.name, head):
                     if not tail:
                         yield path
                     elif entry.is_dir(follow_symlinks=False):
-                        yield from profile_matches(path, tail, inaccessible)
+                        yield from profile_matches(path, tail, inaccessible, block)
     except (FileNotFoundError, NotADirectoryError):
         return
     except PermissionError:
         inaccessible.add(parent)
 
 
-def discover_profiles(root, profiles, files, databases):
+def discover_profiles(root, profiles, files, databases, block=None):
     report = []
     for profile in profiles:
         pattern = relative_path(profile["root"])
         inaccessible = set()
-        if any(c in str(pattern) for c in "*?["):
-            directories = sorted(set(profile_matches(root, pattern.parts, inaccessible)))
+        if block and (any(block(p) for p in pattern.parts) or any(c in pattern.parts[0] for c in "*?[")):
+            raise ValueError("Protected or unbounded profile")
+        if not profile.get("literal_root") and any(c in str(pattern) for c in "*?["):
+            directories = sorted(set(profile_matches(root, pattern.parts, inaccessible, block)))
         else:
             directories = [root / pattern]
         if not directories and not inaccessible:
@@ -135,7 +157,7 @@ def discover_profiles(root, profiles, files, databases):
                 matched = set()
                 for name, dest in (("files", files), ("databases", databases)):
                     for glob in profile.get(name, []):
-                        for path in profile_matches(directory, relative_path(glob).parts, inaccessible):
+                        for path in profile_matches(directory, relative_path(glob).parts, inaccessible, block):
                             if not path.is_symlink() and path.is_file():
                                 relative = path.relative_to(root)
                                 matched.add(relative)
@@ -160,14 +182,39 @@ def discover(root: Path, rules: dict) -> tuple[set[Path], set[Path], dict]:
     files = {relative_path(path) for path in rules.get("files", [])}
     databases = {relative_path(path) for path in rules.get("sqlite", [])}
     coverage = {}
+    block = None
+    if rules.get("mac_conversations"):
+        from mac_conversations import protected as block
+        if any(block(part) for rel in files | databases for part in rel.parts):
+            raise ValueError("Protected explicit input")
     for key, paths in (("file_globs", files), ("sqlite_globs", databases)):
         for pattern in rules.get(key, []):
-            relative_path(pattern)
-            matches = {path.relative_to(root) for path in root.glob(pattern) if path.is_file()}
+            parts = relative_path(pattern).parts
+            if block:
+                if any(block(part) for part in parts):
+                    coverage.setdefault("excluded_selectors", []).append(pattern)
+                if any(c in parts[0] for c in "*?["):
+                    raise ValueError("Unbounded Mac selector")
+                denied = set()
+                matches = {path.relative_to(root) for path in profile_matches(root, parts, denied, block)
+                           if path.is_file()}
+                if denied:
+                    coverage.setdefault("blocked_selectors", []).append(pattern)
+            else:
+                matches = {path.relative_to(root) for path in root.glob(pattern) if path.is_file()}
             paths.update(matches)
             coverage[pattern] = len(matches)
     if "agent_profiles" in rules:
-        coverage["agent_profiles"] = discover_profiles(root, rules["agent_profiles"], files, databases)
+        profiles = list(rules["agent_profiles"])
+        if block and rules.get("native_retention_spool") == ".local/share/agent-archive/native-retention":
+            # This explicit spool lives beneath an otherwise protected root.
+            # Allow only its two recorder layouts, never the parent tree.
+            for agent in ("claude-code", "codex"):
+                item = dict(agent=agent, root=rules["native_retention_spool"] + "/" + agent, files=["**/*.jsonl"])
+                if item in profiles:
+                    profiles.remove(item)
+                    coverage.setdefault("agent_profiles", []).extend(discover_profiles(root, [item], files, databases))
+        coverage.setdefault("agent_profiles", []).extend(discover_profiles(root, profiles, files, databases, block))
     if "gas_city_configs" in rules:
         enrolled = {root / item["root"] for item in coverage.get("agent_profiles", [])
                     if item["status"] in ("readable", "no-matches")}
@@ -223,18 +270,22 @@ def capture_cloned_group(root: Path, output: Path, before: dict, previous: dict,
 
 
 def capture_group(root: Path, output: Path, required: set[Path], optional: set[Path], previous: dict,
-                  clone: bool, *, force=False):
+                  clone: bool, *, force=False, reserve=0):
     previous = {rel.as_posix(): previous[rel.as_posix()] for rel in required | optional
                 if rel.as_posix() in previous}
     for attempt in range(3):
         try:
             before = states(root, required, optional)
+            if clone or force:
+                require_space(output, reserve, sum(v.size for v in before.values()))
             if clone:
                 files, revisions = capture_cloned_group(root, output, before, {} if force else previous,
                                                        required, optional)
                 return files, revisions, False
             revisions = {rel.as_posix(): read_exact(root / rel, state) for rel, state in before.items()}
             changed = force or revisions != previous
+            if changed:
+                require_space(output, reserve, sum(v.size for v in before.values()))
             files = []
             for rel, state in before.items():
                 checksum = read_exact(root / rel, state, output / rel if changed else None)
@@ -254,14 +305,14 @@ def capture_group(root: Path, output: Path, required: set[Path], optional: set[P
 
 
 @contextmanager
-def sqlite_source_copy(source: Path, scratch: Path | None = None):
+def sqlite_source_copy(source: Path, scratch: Path | None = None, *, reserve=0):
     """Copy a stable SQLite file set without opening the source with SQLite."""
     with tempfile.TemporaryDirectory(dir=scratch, prefix="sqlite-source-") as directory:
         output = Path(directory)
         database = Path(source.name)
         journals = {Path(source.name + suffix) for suffix in ("-wal", "-journal")}
         _, _, deferred = capture_group(
-            source.parent, output, {database}, journals, {}, sys.platform == "darwin",
+            source.parent, output, {database}, journals, {}, sys.platform == "darwin", reserve=reserve,
         )
         if deferred:
             raise Changed("SQLite source changed while copying its database and journal")
@@ -269,19 +320,45 @@ def sqlite_source_copy(source: Path, scratch: Path | None = None):
 
 
 def capture(root: Path, output: Path, rules: dict, previous: dict | None = None, *,
-            prior_retention=None, retry=()) -> dict:
+            prior_retention=None, retry=(), prior_mac=None) -> dict:
+    mac = rules.get("mac_conversations", False)
+    reserve = rules.get("minimum_free_bytes", 1024**3 if mac else 0)
+    if mac:
+        import mac_conversations
+        import session_tree
+        history = session_tree.CLAUDE_HISTORY
+        stores, profiles, issues, aliases = mac_conversations.inventory(root, rules)
+        # Keep this census independent of the broad legacy file selectors.
+        matched = set()
+        observed = discover_profiles(root, profiles, matched, set(), mac_conversations.protected)
     required, databases, coverage = discover(root, rules)
+    if mac:
+        coverage.setdefault("agent_profiles", []).extend(observed)
+        required.update(matched)
     projection = rules.get("codex_projection_database")
     projection = relative_path(projection) if projection is not None else None
     if projection is not None:
         if projection.parts[0] == "codex-projection":
             raise ValueError("Codex input conflicts with the generated conversation directory")
+        if mac and any(mac_conversations.protected(part) for part in projection.parts):
+            raise ValueError("Protected projection source")
         required.add(projection)
         databases.add(projection)
     previous = previous or {}
     prior_projection = {file: digest for file, digest in previous.items()
                         if Path(file).is_relative_to("codex-projection")}
     goose = {relative_path(path) for path in rules.get("goose_databases", [])}
+    if mac:
+        goose.update(stores)
+        if any(mac_conversations.protected(part) for path in goose for part in path.parts):
+            raise ValueError("Protected Goose store")
+        prior_mac = prior_mac or {}
+        report = coverage["mac_conversations"] = {
+            "stores": {}, "issues": issues, "aliases": aliases, "rows": {},
+            "rewritten": list(prior_mac.get("rewritten", [])),
+        }
+        if any(path.is_relative_to("goose/sessions") for path in required):
+            raise ValueError("Goose projection overlaps native files")
     if len({path.parent for path in goose}) != len(goose):
         raise ValueError("Goose databases must have distinct session directories")
     for db in goose:
@@ -308,13 +385,20 @@ def capture(root: Path, output: Path, rules: dict, previous: dict | None = None,
     explicit = set(rules.get("files", [])) | set(rules.get("sqlite", []))
     if projection is not None:
         explicit.add(projection.as_posix())
+    replay = set(rules.get("replay_paths", ()))
     for rel in sorted(normal | databases):
         clone = sys.platform == "darwin" and rel in databases
         # A deferred input needs a fresh receipt even if it settled back
         # to the same bytes. Compare the whole SQLite group together.
-        force = rel.as_posix() in retry or (rel == projection and not prior_projection)
+        force = rel.as_posix() in replay or rel.as_posix() in retry or (rel == projection and not prior_projection)
+        if mac and str(rel) == history:
+            # Re-deliver legacy aggregates once, even if the bytes are unchanged.
+            force |= prior_mac.get("claude_history", {}).get("sha256") != previous.get(history)
+        if mac and rel in matched and not prior_mac:
+            from session_tree import scoped_identity
+            force |= scoped_identity(str(rel), "id") != "id"
         files, revisions, deferred = capture_group(root, output, {rel}, groups.get(rel, set()), previous, clone,
-                                                  force=force)
+                                                  force=force, reserve=reserve)
         if deferred:
             if rel.as_posix() in explicit:
                 raise Changed(f"Required input could not be captured consistently: {rel}")
@@ -323,6 +407,10 @@ def capture(root: Path, output: Path, rules: dict, previous: dict | None = None,
             manifest["sqlite_databases"].append(rel.as_posix())
         manifest["files"].extend(files)
         manifest["revisions"].update(revisions)
+    # Only a positive transfer retires a deferral, even if the selector
+    # stopped matching or a sibling kept the parent profile readable.
+    delivered = {e["path"] for e in manifest["files"]}
+    manifest["deferred"] = sorted(set(manifest["deferred"]) | (set(retry) - delivered))
     if "native_retention_spool" in rules:
         import native_watermarks
         manifest["coverage"]["native_retention"] = native_watermarks.measure(
@@ -345,16 +433,120 @@ def capture(root: Path, output: Path, rules: dict, previous: dict | None = None,
     if goose:
         import goose_sessions
     for db in sorted(goose):
-        files, revisions, folders, count = goose_sessions.capture(root / db, output, db.parent, previous or {})
+        if mac:
+            census = report["stores"][db.as_posix()] = {}
+            store = None if db == mac_conversations.STANDARD else db.as_posix()
+            files, revisions, folders, count = goose_sessions.capture(
+                root / db, output, Path("goose/sessions"), previous, store=store, census=census,
+                continuity=(report, prior_mac), reserve=reserve)
+        else:
+            files, revisions, folders, count = goose_sessions.capture(root / db, output, db.parent, previous)
         manifest["files"].extend(files)
         manifest["revisions"].update(revisions)
         manifest.setdefault("conversation_folders", {}).update(folders)
-        manifest["coverage"][db.as_posix()] = count
+        if not mac:
+            manifest["coverage"][db.as_posix()] = count
+    if mac:
+        active = {p["root"] for p in coverage["agent_profiles"] if p["status"] == "readable"}
+        report["profiles"] = sorted(active)
+        matchers = session_tree.matchers({}, "native")
+        report["unclassified"] = []
+        report["streams"] = []
+        report["members"] = sorted(name for name in manifest["revisions"] if name.startswith("goose/sessions/"))
+        report["streams"].extend(name for name in report["members"] if name.endswith(".jsonl"))
+        changed = {entry["path"] for entry in manifest["files"]}
+        # An unchanged legacy selector may have never been indexed. Include
+        # all ordinary files, except the separately verified recorder spool.
+        spool = rules.get("native_retention_spool")
+        matched.update(path for path in normal if not spool or not path.is_relative_to(spool))
+        classified = set()
+        # On a busy input capture_group returns the previous digest. It
+        # proves neither delivery nor a census, especially during migration.
+        # Drop any cached census until a retry actually sends the bytes.
+        if history in manifest["deferred"]:
+            report["unclassified"].append(history)
+        elif history in manifest["revisions"]:
+            pin = manifest["revisions"][history]
+            census = (session_tree.claude_census(output / history, pin) if history in changed
+                      else prior_mac["claude_history"])
+            report["claude_history"] = census
+            if census["valid"] and not census["invalid"]:
+                classified.add(history)
+            else:
+                report["unclassified"].append(history)
+        elif history in previous or "claude_history" in prior_mac:
+            report["unclassified"].append(history)
+        for path in sorted(matched):
+            name = path.as_posix()
+            if name == history or name not in manifest["revisions"]:
+                continue
+            session = session_tree.identify(matchers, name, session_tree.UNKNOWN_START)
+            if session is None and name in changed:
+                session = session_tree.identify_stream(name, output / path, session_tree.UNKNOWN_START)
+            if session is None and name not in changed and name in prior_mac.get("streams", []):
+                report["members"].append(name)
+                report["streams"].append(name)
+                continue
+            if session is None:
+                report["unclassified"].append(name)
+            else:
+                report["members"].append(name)
+                if session_tree.primary_stream(session[0], session[1], session[3]):
+                    report["streams"].append(name)
+        report["unclassified"] = sorted(set(report["unclassified"]) |
+                                        (set(prior_mac.get("unclassified", ())) - set(report["members"]) - classified))
+        # Carry an unresolved loss until the producer returns or an operator
+        # reconciles the baseline. A single empty scan must not erase the alert.
+        baseline = prior_mac or {}
+        enrollment = rules.get("expected_mac", {})
+        # Must be supplied from a separately reviewed, pre-capture inventory.
+        expected = set(baseline.get("expected", ())) | set(enrollment.get("profiles", []))
+        enrolled = enrollment.get("stores", {})
+        report["preflight"] = bool(enrolled and enrollment.get("profiles"))
+        if not isinstance(enrolled, dict) or not isinstance(enrollment.get("profiles", []), list):
+            raise ValueError("Invalid independent Mac inventory")
+        for name, pin in enrolled.items():
+            if (relative_path(name).name != "sessions.db" or not isinstance(pin, list)
+                    or len(pin) != 2 or not all(type(value) is int for value in pin)):
+                raise ValueError("Invalid store enrollment")
+        expected.update(enrolled)
+        pins = dict(baseline.get("store_pins", {}))
+        for path, pin in enrolled.items():
+            pins.setdefault(path, pin)
+        for db in goose:
+            st = (root / db).lstat()
+            pin = [st.st_dev, st.st_ino]
+            if pins.setdefault(str(db), pin) != pin or enrolled.get(str(db), pin) != pin:
+                report["issues"].append(str(db))
+        report["store_pins"] = pins
+        expected.update(active)
+        expected.update(report["stores"])
+        report["expected"] = sorted(expected)
+        report["missing"] = sorted(expected - active - report["stores"].keys())
+        counts = {key: n for sessions in report["stores"].values() for key, n in sessions.items()}
+        peaks = dict(baseline.get("message_peaks", {}))
+        for key, count in counts.items():
+            peaks[key] = max(peaks.get(key, 0), count)
+        present = set(report["members"])
+        # A removed stream can be absent even on the first upgraded scan.
+        # Use previously known producer paths, including legacy selectors.
+        prior_members = set(baseline.get("members", []))
+        if not prior_mac:
+            for name in previous:
+                if name in present or name.startswith("codex-projection/"):
+                    continue
+                if session_tree.identify(matchers, name, session_tree.UNKNOWN_START) and name not in manifest["revisions"]:
+                    prior_members.add(name)
+        report["lost_members"] = sorted((prior_members | set(baseline.get("lost_members", []))) - present)
+        # Keep the previous digest if a store disappears and later returns.
+        report["rows"] = baseline.get("rows", {}) | report["rows"]
+        report["message_peaks"] = peaks
+        report["regressed"] = sum(counts.get(key, -1) < n for key, n in peaks.items())
     if projection is not None:
         if projection.as_posix() in manifest["sqlite_databases"]:
             from codex_projection import export
 
-            with (sqlite_source_copy(output / projection, output) as source,
+            with (sqlite_source_copy(output / projection, output, reserve=reserve) as source,
                   closing(sqlite3.connect(source.as_uri() + "?mode=ro", uri=True)) as db):
                 projected = export(db, output, prior_projection)
             manifest["files"].extend(projected["files"])
@@ -370,7 +562,7 @@ def capture(root: Path, output: Path, rules: dict, previous: dict | None = None,
     return manifest
 
 
-REPORT_TYPES = {"agent_profiles": list, "gas_city_observe_paths": list, "native_retention": dict,
+REPORT_TYPES = {"mac_conversations": dict, "agent_profiles": list, "gas_city_observe_paths": list, "native_retention": dict,
                 "server_provider_threads": dict, "worker_runs": dict}
 COVERAGE_METRICS = REPORT_TYPES.keys()
 ROLE_REPORTS = {
@@ -405,17 +597,35 @@ def coverage_problems(source, manifest):
     for metric in sorted(required):
         if coverage.get(metric) is None:
             problems.append(f"{name} has no {metric} coverage report")
+    raw = manifest.get("coverage", {})
+    if any(raw.get(metric) for metric in ("missing_threads", "event_gaps", "missing_assets", "orphan_events")):
+        problems.append(f"{name} has unresolved conversation discovery gaps")
+    if "mac_conversations" in coverage:
+        report = coverage["mac_conversations"]
+        if (not report["preflight"] or raw.get("blocked_selectors") or report["issues"]
+                or report["lost_members"] or report["rewritten"]
+                or report["missing"] or report["regressed"]
+                or report["unclassified"] or not report["expected"]):
+            problems.append(f"{name} has unresolved conversation discovery gaps")
     if any(profile["status"] in ("inaccessible", "symlink") for profile in coverage.get("agent_profiles", [])):
         problems.append(f"{name} has inaccessible agent profiles")
     if any(not location["enrolled"] for location in coverage.get("gas_city_observe_paths", [])):
         problems.append(f"{name} has unenrolled Gas City transcript directories")
+    if source.get("require_thread_census"):
+        observed = set(manifest.get("event_ledgers", {}))
+        if (not observed or observed != set(manifest.get("event_pins", {}))
+                or set(source.get("expected_threads", [])) - observed
+                or "attachment_associations" not in manifest or "missing_threads" not in raw):
+            problems.append(f"{name} has incomplete BB coverage report")
     if "enrolled_provider_ids" in source:
         if "server_provider_threads" not in coverage and "server_provider_threads" not in required:
             problems.append(f"{name} has no provider inventory")
-        elif set(coverage.get("server_provider_threads", {})) - set(source["enrolled_provider_ids"]):
+        elif set(coverage.get("server_provider_threads", {})) != set(source["enrolled_provider_ids"]):
             problems.append(f"{name} has unenrolled providers")
     retention = coverage.get("native_retention")
     if retention is not None:
+        if not retention["journals"] and "native_retention" in required:
+            problems.append(f"{name} native retention has no observed hooks")
         if not retention["present"]:
             problems.append(f"{name} native retention spool is missing")
         if retention["free_bytes"] < retention["minimum_free_bytes"]:
@@ -444,7 +654,8 @@ def require_space(directory, reserve, additional=0):
     """Check the operator's reserve before a known allocation."""
     if type(reserve) is not int or reserve < 0:
         raise ValueError("Invalid free-space reserve")
-    if reserve and shutil.disk_usage(directory).free < reserve + additional:
+    location = Path(directory)
+    if reserve and shutil.disk_usage(location if location.exists() else location.parent).free < reserve + additional:
         raise ValueError("Archive write would breach the free-space reserve")
 
 
@@ -482,6 +693,30 @@ def verify(root: Path, *, scratch: Path | None = None, reserve=0) -> None:
             or read_exact(path, expected) != entry["sha256"]
         ):
             raise ValueError("Restored bytes differ from the capture")
+    mac = manifest.get("coverage", {}).get("mac_conversations")
+    if mac is not None:
+        import session_tree
+        history = session_tree.CLAUDE_HISTORY
+        census = mac.get("claude_history")
+        if census is not None:
+            pin = manifest["revisions"].get(history)
+            if (not pin or census["sha256"] != pin or
+                    (Path(history) in entries and session_tree.claude_census(root / history, pin) != census)):
+                raise ValueError("Invalid Claude history census")
+        members = set(mac["members"])
+        if not set(mac["streams"]) <= members <= manifest["revisions"].keys():
+            raise ValueError("Incomplete Mac member inventory")
+        for sessions in mac["stores"].values():
+            for identity, count in sessions.items():
+                key = relative_path(f"goose/sessions/{identity}/{identity}.jsonl")
+                if key.as_posix() not in mac["streams"] or key.as_posix() not in manifest["revisions"]:
+                    raise ValueError("Discovered Goose conversation missing from revisions")
+                if key in entries:
+                    if key.as_posix() not in manifest.get("conversation_folders", {}):
+                        raise ValueError("Missing Goose folder mapping")
+                    with (root / key).open("rb") as stream:
+                        if sum(1 for _ in stream) != count:
+                            raise ValueError("Goose row count differs from source census")
     retention = manifest.get("coverage", {}).get("native_retention", {})
     for name, row in retention.get("journals", {}).items():
         rel = relative_path(name)
@@ -501,18 +736,29 @@ def verify(root: Path, *, scratch: Path | None = None, reserve=0) -> None:
         rel = relative_path(item)
         if rel not in entries:
             raise ValueError("Manifest database is missing")
-        # Opening a WAL store may create shared-memory files. Use a scratch copy.
+        # No second multi-GiB database allocation on the controller. A read-only
+        # connection can share the verified main inode with a scratch directory.
+        # Keep WAL/shm private. Hot rollback recovery requires a writable copy.
         with tempfile.TemporaryDirectory(dir=scratch, prefix="sqlite-check-") as directory:
             target = Path(directory) / rel.name
             size = sum(entries[p]["bytes"] for p in (rel, Path(f"{rel}-wal"), Path(f"{rel}-journal"))
                        if p in entries)
-            require_space(directory, reserve, size)
-            shutil.copyfile(root / rel, target)
+            linked = False
+            if scratch is not None and Path(f"{rel}-journal") not in entries:
+                try:
+                    os.link(root / rel, target)
+                    linked = True
+                except OSError:
+                    pass  # separate scratch filesystem or protected hard links
+            require_space(directory, reserve, size - entries[rel]["bytes"] if linked else size)
+            if not linked:
+                shutil.copyfile(root / rel, target)
             for suffix in ("-wal", "-journal"):
                 journal = Path(f"{rel}{suffix}")
                 if journal in entries:
                     shutil.copyfile(root / journal, Path(f"{target}{suffix}"))
-            with closing(sqlite3.connect(target)) as db:
+            uri = target.absolute().as_uri() + ("?mode=ro" if linked else "?mode=rw")
+            with closing(sqlite3.connect(uri, uri=True)) as db:
                 if db.execute("PRAGMA integrity_check").fetchall() != [("ok",)]:
                     raise ValueError("The archived SQLite file set failed integrity_check")
     print(f"Verified {len(entries)} files, including {len(manifest['sqlite_databases'])} SQLite stores")
@@ -544,7 +790,7 @@ def main() -> int:
         "files": [str(path) for path in args.file], "sqlite": [str(path) for path in args.sqlite],
     }
     previous = None
-    prior_retention = None
+    prior_retention = prior_mac = None
     retry = set()
     if args.since is not None:
         checkpoint = json.load(sys.stdin) if args.since == Path("-") else json.loads(args.since.read_bytes())
@@ -552,11 +798,17 @@ def main() -> int:
             raise ValueError("Expected a previous capture manifest with revision digests")
         previous = checkpoint["revisions"]
         retry = set(checkpoint.get("deferred", []))
+        prior_mac = checkpoint.get("coverage", {}).get("mac_conversations")
         prior_retention = checkpoint.get("coverage", {}).get("native_retention")
     root = args.root.resolve(strict=True)
     with tempfile.TemporaryDirectory() as directory:
         output = Path(directory)
-        manifest = capture(root, output, rules, previous, prior_retention=prior_retention, retry=retry)
+        reserve = rules.get("minimum_free_bytes", 1024**3 if rules.get("mac_conversations") else 0)
+        if rules.get("mac_conversations") and not reserve:
+            raise ValueError("A positive producer reserve is required")
+        require_space(output, reserve)
+        manifest = capture(root, output, rules, previous, prior_retention=prior_retention, retry=retry, prior_mac=prior_mac)
+        require_space(output, reserve)
         (output / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
         with tarfile.open(fileobj=sys.stdout.buffer, mode="w|") as archive:
             for entry in manifest["files"]:
@@ -569,5 +821,5 @@ if __name__ == "__main__":
     try:
         raise SystemExit(main())
     except (Changed, OSError, ValueError, TypeError, KeyError, sqlite3.Error) as error:
-        print(f"Session file export failed: {error}", file=sys.stderr)
+        print(f"Session file export failed: {type(error).__name__}", file=sys.stderr)
         raise SystemExit(1) from None

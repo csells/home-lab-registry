@@ -21,18 +21,22 @@ NATIVE_RULES = [
     ("t3-code", r"t3-code/threads/(?P<id>[^/]+)/(?P<member>[a-z0-9_]+\.jsonl|attachments/[^/]+)", None),
     ("codex", rf"(?:.*/)?(?:sessions/|archived_sessions/)(?:.*/)?rollout-(?P<date>\d{{4}}-\d{{2}}-\d{{2}})T[^/]*-(?P<id>{UUID})\.jsonl", "rollout.jsonl"),
     ("codex", rf"codex-projection/(?P<id>{UUID})/(?P<member>projection\.jsonl|transcript\.md)", None),
-    ("claude-code", rf"(?:.*/)?\.claude/projects/[^/]+/(?P<id>{UUID})\.jsonl", "session.jsonl"),
+    ("claude-code", rf"(?:.*/)?\.claude/(?:profiles/[^/]+/)?projects/[^/]+/(?P<id>{UUID})\.jsonl", "session.jsonl"),
     ("claude-code", rf"(?:.*/)?(?:\.claude|config)/projects/[^/]+/(?P<id>{UUID})/subagents/(?P<member>agent-[\w-]+\.jsonl)", None),
     ("claude-code", rf"(?:.*/)?config/projects/[^/]+/(?P<id>{UUID})\.jsonl", "session.jsonl"),
     ("pi", rf"(?:.*/)?(?:provider-pi/bridge-data/sessions|pi-bridge-sessions)/pi_(?P<id>{UUID})\.jsonl", "session.jsonl"),
     ("pi", rf"(?:.*/)?[^/]*pi[^/]*/sessions/[^/]+_(?P<id>{UUID})\.jsonl", "session.jsonl"),
     ("vscode-chat", rf"(?:.*/)?chatSessions/(?P<id>{UUID})\.(?P<member>json|jsonl)", None),
     ("goose", r"(?:.*/)?goose/sessions/(?P<id>[^/]+)/(?P<member>.+)", None),
-    ("pi", rf"(?:.*/)?(?:\.pi/agent/sessions|pi-bridge-sessions)/(?:.*/)?(?:[^/]+_)?(?P<id>{UUID})\.jsonl", "session.jsonl"),
+    ("pi", rf"(?:.*/)?(?:\.(?:pi|omp|prime)/(?:profiles/[^/]+/)?agent/sessions|pi-bridge-sessions)/(?:.*/)?(?:[^/]+_)?(?P<id>{UUID})\.jsonl", "session.jsonl"),
+    ("pi", r"\.bb/pi-bridge-sessions/(?P<id>thr_[A-Za-z0-9_-]+)\.jsonl", "session.jsonl"),
+    ("pi", rf"\.local/share/[^/]+/native/[^/]+/agent/sessions/(?:.*/)?(?:[^/]+_)?(?P<id>{UUID})\.jsonl", "session.jsonl"),
     ("spork", rf"(?:.*/)?spork/bridge-data/(?P<id>spork_{UUID})\.json", "session.json"),
     ("claude-code", rf"(?:.*/)?projects/[^/]+/(?P<id>{UUID})/(?P<member>(?:subagents|workflows|tool-results)/.+)", None),
     ("vscode-chat", rf"(?:.*/)?(?:emptyWindow|transferred)ChatSessions/(?P<id>{UUID})\.(?P<member>json|jsonl)", None),
-    ("copilot", r"(?:.*/)?\.copilot/session-state/(?P<id>[^/]+)/(?P<member>events\.jsonl)", None),
+    ("gemini", r"\.gemini/(?:profiles/[^/]+/)?tmp/[^/]+/chats/(?P<id>session-[\w.-]+)\.json", "session.json"),
+    ("continue", rf"\.continue/(?:profiles/[^/]+/)?sessions/(?P<id>{UUID})\.json", "session.json"),
+    ("copilot", r"(?:.*/)?\.copilot/(?:profiles/[^/]+/)?session-state/(?P<id>[^/]+)/(?P<member>events\.jsonl)", None),
 ]
 BB_RULES = [("bb", r"(?P<id>thr_[A-Za-z0-9_-]+)/(?P<member>.+)", None)]
 
@@ -50,6 +54,8 @@ def primary_stream(provider, identity, leaf):
         "worker-recorder": {"records.jsonl"},
         "spork": {"session.json"},
         "vscode-chat": {"session.json", "session.jsonl"},
+        "gemini": {"session.json"},
+        "continue": {"session.json"},
         "copilot": {"events.jsonl"},
         "pi-worker": {"events.jsonl"},
     }.get(provider, {"messages.jsonl"})
@@ -152,6 +158,17 @@ def matchers(profile, kind):
     return [(re.compile(rule["path"]), rule) for rule in rules]
 
 
+def scoped_identity(path, identity):
+    # Keep existing default identities and distinguish parallel producer roots.
+    profile = re.match(r"(.+?/profiles/[^/]+|\.local/share/[^/]+/native/[^/]+|"
+                       r"\.bb/plugins/environment-personal-workspace/host-data/workspaces/[^/]+"
+                       r"/private/codex-home|\.bb/pi-bridge-sessions|\.(?:omp|prime)/agent|"
+                       r"Library/Application Support/Cursor/User)/", path)
+    if profile:
+        return hashlib.sha256(profile[1].encode()).hexdigest() + "." + identity
+    return identity
+
+
 def identify(rules, path, day):
     for pattern, rule in rules:
         match = pattern.fullmatch(path)
@@ -160,14 +177,43 @@ def identify(rules, path, day):
             member = rule.get("member") or fields.get("member") or Path(path).name
             if rule["agent"] == "vscode-chat" and member in ("json", "jsonl"):
                 member = "session." + member
-            return (rule["agent"], fields.get("id") or rule["identity"],
-                    fields.get("date") or day, member)
+            identity = fields.get("id") or rule["identity"]
+            if rule["agent"] != "goose":
+                identity = scoped_identity(path, identity)
+            return (rule["agent"], identity, fields.get("date") or day, member)
     return None
+
+
+CLAUDE_HISTORY = ".claude/history.jsonl"
+CODEX_HISTORY = {".codex/history.jsonl", ".codex/session_index.jsonl"}
+
+
+def claude_prompt_id(line):
+    try:
+        row = json.loads(line)
+    except (ValueError, UnicodeError, RecursionError):
+        return None
+    if isinstance(row, dict) and isinstance(row.get("display"), str):
+        identity = row.get("sessionId")
+        if isinstance(identity, str) and re.fullmatch(UUID, identity):
+            return identity
+    return None
+
+
+def claude_census(source, pin):
+    valid = invalid = 0
+    with source.open("rb") as stream:
+        for line in stream:
+            if claude_prompt_id(line):
+                valid += 1
+            else:
+                invalid += 1
+    return dict(sha256=pin, valid=valid, invalid=invalid)
 
 
 def identify_stream(path, source, day):
     """Recognize a retained provider stream even when another tool renamed it."""
-    if not path.endswith(".jsonl"):
+    if path == CLAUDE_HISTORY or path in CODEX_HISTORY or not path.endswith(".jsonl"):
         return None
     with source.open("rb") as stream:
         first = stream.readline(1024 * 1024)
@@ -197,7 +243,7 @@ def identify_stream(path, source, day):
         day = stamp[:10]
     # Different runtime exports of the same session can contain different turns.
     provenance = hashlib.sha256(path.encode()).hexdigest()
-    return agent, identity, day, f"streams/{provenance}/{Path(path).name}"
+    return agent, scoped_identity(path, identity), day, f"streams/{provenance}/{Path(path).name}"
 
 
 def add_prompt_history(root, catalog, machine, name, source, day, checksum):
@@ -220,9 +266,9 @@ def add_prompt_history(root, catalog, machine, name, source, day, checksum):
                     continue
                 if basename == "session_index.jsonl" and "thread_name" in row:
                     agent, identity = "codex", row.get("id")
-                elif "display" in row:
+                elif "display" in row and name not in CODEX_HISTORY:
                     agent, identity = "claude-code", row.get("sessionId")
-                elif "text" in row:
+                elif "text" in row and name != CLAUDE_HISTORY:
                     agent, identity = "codex", row.get("session_id")
                 else:
                     continue
@@ -287,6 +333,7 @@ UNKNOWN_START = "unknown-start"
 
 def member_start(path, agent, member, identity):
     """Return a UTC day only for evidence of the start of this transcript."""
+    identity = re.sub(r"^[a-f0-9]{64}\.", "", identity)
     metadata = {
         ("pi-worker", "launch.json"): (None, "started_at"),
         ("bb", "thread.json"): ("thread", "createdAt"),

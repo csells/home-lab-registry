@@ -152,7 +152,27 @@ def verify(root: Path) -> int:
     count = sum(entry["path"].endswith("/thread.json") for entry in files)
     if "event_ledgers" in manifest:
         import bb_event_ledger
+        seen = set(manifest["event_ledgers"])
+        exported = {e["path"].split("/")[0] for e in files if e["path"].endswith("/thread.json")}
+        if (len(seen) != manifest["observed_threads"] or seen != set(manifest["attachment_ledgers"])
+                or seen != exported | manifest["revisions"].keys()):
+            raise ValueError("Incomplete BB thread census")
         hashes = {entry["path"]: entry["sha256"] for entry in files}
+        if "attachment_associations" in manifest:
+            census = [(thread, asset) for thread, assets in manifest["attachment_associations"].items()
+                      for asset in assets]
+            linked = {(thread, Path(path).name) for thread, assets in manifest["attachment_ledgers"].items()
+                      for path in assets}
+            missing = set(census) - linked
+            unresolved = manifest["coverage"].get("missing_assets")
+            if (len(census) != len(set(census)) or len(census) != manifest["association_count"]
+                    or linked - set(census) or len(missing) != manifest["missing_attachments"]
+                    or (unresolved is not None and
+                        not {thread + "/" + asset for thread, asset in missing} <= set(unresolved))):
+                raise ValueError("BB attachment associations differ from the reported census")
+        if "event_pins" in manifest and (set(manifest["event_pins"]) != seen or any(
+                manifest["event_pins"][thread] != hashes.get(f"{thread}/events.json") for thread in exported)):
+            raise ValueError("BB event pins differ from the source census")
         for entry in files:
             path = Path(entry["path"])
             if len(path.parts) == 2 and path.name == "thread.json":

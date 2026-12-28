@@ -1,0 +1,9 @@
+{
+  "mac_conversations": true,
+  "minimum_free_bytes": 1073741824,
+  "goose_path_roots": [],
+  "expected_mac": {
+    "profiles": [],
+    "stores": {}
+  }
+}

@@ -39,17 +39,23 @@ def captured_assets(db, thread: str, project: str, output: Path | None, attachme
     links = []
     missing = []
     if {'project_attachments', 'project_attachment_threads'} <= tables:
-        for identity, stored, original, size in db.execute('''
-            SELECT a.id, a.stored_path, a.original_name, a.size_bytes
-            FROM project_attachments a JOIN project_attachment_threads t ON t.attachment_id = a.id
-            WHERE t.thread_id = ? AND a.project_id = ? ORDER BY a.id
-        ''', (thread, project)):
+        for identity, owner, stored, original, size in db.execute('''
+            SELECT t.attachment_id, a.project_id, a.stored_path, a.original_name, a.size_bytes
+            FROM project_attachment_threads t LEFT JOIN project_attachments a ON t.attachment_id = a.id
+            WHERE t.thread_id = ? ORDER BY t.attachment_id
+        ''', (thread,)):
+            if owner != project:
+                # Preserve the association, never read a different project's asset.
+                missing.append({"id": identity, "reason": "missing-row" if owner is None else "project-mismatch"})
+                continue
             stored_path = session_files.relative_path(stored)
             destination = Path('attachments') / bb_history.identifier(identity)
             for root in attachments:
                 relative = Path(project) / stored_path
                 found = session_files.states(root, set(), {relative})
                 if relative in found and found[relative].size == size:
+                    if output:
+                        session_files.require_space(output, 1024**3, size)
                     digest = session_files.read_exact(
                         root / relative, found[relative], output / destination if output else None,
                     )
@@ -107,14 +113,27 @@ def revision(db, metadata: tuple, tables: set[str], ledger) -> str:
 
 
 def export(database: Path, output: Path, attachments: list[Path], previous: dict,
-           selected: set[str]) -> None:
+           selected: set[str], baseline=None) -> None:
     output.mkdir(mode=0o700)
     omitted_assets = 0
     captured = 0
     revisions = {}
+    baseline = baseline or {}
+    prior = baseline.get("coverage", {})
+    known = set(baseline.get("event_ledgers", {})) | set(previous)
+    # Older manifests include changed threads with missing assets only in files.
+    known.update(f["path"].split("/")[0] for f in baseline.get("files", [])
+                 if f["path"].endswith("/events.json"))
+    known.update(prior.get("missing_threads", ()))
+    gaps = set(prior.get("event_gaps", ()))
+    unresolved = set(prior.get("missing_assets", ()))
     ledgers = {}
     attachment_ledgers = {}
-    with (session_files.sqlite_source_copy(database, output.parent) as source,
+    associations = {}
+    pins = {}
+    old_pins = baseline.get("event_pins", {})
+    prior_ledgers = baseline.get("event_ledgers", {}) | baseline.get("absent_ledgers", {})
+    with (session_files.sqlite_source_copy(database, output.parent, reserve=1024**3) as source,
           closing(sqlite3.connect(source.as_uri() + '?mode=ro', uri=True)) as db):
         db.execute('BEGIN')
         tables = {row[0] for row in db.execute("SELECT name FROM sqlite_schema WHERE type='table'")}
@@ -124,24 +143,53 @@ def export(database: Path, output: Path, attachments: list[Path], previous: dict
             FROM threads t LEFT JOIN environments e ON e.id = t.environment_id
             ORDER BY t.created_at, t.id
         ''').fetchall()
+        orphan_events = db.execute("SELECT count(*) FROM events e LEFT JOIN threads t ON e.thread_id=t.id "
+                                   "WHERE t.id IS NULL").fetchone()[0]
         providers = dict(Counter(row[2] or "unknown" for row in threads))
         if selected:
             threads = [row for row in threads if row[0] in selected]
             if len(threads) != len(selected):
                 raise ValueError('A requested BB thread is absent')
+        # Enumerate the association table independently of both joins and
+        # successful thread revisions, including links to missing threads.
+        pair = {"project_attachments", "project_attachment_threads"}
+        if tables & pair and not pair <= tables:
+            raise ValueError("Incomplete BB attachment schema")
+        if pair <= tables:
+            for owner, attachment in db.execute(
+                    "SELECT thread_id, attachment_id FROM project_attachment_threads ORDER BY 1,2"):
+                if selected and owner not in selected:
+                    continue
+                ids = associations.setdefault(bb_history.identifier(owner), [])
+                if ids and ids[-1] == attachment:
+                    raise ValueError("Duplicate BB attachment association")
+                ids.append(bb_history.identifier(attachment))
         for count, metadata in enumerate(threads, 1):
             thread, project, provider, title, created, updated, environment, workspace, archived, deleted, visibility = metadata
             project_key = bb_history.identifier(project)
             attachments_before, missing_before = captured_assets(db, thread, project_key, None, attachments, tables)
             attachment_ledgers[thread] = {a['path']: a['sha256'] for a in attachments_before}
-            ledger = bb_event_ledger.Ledger()
+            seen = {Path(asset["path"]).name for asset in attachments_before}
+            absent = {asset["id"] for asset in missing_before}
+            if seen & absent or (seen | absent) != set(associations.get(thread, ())):
+                raise ValueError("Incomplete BB attachment enumeration")
+            unresolved.update(thread + "/" + asset for asset in absent)
+            for old_asset in baseline.get("attachment_ledgers", {}).get(thread, {}):
+                unresolved.add(thread + "/" + Path(old_asset).name)
+            for present in attachment_ledgers[thread]:
+                unresolved.discard(thread + "/" + Path(present).name)
+            ledger = bb_event_ledger.Ledger(prior_ledgers.get(thread))
             current = hashlib.sha256(json.dumps(
                 [revision(db, metadata, tables, ledger), attachments_before], ensure_ascii=False,
             ).encode('utf-8')).hexdigest()
             ledgers[thread] = ledger.receipt()
-            if not missing_before and previous.get(thread) == current:
+            if not ledger.continuous:
+                gaps.add(thread)
+            if not missing_before and previous.get(thread) == current and thread in old_pins:
+                pins[thread] = old_pins[thread]
                 revisions[thread] = current
                 continue
+            session_files.require_space(output, 1024**3)
             folder = output / bb_history.identifier(thread)
             folder.mkdir()
             write_json(folder / 'thread.json', {
@@ -189,8 +237,28 @@ def export(database: Path, output: Path, attachments: list[Path], previous: dict
             captured += 1
             if count % 25 == 0 or count == len(threads):
                 print(f'[{count}/{len(threads)}] Historical BB threads captured', file=sys.stderr, flush=True)
-    write_json(output / 'manifest.json', {'schema': 1, 'threads': captured, 'observed_threads': len(threads),
-               'event_ledgers': ledgers, 'attachment_ledgers': attachment_ledgers, 'coverage': {'server_provider_threads': providers}, 'missing_attachments': omitted_assets, 'revisions': revisions, 'files': bb_history.manifest_files(output)})
+    for owner in associations.keys() - ledgers.keys():
+        unresolved.update(owner + "/" + asset for asset in associations[owner])
+        omitted_assets += len(associations[owner])
+    coverage = {"server_provider_threads": providers}
+    if not selected:
+        for thread, assets in baseline.get("attachment_ledgers", {}).items():
+            if thread not in ledgers:
+                unresolved.update(thread + "/" + Path(asset).name for asset in assets)
+        coverage.update(orphan_events=orphan_events, missing_threads=sorted(known - ledgers.keys()), event_gaps=sorted(gaps),
+                        missing_assets=sorted(unresolved))
+    session_files.require_space(output, 1024**3)
+    files = bb_history.manifest_files(output)
+    pins.update({entry["path"].split("/")[0]: entry["sha256"] for entry in files
+                 if entry["path"].endswith("/events.json")})
+    write_json(output / "manifest.json", {
+        "attachment_associations": associations, "association_count": sum(map(len, associations.values())),
+        "event_pins": pins, "absent_ledgers": {k: v for k, v in prior_ledgers.items() if k not in ledgers},
+        "schema": 1, "threads": captured, "observed_threads": len(threads),
+        "event_ledgers": ledgers, "attachment_ledgers": attachment_ledgers,
+        "coverage": coverage, "missing_attachments": omitted_assets,
+        "revisions": revisions, "files": files,
+    })
     bb_history.verify(output)
     print(f'{omitted_assets} historical attachment references lack source bytes')
 
@@ -214,12 +282,12 @@ def main() -> int:
     database = args.database.resolve(strict=True)
     attachments = [root.resolve(strict=True) for root in args.attachment_root]
     if args.output:
-        export(database, args.output.absolute(), attachments, previous['revisions'], set(args.thread))
+        export(database, args.output.absolute(), attachments, previous['revisions'], set(args.thread), previous)
         return 0
     with tempfile.TemporaryDirectory() as directory:
         root = Path(directory) / 'bb'
         with redirect_stdout(sys.stderr):
-            export(database, root, attachments, previous['revisions'], set(args.thread))
+            export(database, root, attachments, previous['revisions'], set(args.thread), previous)
         with tarfile.open(fileobj=sys.stdout.buffer, mode='w|') as archive:
             for path in sorted(root.rglob('*')):
                 if path.is_file():

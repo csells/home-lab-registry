@@ -38,6 +38,8 @@ def supplemental_member(agent, identity, physical):
     if agent == "codex" and len(parts) >= 3 and parts[-3:-1] == ("codex-projection", identity):
         if parts[-1] in {"projection.jsonl", "transcript.md"}:
             return parts[-1]
+    if agent == "claude-code" and HEX.fullmatch(identity.partition(".")[0]) and "." in identity:
+        identity = identity.partition(".")[2]
     if agent == "claude-code" and identity in parts:
         start = parts.index(identity) + 1
         if parts[start:start + 1] in (("tool-results",), ("workflows",), ("subagents",)):

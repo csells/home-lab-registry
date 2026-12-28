@@ -12,7 +12,7 @@ import unittest
 
 import bb_native_links
 import bb_event_ledger
-from collect_plan import capture_with_reserve
+from collect_plan import collect_one
 import fleet_inventory
 import t3_sessions
 import session_files
@@ -51,14 +51,17 @@ class ProducerCoverageTests(unittest.TestCase):
                 self.assertEqual(busy["revisions"], first["revisions"])
 
     def test_transfer_reserve_and_retry(self):
-        with tempfile.TemporaryDirectory() as tmp, tempfile.TemporaryFile(dir=tmp, buffering=0) as out:
-            command = ["cat", __file__]
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "stream").write_bytes(Path(__file__).read_bytes())
+            command = [sys.executable, session_files.__file__, "--root", root, "--file", "stream"]
+            source = dict(id="native", kind="native", command=list(map(str, command)))
             with self.assertRaisesRegex(ValueError, "reserve"):
-                capture_with_reserve(command, tmp, None, out, shutil.disk_usage(tmp).total)
-            self.assertEqual(out.tell(), 0)
-            self.assertEqual(capture_with_reserve(command, tmp, None, out, 1), 0)
-            out.seek(0)
-            self.assertEqual(out.read(), Path(__file__).read_bytes())
+                collect_one(source, root, None, reserve=shutil.disk_usage(tmp).free)
+            self.assertFalse((root / "native/stream").exists())
+            shutil.rmtree(root / "native")
+            collect_one(source, root, None, reserve=1)
+            self.assertEqual((root / "native/stream").read_bytes(), Path(__file__).read_bytes())
 
     def test_native_links_distinguish_missing_and_prompt_only_histories(self):
         with closing(sqlite3.connect(":memory:")) as db:

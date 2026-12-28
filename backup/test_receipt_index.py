@@ -1,4 +1,5 @@
 import hashlib
+import json
 from contextlib import closing
 import sqlite3
 import tempfile
@@ -12,6 +13,144 @@ from latest_search import publish_latest, search_members, select_latest
 
 
 class ReceiptIndexTests(unittest.TestCase):
+    def test_prompt_receipt_distinguishes_projection_catalog_skip_and_invalid_rows(self):
+        from receive_search_receipt import register_sources
+        from exporters.session_tree import CLAUDE_HISTORY
+
+        def record(number, display="example"):
+            identity = f"00000000-0000-4000-8000-{number:012d}"
+            return (json.dumps(dict(type="user", sessionId=identity, display=display)) + "\n").encode()
+
+        rich = {"mac/claude-code/00000000-0000-4000-8000-000000000001":
+                dict(date="2026-01-01", members={"session.jsonl": "0"*64}, revisions={})}
+        sid = "a"*64
+        profiles = dict(native=dict(machine="mac", kind="native"))
+        for case, data, projected, skipped, invalid, withheld in (
+                ("only", record(2), 1, 0, 0, 0),
+                ("richer", record(1), 0, 1, 0, 0),
+                ("both", record(1) + record(2), 1, 1, 0, 0),
+                ("invalid", b"{", 0, 0, 1, 0),
+                ("empty", b"", 0, 0, 0, 0),
+                ("mixed", record(2) + b"{}\n", 1, 0, 1, 0),
+                ("mixed-rich", record(1) + b"{", 0, 1, 1, 0),
+                ("same-id-invalid", record(2) + record(2, None), 0, 0, 1, 1),
+                ("bad-id", record(2) + b'{"display":"example","sessionId":5}', 1, 0, 1, 0),
+                ("codex", record(2), 0, 0, 0, 0),
+                ("codex-index", record(2), 0, 0, 0, 0),
+                ("codex-native", b'{"text":"example","session_id":"id"}', 0, 0, 0, 0)):
+            with self.subTest(case=case), tempfile.TemporaryDirectory() as tmp:
+                work = Path(tmp).resolve()
+                destination = work / "mount" / sid / "capture"
+                base = destination / "native"
+                codex = case.startswith("codex")
+                name = ".codex/history.jsonl" if codex else CLAUDE_HISTORY
+                if case == "codex-index":
+                    name = ".codex/session_index.jsonl"
+                (base / name).parent.mkdir(parents=True)
+                (base / name).write_bytes(data)
+                digest = hashlib.sha256(data).hexdigest()
+                raw = json.dumps(dict(files=[dict(path=name, sha256=digest)])).encode()
+                (base / "manifest.json").write_bytes(raw)
+                receipt = dict(sources=dict(native=dict(kind="native", sha256=hashlib.sha256(raw).hexdigest())))
+                audits = {}
+                unknown = dict(native=[hashlib.sha256(name.encode()).hexdigest()])
+                gaps = register_sources(work, destination, Path("/capture"), receipt, sid, "b"*64,
+                                        "2026-01-01T00:00:00Z", profiles, rich, unknown=unknown, aggregates=audits)
+                self.assertEqual(gaps["native"], int(codex or bool(invalid) or not data))
+                self.assertEqual((base / name).read_bytes(), data)
+                with closing(sqlite3.connect(work / "locations.db")) as db:
+                    self.assertEqual(db.execute("SELECT COUNT(*) FROM files").fetchone()[0], projected)
+                if codex:
+                    self.assertEqual(audits, {})
+                else:
+                    self.assertEqual(audits["native"], dict(snapshot=sid, sha256=digest, projected_rows=projected,
+                                                            catalog_skipped_rows=skipped, invalid_rows=invalid,
+                                                            withheld_rows=withheld))
+
+    def test_drop_of_declared_conversation_rejects_receipt(self):
+        from receive_search_receipt import register_sources
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            base = root / "native"
+            base.mkdir()
+            (base / "stream.jsonl").write_bytes(b"{}")
+            raw = json.dumps({"files": [dict(path="stream.jsonl", sha256=hashlib.sha256(b"{}").hexdigest())],
+                              "coverage": {"mac_conversations": {"streams": ["stream.jsonl"]}}}).encode()
+            (base / "manifest.json").write_bytes(raw)
+            receipt = {"sources": {"native": dict(kind="native", sha256=hashlib.sha256(raw).hexdigest())}}
+            profiles = {"native": dict(machine="mac", kind="native", rules=[])}
+            with self.assertRaisesRegex(ValueError, "Unmapped conversation"):
+                register_sources(root, root, Path("/capture"), receipt, "a"*64, "b"*64,
+                                 "2026-01-01T00:00:00Z", profiles, {})
+
+    def test_unchanged_pin_needs_both_browse_and_search(self):
+        from receive_search_receipt import reconcile
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "db"
+            with closing(sqlite3.connect(path)) as db:
+                db.executescript("""
+                    CREATE TABLE publications(snapshot,stamp);
+                    CREATE TABLE files(path,member,hash,snapshot);
+                    CREATE TABLE search_files(path,hash);
+                    INSERT INTO publications VALUES('s',1);
+                    INSERT INTO files VALUES('/session','/stream','current','s');
+                    INSERT INTO files VALUES('/asset','/image','image','s');
+                """)
+                streams = {"/stream": ("current", True), "/image": ("image", False)}
+                with self.assertRaises(ValueError):
+                    reconcile(path, None, streams)
+                db.execute("INSERT INTO search_files VALUES('/session','current')")
+                db.commit()
+                reconcile(path, None, streams)
+                db.execute("DELETE FROM files WHERE member='/image'")
+                db.commit()
+                with self.assertRaises(ValueError):
+                    reconcile(path, None, streams)
+                db.execute("INSERT INTO files VALUES('/session','/another','wrong','s')")
+                db.commit()
+                with self.assertRaises(ValueError):
+                    reconcile(path, None, {"/stream": ("current", True)})
+
+    def test_empty_primary_requires_browse_pin_and_no_stale_posting(self):
+        from receive_search_receipt import reconcile
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            pin = hashlib.sha256(b"").hexdigest()
+            link = root / "current/agent-sessions/empty"
+            link.parent.mkdir(parents=True)
+            (root / "objects").mkdir()
+            obj = root / "objects" / pin
+            obj.touch()
+            path = root / "db"
+            with closing(sqlite3.connect(path)) as db:
+                db.executescript("""
+                    CREATE TABLE publications(snapshot,stamp);
+                    CREATE TABLE files(path,member,hash,snapshot);
+                    CREATE TABLE search_files(path,hash);
+                    INSERT INTO publications VALUES('s',1);
+                """)
+                db.execute("INSERT INTO files VALUES('/empty','/stream',?,'s')", (pin,))
+                db.commit()
+                inventory = {"/stream": (pin, True)}
+                with self.assertRaises(ValueError):
+                    reconcile(path, root, inventory)
+                link.hardlink_to(obj)
+                reconcile(path, root, inventory)
+                db.execute("INSERT INTO search_files VALUES('/empty','stale')")
+                db.commit()
+                with self.assertRaises(ValueError):
+                    reconcile(path, root, inventory)
+
+    def test_legacy_coverage_counts_cannot_be_cleared_by_an_empty_delta(self):
+        from archive_status import legacy_unknowns
+        previous = dict(unclassified=dict(native=7, other=3))
+        legacy = legacy_unknowns(previous)
+        self.assertEqual(legacy, previous["unclassified"])
+        next_head = dict(legacy_unclassified=legacy, unknown_members={"native": ["a"]},
+                         unclassified={"native": 8, "other": 3})
+        self.assertEqual(legacy_unknowns(next_head), legacy)
+        self.assertEqual(legacy_unknowns(dict(unclassified={"native": 1}, unknown_members={"native": ["a"]})), {})
+
     def test_native_folder_discovery_members(self):
         for provider, leaf in (("pi-worker", "events.jsonl"), ("copilot", "events.jsonl"),
                                ("spork", "session.json"), ("vscode-chat", "session.json"),

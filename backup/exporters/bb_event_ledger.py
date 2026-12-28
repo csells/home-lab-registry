@@ -4,7 +4,9 @@ import json
 
 
 class Ledger:
-    def __init__(self):
+    def __init__(self, previous=None):
+        self.previous = previous
+        self.continuous = not previous or previous["events"] == 0
         self.digest = hashlib.sha256()
         self.count = 0
 
@@ -14,6 +16,8 @@ class Ledger:
         self.digest.update(len(raw).to_bytes(8, "big"))
         self.digest.update(raw)
         self.count += 1
+        if self.previous and self.previous["events"] == self.count:
+            self.continuous = self.receipt() == self.previous
 
     def receipt(self):
         return {"events": self.count, "sha256": self.digest.hexdigest()}

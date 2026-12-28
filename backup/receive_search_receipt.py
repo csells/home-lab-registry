@@ -3,6 +3,7 @@
 import argparse
 import errno
 import fcntl
+import hashlib
 import json
 import os
 import shutil
@@ -15,6 +16,7 @@ from contextlib import closing
 from datetime import datetime
 from pathlib import Path, PurePosixPath
 
+from archive_status import legacy_unknowns
 from archive_index import FOLDED, HEX, REPO, segments
 import index_maintenance
 from local_archive import publish, retire_generations
@@ -74,13 +76,13 @@ def capture_files(stream, directory, root, reserve=0):
 
 
 def register_sources(work, destination, root, cap, sid, pin, stamp, profiles, catalog, *,
-                     proof="capture", database=None):
+                     proof="capture", database=None, inventory=None, unknown=None, aggregates=None):
     """Map a verified raw capture using the same rules for local and restored files."""
     dbpath = database or work / "locations.db"
     mount = work / "mount"
     gaps = {}
     days = None
-    if proof == "local":
+    if proof == "local" or (inventory is not None and dbpath.exists()):
         days = {}
         with closing(sqlite3.connect(dbpath.as_uri() + "?mode=ro", uri=True)) as db:
             for (path,) in db.execute("SELECT DISTINCT path FROM files"):
@@ -100,21 +102,119 @@ def register_sources(work, destination, root, cap, sid, pin, stamp, profiles, ca
         profile = profiles.get(source)
         mapped = []
         if profile and profile["kind"] == description["kind"]:
+            keep_layout = (proof == "local" or "event_pins" in manifest
+                           or "mac_conversations" in manifest.get("coverage", {}))
             mapped = [v for v in raw_members(profile, manifest, root / source, catalog, base,
-                                              local_days=days) if v is not None]
+                                              local_days=days if keep_layout else None) if v is not None]
         elif proof == "local":
             raise ValueError("Local source profile changed during capture")
-        unmapped = len(manifest["files"]) - len(mapped)
+        # A verified transport alone cannot establish conversation coverage.
+        # Never acknowledge a receiver profile that drops a declared stream.
+        expected_streams = set(manifest.get("conversation_folders", {}))
+        mac = manifest.get("coverage", {}).get("mac_conversations", {})
+        expected_streams.update(mac.get("streams", []))
+        changed = {f["path"]: f["sha256"] for f in manifest["files"]}
+        hashes = dict(manifest.get("revisions", {}))
+        expected = set(mac.get("members", []))
+        if description["kind"] == "bb":
+            expected_streams.update(path for path in changed if path.endswith("/events.json"))
+            for thread in manifest.get("event_ledgers", {}):
+                name = f"{thread}/events.json"
+                expected_streams.add(name)
+                hashes[name] = manifest.get("event_pins", {}).get(thread)
+            for thread, assets in manifest.get("attachment_ledgers", {}).items():
+                for leaf, digest in assets.items():
+                    name = f"{thread}/{leaf}"
+                    hashes[name] = digest
+                    expected.add(name)
+        expected.update(expected_streams)
+        resolved = {str(Path(member).relative_to(root / source)) for _, member, _ in mapped}
+        if (expected & changed.keys()) - resolved:
+            raise ValueError("Unmapped conversation members in capture")
+        for name in expected:
+            digest = hashes.get(name) or changed.get(name)
+            if not digest or changed.get(name, digest) != digest:
+                raise ValueError("Unpinned conversation member")
+            if inventory is not None:
+                member = absolute(str(root / source / name))
+                inventory[member] = digest, name in expected_streams
+        # Raw database groups are intentionally held by restic, independently
+        # of any conversation projection indexed from the same checkpoint.
+        raw = {db + suffix for db in manifest.get("sqlite_databases", [])
+               for suffix in ("", "-wal", "-journal")}
+        unmapped = changed.keys() - resolved - raw
         if profile and profile["kind"] == description["kind"] == "native":
+            from exporters.session_tree import CLAUDE_HISTORY
             from prompt_history import rows as prompt_rows
-            for entry in manifest["files"]:
-                if Path(entry["path"]).name == "history.jsonl":
-                    projected = list(prompt_rows(profile["machine"], catalog, mount / sid,
-                                                 str(root / source / entry["path"]), entry["sha256"]))
-                    mapped.extend(projected)
-        gaps[source] = unmapped
+            if CLAUDE_HISTORY in changed:
+                audit = dict(snapshot=sid)
+                mapped.extend(prompt_rows(profile["machine"], catalog, mount / sid,
+                                          str(root / source / CLAUDE_HISTORY), changed[CLAUDE_HISTORY],
+                                          audit=audit))
+                valid = audit["projected_rows"] + audit["catalog_skipped_rows"] + audit["withheld_rows"]
+                if "claude_history" in mac and mac["claude_history"] != dict(
+                        sha256=audit["sha256"], valid=valid, invalid=audit["invalid_rows"]):
+                    raise ValueError("Claude history census differs from receipt")
+                if aggregates is not None:
+                    aggregates[source] = audit
+                if valid and not audit["invalid_rows"]:
+                    unmapped.discard(CLAUDE_HISTORY)
+                else:
+                    unmapped.add(CLAUDE_HISTORY)
+        if unknown is not None:
+            # Persist unresolved identities without exposing source names in
+            # status. Empty deltas and vanished inputs cannot clear a warning.
+            unresolved = set(unknown.get(source, []))
+            for name in changed:
+                token = hashlib.sha256(name.encode()).hexdigest()
+                if name in unmapped:
+                    unresolved.add(token)
+                else:
+                    unresolved.discard(token)
+            unknown[source] = sorted(unresolved)
+            gaps[source] = len(unresolved)
+        else:
+            gaps[source] = len(unmapped)
         index_rows(dbpath, work / "config", mount, sid, pin, stamp, mapped, proof=proof)
     return gaps
+
+
+EMPTY_PIN = hashlib.sha256(b"").hexdigest()
+
+
+def reconcile(dbpath, library, inventory):
+    """Check every declared member, including deltas reusing older observations."""
+    if not inventory:
+        return
+    unresolved = set(inventory)
+    with closing(sqlite3.connect(dbpath.as_uri() + "?mode=ro", uri=True)) as db:
+        rows = db.execute("""
+            SELECT f.path, f.member, f.hash, s.hash
+            FROM files f JOIN publications p USING(snapshot)
+            LEFT JOIN search_files s ON s.path=f.path
+            ORDER BY f.path, p.stamp DESC, f.snapshot DESC, f.member
+        """)
+        last = None
+        for path, member, pin, search_pin in rows:
+            if path == last:
+                continue
+            last = path
+            if member not in unresolved:
+                continue
+            expected, primary = inventory[member]
+            if expected != pin:
+                continue
+            # Recoll has no posting for a zero-byte stream. Its verified
+            # content pin and browse link remain mandatory, even on replay.
+            if primary and search_pin != pin and not (pin == EMPTY_PIN and search_pin is None):
+                continue
+            if library:
+                link = library / "current/agent-sessions" / absolute(path).lstrip("/")
+                if not link.is_file() or not link.samefile(library / "objects" / pin):
+                    continue
+            unresolved.remove(member)
+    if unresolved:
+        raise ValueError("Conversation census differs from published library or search pins")
 
 
 def local_library(config):
@@ -153,12 +253,12 @@ def apply(config, stream):
     with (p / "locations.lock").open("r" if "library" in config else "a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         library = local_library(config) if "library" in config else None
-        reserve = config.get("minimum_free_bytes", 0)
+        reserve = config.get("minimum_free_bytes", 1024**3)
         pending = p / "drive-pending.json"
         mount = p / "mount"
         if library:
             expected = set(config["expected_source_ids"])
-            if not expected or expected - profiles.keys() or type(reserve) is not int or reserve < 0:
+            if not expected or expected - profiles.keys() or type(reserve) is not int or reserve <= 0:
                 raise ValueError("Invalid receiver enrollment or reserve")
             ack = p / "applied" / mid
             if ack.exists():
@@ -216,12 +316,19 @@ def apply(config, stream):
             else:
                 stage.rename(destination)
             gaps = {}
+            inventory = {}
+            pointer = p / "drive-index.json"
+            prior = json.loads(pointer.read_bytes()) if library and pointer.exists() else {}
+            legacy = legacy_unknowns(prior)
+            unknown = dict(prior.get("unknown_members", {}))
+            aggregates = dict(prior.get("claude_history", {}))
             if cap.get("session_catalog_sha256"):
                 index_receipt(candidate, p / "config", mount, sid, (destination / "session-catalog.json").read_bytes(),
                               cap["session_catalog_sha256"], root, stamp)
             else:
                 gaps = register_sources(p, destination, root, cap, sid, pin, stamp, profiles, catalog,
-                                        database=candidate)
+                                        database=candidate, inventory=inventory, unknown=unknown if library else None,
+                                        aggregates=aggregates)
             if library:
                 # Publish all pins before they can show up in search. A failed
                 # index update leaves the earlier hits readable via history.
@@ -231,7 +338,17 @@ def apply(config, stream):
                                         segmented=True, flush_mb=config.get("segment_flush_mb"))
             else:
                 counts = publish_latest(dbpath, p / "config", mount)
-            evidence = dict(snapshot=sid, stamp=stamp, unclassified=gaps, publication=counts)
+            reconcile(dbpath, library, inventory)
+            if any(shutil.disk_usage(path).free < reserve for path in (p, p / "config")):
+                raise OSError(errno.ENOSPC, "Archive publication below reserve")
+            # An empty delta is not evidence that pre-migration omissions were
+            # repaired. Preserve the anonymous counts separately from new IDs.
+            for source, tokens in unknown.items():
+                gaps.setdefault(source, len(tokens))
+            for source, count in legacy.items():
+                gaps[source] = gaps.get(source, 0) + count
+            evidence = dict(snapshot=sid, stamp=stamp, unclassified=gaps,
+                            legacy_unclassified=legacy, publication=counts, claude_history=aggregates)
             receipts = p / "applied"
             receipts.mkdir(exist_ok=True)
             temp = Path(tmp) / "receipt.json"
@@ -241,12 +358,11 @@ def apply(config, stream):
             if virtual.is_dir():
                 shutil.rmtree(virtual)
             if library:
-                pointer = p / "drive-index.json"
-                head = dict(evidence, id=mid)
-                if pointer.exists():
-                    prior = json.loads(pointer.read_bytes())
-                    if datetime.fromisoformat(prior["stamp"]) > datetime.fromisoformat(stamp):
-                        head.update({k: prior[k] for k in ("snapshot", "id", "stamp", "unclassified")})
+                head = dict(evidence, id=mid, unknown_members=unknown)
+                if prior and datetime.fromisoformat(prior["stamp"]) > datetime.fromisoformat(stamp):
+                    head.update({k: prior[k] for k in ("snapshot", "id", "stamp", "unclassified")})
+                    head["unknown_members"] = prior.get("unknown_members", {})
+                    head["claude_history"] = prior.get("claude_history", {})
                 save(pointer, head)
                 pending.unlink()
             temp.replace(receipts / mid)
@@ -346,7 +462,11 @@ def health(config):
     state = status(work)
     head = state["delivery"] or {}
     problems = []
-    if min(shutil.disk_usage(path).free for path in (work, work / "config")) < config.get("minimum_free_bytes", 0):
+    if any(head.get("legacy_unclassified", {}).values()):
+        problems.append("unresolved legacy classification counts")
+    if any(head.get("unclassified", {}).values()):
+        problems.append("unclassified archive members")
+    if min(shutil.disk_usage(path).free for path in (work, work / "config")) < config.get("minimum_free_bytes", 1024**3):
         problems.append("low disk space")
     if state["pending"] and not state["writer_busy"]:
         problems.append("unfinished publication")

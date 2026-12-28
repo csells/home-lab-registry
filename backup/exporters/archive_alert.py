@@ -42,6 +42,11 @@ def run(args: argparse.Namespace, *, transport=submission) -> int:
     with args.state.with_suffix(".lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         status = probe_status(args)
+        if status == "active":
+            # The committed snapshot passed its own check. Delivery can still
+            # be broken, and activity must not clear an earlier incident.
+            problems = delivery_problems(args.delivery, args.staging) if args.delivery else set()
+            return notify(args, problems, transport, preserve=True) if problems else 0
         if args.delivery:
             status = ({status} if status else set()) | delivery_problems(args.delivery, args.staging)
         return notify(args, status, transport)
@@ -81,7 +86,7 @@ def probe_status(args: argparse.Namespace):
         return "failed"
     if check.returncode == 0:
         print(check.stdout.strip())
-        return None
+        return "active" if check.stdout.strip() == "Archive attempt in progress" else None
     if args.local:
         try:
             problems = json.loads(check.stdout)["problems"]
@@ -97,6 +102,7 @@ def probe_status(args: argparse.Namespace):
         return "stale"
     if any(reason in check.stderr for reason in
            ("missing attachments", "deferred inputs", "no capture for its current scope",
+            "conversation discovery gaps", "coverage report",
             "inaccessible agent profiles", "unenrolled providers", "no provider inventory")):
         return "incomplete"
     return "failed"
@@ -122,7 +128,7 @@ def local_problems(problems):
     return active or {"failed"}
 
 
-def notify(args: argparse.Namespace, status, transport) -> int:
+def notify(args: argparse.Namespace, status, transport, *, preserve=False) -> int:
     # The legacy controller probe reports one category. Local checks can
     # report several simultaneous incidents in the same submission.
     active = {status} if isinstance(status, str) else set(status or ())
@@ -137,7 +143,7 @@ def notify(args: argparse.Namespace, status, transport) -> int:
             return 0
         if existing["recipient"] == args.recipient:
             previous = set(existing.get("active", [existing["status"]]))
-            if args.local and status == "failed":
+            if preserve or (args.local and status == "failed"):
                 # A broken probe cannot tell us which incidents cleared.
                 active.update(previous)
             if previous - active:

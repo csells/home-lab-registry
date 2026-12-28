@@ -151,6 +151,162 @@ session files hold the conversation requests.
 A changing discovered input is reported as deferred after retries. A changing
 or absent required input fails the capture.
 
+### Mac conversation discovery candidate
+
+Merge [the Mac overlay](profiles/mac-conversations.json) into the **existing**
+private native policy. Preserve the legacy selectors, required directories and
+Codex projection. Keep the separate unrestricted-by-thread BB SQLite exporter,
+its attachment root, other source bindings and exclusions. Install the exporter
+modules together, including `mac_conversations.py`, `session_tree.py`,
+`goose_sessions.py` and `bb_event_ledger.py`. Keep the forced SSH commands
+fixed. Set `required_coverage` to include `mac_conversations` on the controller's
+native source. Use `coverage_role: bb` on the BB source and reconcile
+`enrolled_provider_ids` against the independent provider inventory. Configure
+the same source definitions for the freshness probe.
+
+**Enroll before the first migration.** Keep this inventory private. Review the
+known launchers, custom data roots, historical selectors and required profile
+directories independently of the candidate scanner. Populate
+`expected_mac.profiles` with relative producer roots, and `expected_mac.stores`
+with each expected Goose database path relative to the home directory as key
+and its numeric device and inode pair as value. On macOS use
+`stat -f '%d %i' "$database"` on each separately identified regular store.
+Use the underlying store once for aliases. The template cannot certify a
+healthy scan with an empty enrollment. A database restore, inode change,
+path move or retirement needs explicit reconciliation against retained history.
+
+For BB, independently inventory the complete thread ID set and distinct
+provider IDs in read-only SQLite. Set `require_thread_census` to true on the
+controller source, populate `expected_threads` and `enrolled_provider_ids`
+and keep those lists out of public configuration. New threads remain eligible.
+Missing expected threads, unknown or absent providers, orphan events, prefix
+changes and missing assets raise coverage warnings. Set `expected_source_ids`
+separately on both controller and receiver. Recheck against the live inventory
+immediately before any authorized migration.
+
+Every invocation enumerates the [bounded layouts](exporters/mac_conversations.py).
+These cover standard Goose data, XDG application and native profile roots,
+per-profile CLI stores, editor chat files and BB workspace transcripts. A Goose
+root contributes only `data/sessions/sessions.db` or `sessions/sessions.db`.
+For a custom `GOOSE_PATH_ROOT` outside these patterns, enroll the literal
+home-relative root in `goose_path_roots`. The SSH process cannot infer arbitrary
+environment settings of other launchers. Keep protected stores, staging,
+backups, temporary workspaces and secret directories outside enrollment.
+The new rules never recurse through the home or follow links. A data alias to
+a separately observed store counts once. Review any wider pre-existing glob
+separately. Inspect `excluded_selectors` for legacy policies crossing protected
+boundaries. Review `blocked_selectors`, unreadable directories and unrecognized
+formats. Old literal paths to private workspaces do not enroll future ones.
+
+The Goose projection checks the copied database with its journals, compares
+row counts and emits original message rows including visibility and compaction
+metadata. It keeps embedded images, tool responses and selected session
+metadata. It omits model configuration, recipes and the raw store. A standard
+store retains its historical identity. Other stores prefix the native ID with
+the SHA-256 of the source-relative database path and a dot. Moving a store
+therefore needs reconciliation. Named CLI profiles also use stable namespace
+prefixes. A file, attachment or image block may name a single regular file as
+`attachments/<leaf>` relative to its own data directory. Paths in conversation
+text are never opened. Unreferenced files, nested paths, unsupported references,
+symlinks and protected names do not authorize collecting an attachment.
+Unresolved links, unclassified streams, unfamiliar databases, unclaimed assets,
+missing BB threads, vanished stores and changed message prefixes require
+investigation. Visibility metadata changes alone preserve the Goose prefix.
+An unresolved deferred path survives empty deltas until it is actually copied.
+The BB exporter inventories thread and attachment ID pairs separately from
+the file lookup. It reports dangling associations, missing rows and project
+mismatches without opening a foreign project's attachment. Reconcile
+`attachment_associations`, `association_count`, the verified asset hashes
+and unresolved IDs in the private coverage report.
+
+Inspect the private manifest's `coverage`, `deferred` and `missing_attachments` alongside the
+receiver's `unclassified` counts. Raw-only inputs can include databases and
+auxiliary files. The receiver checks unchanged and changed members against
+current browse pins, the library object links and primary search pins before
+acknowledgement. An empty primary retains its browse pin and has no text to
+index. Once populated it requires a matching search posting. An empty stream
+cannot excuse a missing posting on another member.
+
+When the native policy selects `.claude/history.jsonl`, install
+`prompt_history.py` with the reader and the matching `session_tree.py` on
+both sides. The first upgraded scan sends this aggregate again even if the
+legacy digest matches. If the discovered file stays busy, other sources
+can proceed. Its deferral and classification warning persist through
+missing scans and retries until the bytes transfer and pass inspection.
+A prior digest alone cannot supply a row census.
+The producer checks every record for a UUID
+`sessionId` and a string `display`. Inspect the receiver's `claude_history`
+per source for the raw snapshot and SHA-256, projected rows, catalog skips,
+invalid rows and withheld rows. The last raw pin survives empty deltas.
+To retrieve the aggregate use the recorded snapshot and the original
+source-relative path under the capture root. Verify its digest before use.
+
+A richer catalog member for the same session suppresses the fallback
+projection. A skip establishes an identity match only. The prompt can be
+absent from search and the richer transcript. An all-skipped aggregate
+requires raw snapshot recovery. A projected session also retains the
+source under the library's `sources/<sha256>/history.jsonl`. An empty file,
+malformed row or unsupported format remains unresolved even when other
+rows project. If historical readback would include an invalid display
+for the same identity, withhold that projection to avoid an unreproducible
+pin. The Drive reader leaves Codex history and session index aggregates
+unclassified. Their original bytes remain in the raw captures. Review
+these gaps separately from Codex rollout and database projections.
+
+The native census includes unchanged ordinary files from legacy selectors.
+The receiver tracks new unclassified names privately by hash. Earlier
+receipts can carry counts without recoverable path identities. Their
+`legacy_unclassified` counts are included in the total and trigger a separate
+migration warning. Per source the anonymous count is the larger of the
+prior unresolved count and the prior total less distinct known path hashes.
+It can overlap new observations. Neither a quiet
+delta nor a replay can prove that an anonymous omission was resolved.
+Reconcile the predecessor's raw manifests and published mappings, record
+the disposition of each input privately and replay exact missing paths via
+`replay_paths`. Retain the warning until a reviewed replacement checkpoint
+establishes coverage. Preserve the prior checkpoint and its history.
+
+Snapshots cannot recover rows destroyed before observation. For clients that
+support lifecycle recording, retain or separately enroll the
+[native hook policy](profiles/native-retention.json) as described below.
+Set `native_retention` in required coverage when relying on these hooks.
+A scan alone does not establish pre-compaction coverage. Require evidence
+of recorder activity and continuity for each intended profile. Do not merge
+independent profiles into a common recorder identity. Preserve all snapshots.
+
+For an additive selector expansion on the same machine, change the native
+scope and configure `additive_predecessor` on that source with the exact old
+`scope` and `sha256` from the verified capture receipt. This reuses unchanged
+file hashes across the transition. Namespaced streams replay on migration,
+and the BB exporter resends threads without a prior event pin. Size this
+catch-up explicitly. A missing pointer or pin mismatch stops the migration. Remove the predecessor after verifying the new checkpoint. Never
+use this for changed source ownership or incompatible revision schemes.
+
+Qualify with `python3 backup/qualify_mac_conversations.py` in a disposable
+Debian lease with restic, recollcmd, python3-recoll and python3-xapian.
+Extract the verified capture release's `backup/exporters` under `old/`
+and the prior reader release's `backup` under `reader/`, both beside the
+candidate `backup/` directory. Confirm file digests against the deployment.
+The drill uses synthetic conversations and the actual predecessor, encrypted
+snapshots, populated mappings, interruption, retry, pinned reads and rollback.
+Use `--capacity` on disk-backed staging for a larger, compressible binary and
+SQLite workload. Its sampled directory peaks omit unrelated consumers and
+unlinked files. It does not exercise APFS, scheduled execution or Drive.
+After an authorized rollout, verify a scheduled checkpoint, the source census,
+delivery receipt, primary search hits, attachments and a previous pin.
+For rollback, first suspend both the scheduled sender and receiver intake.
+Drain in-flight transfers under the writer lock and preserve the pending
+marker, newer receipts, objects, segments, repository markers and pointers.
+Restore the saved exporter, controller, monitor, receiver, policies and
+matched reader checkpoint together at the original paths. Use the last
+compatible verified pointer. Verify pinned reads, search and the feed hold
+before allowing a writer. A restored reader can have an older acknowledgement
+set. Keep both entry points disabled until every later marker has a reviewed
+replay or quarantine disposition. Never advance a time cursor to bypass
+unresolved history. The guest drill removes both active configurations,
+drains the writer, then exercises predecessor and candidate sender retries
+against the hold. It does not operate a production timer.
+
 ### Backrest capture and checkpoint
 
 Invoke `collect_plan.py --config CONFIG --staging STAGING --check-max-age-hours 30`
@@ -172,10 +328,32 @@ and no session data.
 Use a dedicated archive plan and repository-level retention compatible with
 `policyKeepAll`. Earlier snapshots hold unchanged and deleted content. Back up
 `STAGING/current` with the hooks below. Put `STAGING` on disk with space for the
-capture, incoming tar and SQLite verification copies. Use an always-on Backrest instance and
+prior generation plus incoming files during prepare, then the new generation
+plus restored bytes during readback. The controller streams the tar directly
+into unpublished scratch, drains it and requires a successful producer exit.
+All streaming sources must emit plain tar with complete end records.
+Configure positive `minimum_free_bytes` on controller, producer and receiver.
+The Mac overlay and controller default to 1 GiB. Reserve space for the full
+producer delta and database copies, and on the receiver for incoming files,
+objects, new search segments and the earlier generation. Checks are estimates,
+not quotas. Allow for filesystem overhead,
+restic cache and SQLite journals. Verification can hard-link a private main
+database into scratch for read-only access. Rollback journals or a separate
+filesystem require space for a full database copy. Use an always-on Backrest instance and
 plan-relative daily scheduling to run overdue backups after an outage
 (`maxFrequencyDays: 1`, `clock: CLOCK_LAST_RUN_TIME`). A run
 collects changes since the last committed capture regardless of their age.
+
+Keep one writer. A held writer lock or upload handoff within
+`upload_grace_seconds` (default 3600) identifies work in progress. The
+monitor still checks the committed snapshot, its age and coverage, and the
+configured delivery endpoint. Active work alone cannot clear an existing
+incident. Missing protection, stale snapshots and delivery failures still
+require attention. An expired upload
+or unlocked working marker indicates interruption. The next prepare reclaims
+owned scratch and an interrupted second rename before receiving new bytes.
+Keep the error hook and use the matching alert probe. A lock held indefinitely
+requires separate job timeout monitoring.
 
 | Backrest condition | Command arguments |
 | --- | --- |
@@ -962,7 +1140,7 @@ Set `minimum_free_bytes`, `max_capture_age_seconds`,
 site's reserve and recovery objectives. Run `python3 archive_health.py CONFIG`
 under the same identity. It returns nonzero on gaps or stale evidence.
 The local writer checks the configured reserve before capture, while
-receiving the compressed transfer, before extracting members, before
+extracting streamed members, before
 copying SQLite databases for verification and before updating the index.
 Concurrent writes and in-progress Xapian writes can still consume more
 space. Allow headroom and monitor free space

@@ -7,6 +7,16 @@ import sys
 from contextlib import closing
 
 
+def legacy_unknowns(head):
+    """Counts without recoverable path identities need an explicit migration audit."""
+    legacy = dict(head.get("legacy_unclassified", {}))
+    for source, count in head.get("unclassified", {}).items():
+        known = len(set(head.get("unknown_members", {}).get(source, [])))
+        if count > known:
+            legacy[source] = max(legacy.get(source, 0), count - known)
+    return legacy
+
+
 def status(work):
     def receipt(name):
         path = work / f"local-{name}.json"
@@ -41,7 +51,7 @@ def status(work):
         if path.exists():
             head = json.loads(path.read_bytes())
             delivery = dict(snapshot=head["snapshot"], stamp=head["stamp"],
-                            unclassified=head["unclassified"],
+                            unclassified=head["unclassified"], legacy_unclassified=legacy_unknowns(head),
                             maintenance=head.get("maintenance", {}).get("state", "idle"))
         with closing(sqlite3.connect((work / "locations.db").as_uri() + "?mode=ro", uri=True)) as db:
             captured = receipt("capture")

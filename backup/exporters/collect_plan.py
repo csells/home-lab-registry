@@ -2,7 +2,7 @@
 """Prepare a complete verified session capture for one Backrest run."""
 
 import argparse
-from contextlib import redirect_stdout
+from contextlib import contextmanager, redirect_stdout
 from datetime import datetime, timezone
 import fcntl
 import hashlib
@@ -11,7 +11,9 @@ import os
 from pathlib import Path
 import re
 import selectors
+import signal
 import shutil
+import sqlite3
 import subprocess
 import sys
 import tarfile
@@ -47,6 +49,8 @@ def read_checkpoint(config: dict, staging: Path) -> dict:
     if not pointer.exists():
         checkpoints = {}
         for source in config["sources"]:
+            if "additive_predecessor" in source:
+                raise ValueError("Additive migration requires the verified checkpoint")
             seed = source.get("bootstrap")
             if seed is None:
                 continue
@@ -71,7 +75,16 @@ def read_checkpoint(config: dict, staging: Path) -> dict:
         if not source.get("incremental"):
             continue
         saved = receipt["sources"].get(name)
-        if saved and saved["scope"] == source["scope"] and saved["kind"] == source["kind"]:
+        same = saved and saved["scope"] == source["scope"] and saved["kind"] == source["kind"]
+        if not same and "additive_predecessor" in source:
+            # Preserve comparison hashes for unchanged files only on a reviewed
+            # expansion of the same native source. Never silently cold-start.
+            predecessor = source["additive_predecessor"]
+            if (not saved or saved["kind"] != "native" or source["kind"] != "native"
+                    or not predecessor["scope"] or saved["scope"] != predecessor["scope"]
+                    or saved["sha256"] != predecessor["sha256"]):
+                raise ValueError("Additive migration differs from the pinned source manifest")
+        if same or "additive_predecessor" in source:
             payload = snapshot_file(config, snapshot, staging / "current" / name / "manifest.json")
             if checksum(payload) != saved["sha256"]:
                 raise ValueError("The encrypted checkpoint manifest differs from its capture receipt")
@@ -150,10 +163,36 @@ def verify_session_delta(config, previous, snapshot, root, target, parent_pin, n
     print(f"Read back {len(touched)} changed session files of {len(after)}", file=sys.stderr, flush=True)
 
 
+def scratch_bytes(directory):
+    manifest = json.loads((directory / "manifest.json").read_bytes())
+    sizes = {f["path"]: f["bytes"] for f in manifest["files"]}
+    return max((sum(sizes.get(db + suffix, 0) for suffix in ("-wal", "-journal"))
+                + (sizes[db] if db + "-journal" in sizes else 0)
+                for db in manifest.get("sqlite_databases", [])), default=0)
+
+
+def start_attempt(staging):
+    validate_staging(staging)
+    (staging / "active-attempt").write_text("working")
+    for directory in staging.iterdir():
+        if re.fullmatch(r"\.archive-(incoming|readback)-[a-z0-9_]{8}", directory.name):
+            if directory.is_symlink() or not directory.is_dir() or directory.stat().st_mode & 0o077:
+                raise ValueError("Unexpected archive scratch ownership")
+            shutil.rmtree(directory)
+
+
+def reserve_bytes(config):
+    reserve = config.get("minimum_free_bytes", 1024**3)
+    if type(reserve) is not int or reserve <= 0:
+        raise ValueError("A positive free-space reserve is required")
+    return reserve
+
+
 def commit(config: dict, staging: Path, snapshot: str) -> None:
     receipt_path = staging / "current" / "capture.json"
     with (staging / "prepare.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        start_attempt(staging)
         receipt = receipt_path.read_bytes()
         capture = json.loads(receipt)
         if capture["schema"] != 1 or capture["archive"] != config["archive_id"]:
@@ -165,7 +204,13 @@ def commit(config: dict, staging: Path, snapshot: str) -> None:
         parent_pin = capture.get("parent_session_catalog")
         previous = previous_pointer.read_text().strip() if parent_pin and previous_pointer.exists() else None
         incremental = bool(config.get("verify_session_deltas", True) and previous and previous != snapshot)
-        with tempfile.TemporaryDirectory(prefix="readback-", dir=staging) as directory:
+        reserve = reserve_bytes(config)
+        if reserve:
+            # Budget the entire restore even if a session delta will be smaller.
+            required = sum(p.stat().st_size for p in receipt_path.parent.rglob("*") if p.is_file())
+            extra = max(scratch_bytes(receipt_path.parent / name) for name in capture["sources"])
+            session_files.require_space(staging, reserve, required + extra)
+        with tempfile.TemporaryDirectory(prefix=".archive-readback-", dir=staging) as directory:
             subprocess.run(
                 [*config["restic_command"], "restore", snapshot, "--target", directory,
                  *(["--exclude", str(session_root)] if incremental else [])],
@@ -186,7 +231,7 @@ def commit(config: dict, staging: Path, snapshot: str) -> None:
                 if source["kind"] == "bb":
                     bb_history.verify(folder)
                 else:
-                    session_files.verify(folder, scratch=Path(directory))
+                    session_files.verify(folder, scratch=Path(directory), reserve=reserve)
             if config.get("publish_session_files") and "session_catalog_sha256" in capture:
                 session_tree.verify(receipt_path.parent, capture["session_catalog_sha256"])
                 session_tree.publish_verified(staging, snapshot, receipt_path.parent, capture["session_catalog_sha256"])
@@ -200,6 +245,7 @@ def commit(config: dict, staging: Path, snapshot: str) -> None:
                 os.fsync(pointer.fileno())
                 path.replace(staging / "committed-snapshot")
                 (staging / "failed-attempt").unlink(missing_ok=True)
+                (staging / "active-attempt").unlink(missing_ok=True)
                 fd = os.open(staging, os.O_RDONLY)
                 try:
                     os.fsync(fd)
@@ -210,16 +256,38 @@ def commit(config: dict, staging: Path, snapshot: str) -> None:
     print(f"Committed successful session snapshot {snapshot[:12]}", file=sys.stderr, flush=True)
 
 
-def mark_failed(staging: Path) -> None:
+def validate_staging(staging: Path) -> None:
     if (staging.is_symlink() or staging.stat().st_mode & 0o077
             or (staging / ".session-capture-staging").read_bytes() != b"session-capture-v1\n"):
         raise ValueError("Use a private session staging directory")
+
+
+def mark_failed(staging: Path) -> None:
+    validate_staging(staging)
     (staging / "failed-attempt").touch()
+    (staging / "active-attempt").unlink(missing_ok=True)
 
 
 def check(config: dict, staging: Path, max_age_hours: int) -> None:
-    if (staging / "failed-attempt").exists():
-        raise RuntimeError("The latest archive attempt failed before committing a verified snapshot")
+    # The producer and readback hold the exclusive lock. Backrest runs
+    # between hooks without the lock, so only that handoff gets a grace period.
+    in_progress = False
+    with (staging / "prepare.lock").open("r") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        except BlockingIOError:
+            in_progress = True
+        else:
+            active = staging / "active-attempt"
+            if active.exists():
+                in_progress = (active.read_text() == "upload" and
+                               0 <= time.time() - active.stat().st_mtime < config.get("upload_grace_seconds", 3600))
+                if not in_progress:
+                    raise RuntimeError("Archive attempt failed or was interrupted")
+            if not in_progress and (staging / "failed-attempt").exists():
+                raise RuntimeError("The latest archive attempt failed before committing a verified snapshot")
+    # Read the atomic pointer once. An ongoing attempt proves nothing about
+    # the age, scope or coverage of the last independently verified snapshot.
     if max_age_hours <= 0:
         raise ValueError("Maximum archive age must be positive")
     snapshot = (staging / "committed-snapshot").read_text().strip()
@@ -256,38 +324,79 @@ def check(config: dict, staging: Path, max_age_hours: int) -> None:
             problems.extend(session_files.coverage_problems(source, manifest))
     if problems:
         raise RuntimeError(", ".join(problems))
+    if in_progress:
+        print("Archive attempt in progress")
+        return
     print(f"Verified freshness for {len(config['sources'])} sources ({age:.1f} hours old)")
 
 
-def capture_with_reserve(argv, incoming, checkpoint, stream, reserve):
-    """Meter incoming bytes before writing, including the compressed transfer."""
-    timeout = 3600
-    # A file for stdin lets us drain stdout even if the producer writes first.
+@contextmanager
+def capture_stream(argv, incoming, checkpoint, reserve, name, timeout=3600):
+    """Read directly into the unpublished generation. Bound even a stalled pipe."""
     with tempfile.TemporaryFile(dir=incoming) as previous, selectors.DefaultSelector() as ready:
         if checkpoint is not None:
             session_files.require_space(incoming, reserve, len(checkpoint))
             previous.write(checkpoint)
             previous.seek(0)
         deadline = time.monotonic() + timeout
-        # Remote errors can include private paths, command arguments and
-        # session text. Report the configured source and exit code instead.
-        with subprocess.Popen(argv, stdin=previous, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as process:
-            try:
-                ready.register(process.stdout, selectors.EVENT_READ)
-                while True:
+        # Never surface the producer command, its diagnostics or private paths.
+        with subprocess.Popen(argv, stdin=previous, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                              start_new_session=True) as process:
+            class Reader:
+                total = last_data = 0
+
+                def read(self, size):
                     remaining = deadline - time.monotonic()
                     if remaining <= 0 or not ready.select(remaining):
-                        raise subprocess.TimeoutExpired(argv, timeout)
-                    chunk = process.stdout.read1(1024 * 1024)
-                    if not chunk:
-                        break
-                    session_files.require_space(incoming, reserve, len(chunk))
-                    if stream.write(chunk) != len(chunk):
-                        raise OSError("Incomplete archive transfer write")
-                return process.wait(timeout=max(0, deadline - time.monotonic()))
+                        raise subprocess.TimeoutExpired([name], timeout)
+                    block = process.stdout.read1(size)
+                    if data := block.rstrip(b"\0"):
+                        self.last_data = self.total + len(data)
+                    self.total += len(block)
+                    return block
+
+            try:
+                ready.register(process.stdout, selectors.EVENT_READ)
+                reader = Reader()
+                try:
+                    yield reader
+                except tarfile.TarError:
+                    # An early SSH/export failure can look like malformed tar.
+                    # Never forward its command line or stderr.
+                    try:
+                        status = process.wait(timeout=max(0, min(1, deadline - time.monotonic())))
+                    except subprocess.TimeoutExpired:
+                        status = None
+                    if status:
+                        raise subprocess.CalledProcessError(status, [name]) from None
+                    raise
+                # tarfile may stop before padding and the producer's final exit.
+                while reader.read(1024 * 1024):
+                    pass
+                try:
+                    status = process.wait(timeout=max(0, deadline - time.monotonic()))
+                except subprocess.TimeoutExpired:
+                    raise subprocess.TimeoutExpired([name], timeout) from None
+                if status:
+                    raise subprocess.CalledProcessError(status, [name])
             finally:
                 if process.poll() is None:
-                    process.kill()
+                    try:
+                        os.killpg(process.pid, signal.SIGKILL)
+                    except ProcessLookupError:
+                        pass
+
+
+def verify_delta(manifest, previous, kind):
+    """Every newly claimed revision must have bytes in this transfer."""
+    if "mac_conversations" not in manifest.get("coverage", {}) and "event_ledgers" not in manifest:
+        return
+    prior = json.loads(previous)["revisions"] if previous else {}
+    files = {entry["path"] for entry in manifest["files"]}
+    for key, digest in manifest["revisions"].items():
+        path = f"{key}/events.json" if kind == "bb" else key
+        if prior.get(key) != digest and path not in files:
+            raise ValueError("Changed conversation revision lacks a payload")
 
 
 def collect_one(source: dict, incoming: Path, checkpoint: bytes | None, *, reserve=0) -> None:
@@ -299,18 +408,14 @@ def collect_one(source: dict, incoming: Path, checkpoint: bytes | None, *, reser
     destination = incoming / name
     session_files.require_space(incoming, reserve)
     destination.mkdir()
-    with tempfile.TemporaryFile(dir=incoming, buffering=0) as stream:
-        previous = (checkpoint or b'{"schema":1,"revisions":{}}') if source.get("incremental") else None
-        status = capture_with_reserve(argv, incoming, previous, stream, reserve)
-        if status:
-            raise subprocess.CalledProcessError(status, [name])
-        stream.seek(0)
-        with tarfile.open(fileobj=stream, mode="r:*") as archive:
+    previous = (checkpoint or b'{"schema":1,"revisions":{}}') if source.get("incremental") else None
+    with capture_stream(argv, incoming, previous, reserve, name) as stream:
+        with tarfile.open(fileobj=stream, mode="r|", bufsize=128 * 1024) as archive:
             seen = set()
             for entry in archive:
                 relative = Path(entry.name)
                 if (
-                    relative.is_absolute()
+                    not relative.parts or relative.is_absolute()
                     or ".." in relative.parts
                     or relative in seen
                     or not (entry.isfile() or entry.isdir())
@@ -318,12 +423,17 @@ def collect_one(source: dict, incoming: Path, checkpoint: bytes | None, *, reser
                     raise ValueError(f"Invalid archive entry in capture from {name}")
                 seen.add(relative)
                 session_files.require_space(incoming, reserve, entry.size)
-                archive.extract(entry, destination, filter="data")
+                archive.extract(entry, destination, filter="data", set_attrs=False)
+    # All three producers emit plain tar. tarfile accepts an EOF without
+    # the two end blocks and would otherwise ignore concatenated data.
+    if stream.total % 512 or stream.total < archive.offset + 1024 or stream.last_data > archive.offset:
+        raise ValueError("Incomplete or trailing archive data")
     with redirect_stdout(sys.stderr):
         if kind == "bb":
             bb_history.verify(destination)
         else:
             session_files.verify(destination, scratch=incoming, reserve=reserve)
+    verify_delta(json.loads((destination / "manifest.json").read_bytes()), previous, kind)
 
 
 def prepare(config: dict, staging: Path) -> None:
@@ -333,6 +443,8 @@ def prepare(config: dict, staging: Path) -> None:
     for source in sources:
         if not re.fullmatch(r"[A-Za-z0-9_-]+", source["id"]):
             raise ValueError("Invalid configured backup source ID")
+        if "additive_predecessor" in source and not source.get("incremental"):
+            raise ValueError("Additive migration requires an incremental source")
         if source.get("incremental") and (not config.get("restic_command") or not source.get("scope")):
             raise ValueError("Incremental sources require a stable scope and a restic checkpoint command")
     if config.get("restic_command") and not config.get("archive_id"):
@@ -354,6 +466,7 @@ def prepare(config: dict, staging: Path) -> None:
         raise ValueError("Use a private session staging directory")
     with (staging / "prepare.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        start_attempt(staging)
         current = staging / "current"
         previous = staging / "previous"
         for path in (current, previous):
@@ -368,6 +481,18 @@ def prepare(config: dict, staging: Path) -> None:
         if (current / "session-catalog.json").exists() and not layout:
             raise ValueError("Refusing to discard the cumulative session tree")
         checkpoints = read_checkpoint(config, staging)
+        # A crash after the second rename leaves two complete generations.
+        # The verified copy is independently recoverable from the repository.
+        # Keep the newer complete local tree, including cumulative observations.
+        if previous.exists() and current.exists():
+            if config.get("restic_command"):
+                for generation in (previous, current):
+                    receipt = json.loads((generation / "capture.json").read_bytes())
+                    if receipt["archive"] != config["archive_id"] or receipt["schema"] != 1:
+                        raise ValueError("Unexpected interrupted generation")
+                if (current / "session-catalog.json").exists():
+                    session_tree.verify(current, receipt["session_catalog_sha256"])
+            shutil.rmtree(previous)
         pointer = staging / "committed-snapshot"
         if layout and pointer.exists():
             prior = json.loads(snapshot_file(config, pointer.read_text().strip(), current / "capture.json"))
@@ -380,11 +505,12 @@ def prepare(config: dict, staging: Path) -> None:
                 session_tree.verify(current, local["session_catalog_sha256"])
         else:
             prior = {}
-        with tempfile.TemporaryDirectory(prefix="incoming-", dir=staging) as directory:
+        with tempfile.TemporaryDirectory(prefix=".archive-incoming-", dir=staging) as directory:
             incoming = Path(directory)
             for i, source in enumerate(sources, 1):
                 print(f"[{i}/{len(sources)}] collecting {source['id']}", file=sys.stderr, flush=True)
-                collect_one(source, incoming, checkpoints.get(source["id"]))
+                collect_one(source, incoming, checkpoints.get(source["id"]),
+                            reserve=reserve_bytes(config))
             if config.get("restic_command"):
                 receipt = {
                     "schema": 1,
@@ -408,6 +534,14 @@ def prepare(config: dict, staging: Path) -> None:
                         config.get("session_layout_seed"), config.get("expected_source_ids", ()), receipt.get("producer_inventory"))
                     receipt["session_coverage_sha256"] = session_tree.digest(incoming / "session-coverage.json")
                 (incoming / "capture.json").write_text(json.dumps(receipt) + "\n")
+            # Reject a generation that will not fit restore plus SQLite scratch
+            # before displacing current. Credit only exclusively owned blocks.
+            if config.get("restic_command"):
+                freed = sum(info.st_blocks * 512 for path in current.rglob("*") if path.is_file()
+                            and not path.is_symlink() and (info := path.stat()).st_nlink == 1)
+                restore = sum(path.stat().st_size for path in incoming.rglob("*") if path.is_file())
+                extra = max(scratch_bytes(incoming / source["id"]) for source in sources)
+                session_files.require_space(staging, reserve_bytes(config), max(0, restore + extra - freed))
             if previous.exists():
                 shutil.rmtree(previous)
             if current.exists():
@@ -415,6 +549,7 @@ def prepare(config: dict, staging: Path) -> None:
             incoming.rename(current)
             if previous.exists():
                 shutil.rmtree(previous)
+            (staging / "active-attempt").write_text("upload")
 
 
 def main() -> int:
@@ -439,7 +574,7 @@ def main() -> int:
                 commit(config, staging, args.commit)
             else:
                 prepare(config, staging)
-        except (OSError, ValueError, KeyError, TypeError, RuntimeError, tarfile.TarError, subprocess.SubprocessError):
+        except (OSError, ValueError, KeyError, TypeError, RuntimeError, sqlite3.Error, tarfile.TarError, subprocess.SubprocessError):
             if (staging / ".session-capture-staging").is_file():
                 try:
                     mark_failed(staging)
@@ -452,6 +587,6 @@ def main() -> int:
 if __name__ == "__main__":
     try:
         raise SystemExit(main())
-    except (OSError, ValueError, KeyError, TypeError, RuntimeError, tarfile.TarError, subprocess.SubprocessError) as error:
+    except (OSError, ValueError, KeyError, TypeError, RuntimeError, sqlite3.Error, tarfile.TarError, subprocess.SubprocessError) as error:
         print(f"Session plan failed: {error}", file=sys.stderr)
         raise SystemExit(1) from None

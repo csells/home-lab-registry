@@ -1,0 +1,427 @@
+import fcntl
+import io
+import os
+import json
+from pathlib import Path
+import sqlite3
+import subprocess
+import sys
+import tarfile
+import tempfile
+import unittest
+from contextlib import closing, contextmanager, redirect_stdout
+from datetime import datetime, timedelta, timezone
+from unittest.mock import patch
+
+import archive_alert
+import bb_legacy
+import goose_sessions
+import collect_plan
+import mac_conversations
+import session_files
+import session_tree
+
+
+class CaptureTests(unittest.TestCase):
+    def setUp(self):
+        scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(scratch.cleanup)
+        self.root = Path(scratch.name).resolve()
+
+    def test_deferred_aggregate_migrates_only_after_positive_delivery(self):
+        home = self.root / "home"
+        name = session_tree.CLAUDE_HISTORY
+        history = home / name
+        sibling = home / ".claude/projects/p/00000000-0000-4000-8000-000000000001.jsonl"
+        sibling.parent.mkdir(parents=True)
+        raw = b'{"display":"example","sessionId":"00000000-0000-4000-8000-000000000001"}\n'
+        history.write_bytes(raw)
+        rules = dict(file_globs=[name, ".claude/projects/*/*.jsonl"])
+        head = session_files.capture(home, self.root / "legacy", rules)
+        rules["mac_conversations"] = True
+        read = session_files.read_exact
+        for step, state in enumerate(("busy", "busy", "missing", "missing", "busy",
+                                      "send", "quiet", "busy", "send")):
+            out = self.root / str(step)
+            out.mkdir()
+            sibling.write_text(json.dumps(dict(step=step)))
+            if state == "missing":
+                history.unlink(missing_ok=True)
+            else:
+                history.write_bytes(raw)
+            attempts = []
+
+            def unstable(path, *args, **kwargs):
+                if state == "busy" and path == history:
+                    attempts.append(path)
+                    raise session_files.Changed("busy aggregate")
+                return read(path, *args, **kwargs)
+
+            with patch.object(session_files, "read_exact", unstable), patch.object(session_files.time, "sleep"):
+                head = session_files.capture(home, out, rules, head["revisions"], retry=head["deferred"],
+                                             prior_mac=head["coverage"].get("mac_conversations"))
+            self.assertEqual(len(attempts), 3 if state == "busy" else 0)
+            self.assertEqual((out / sibling.relative_to(home)).read_bytes(), sibling.read_bytes())
+            unresolved = state in ("busy", "missing")
+            report = head["coverage"]["mac_conversations"]
+            self.assertEqual(head["deferred"], [name] if unresolved else [])
+            self.assertEqual(report["unclassified"], [name] if unresolved else [])
+            self.assertEqual("claude_history" in report, not unresolved)
+            self.assertEqual((out / name).exists(), state == "send")
+            if state == "send":
+                self.assertEqual((out / name).read_bytes(), raw)
+                self.assertEqual(report["claude_history"]["valid"], 1)
+            (out / "manifest.json").write_text(json.dumps(head))
+            session_files.verify(out)
+
+    def test_aggregate_census_migration_unchanged_mixed_loss_and_recovery(self):
+        home = self.root / "home"
+        name = session_tree.CLAUDE_HISTORY
+        history = home / name
+        history.parent.mkdir(parents=True)
+        other = home / ".codex/history.jsonl"
+        other.parent.mkdir()
+        valid = b'{"type":"user","display":"example","sessionId":"00000000-0000-4000-8000-000000000003"}\n'
+        history.write_bytes(valid)
+        other.write_bytes(valid)
+        (home / ".codex/session_index.jsonl").write_bytes(valid)
+        rules = dict(file_globs=[name, ".codex/history.jsonl", ".codex/session_index.jsonl"])
+        legacy = session_files.capture(home, self.root / "old", rules)
+        rules["mac_conversations"] = True
+
+        def observe(prior, stage, gap, copied):
+            dest = self.root / stage
+            dest.mkdir()
+            current = session_files.capture(home, dest, rules, prior["revisions"],
+                                            prior_mac=prior["coverage"].get("mac_conversations"))
+            report = current["coverage"]["mac_conversations"]
+            self.assertEqual((dest / name).exists(), copied)
+            self.assertEqual(name in report["unclassified"], gap)
+            self.assertIn(".codex/history.jsonl", report["unclassified"])
+            self.assertIn(".codex/session_index.jsonl", report["unclassified"])
+            self.assertFalse(report["streams"])
+            (dest / "manifest.json").write_text(json.dumps(current))
+            session_files.verify(dest)
+            return current
+
+        head = observe(legacy, "migration", False, True)
+        head = observe(head, "unchanged", False, False)
+        history.write_bytes(valid + b"broken\n")
+        head = observe(head, "mixed", True, True)
+        audit = head["coverage"]["mac_conversations"]["claude_history"]
+        self.assertEqual((audit["valid"], audit["invalid"]), (1, 1))
+        head = observe(head, "still-mixed", True, False)
+        history.write_bytes(valid)
+        head = observe(head, "recovered", False, True)
+        history.unlink()
+        head = observe(head, "missing", True, False)
+        head = observe(head, "still-missing", True, False)
+        history.write_bytes(b"")
+        head = observe(head, "empty", True, True)
+        history.write_bytes(valid)
+        head = observe(head, "returned", False, True)
+        head["coverage"]["mac_conversations"]["claude_history"]["valid"] += 1
+        (self.root / "returned/manifest.json").write_text(json.dumps(head))
+        with self.assertRaisesRegex(ValueError, "Claude history census"):
+            session_files.verify(self.root / "returned")
+
+    def test_bounded_inventory_and_unknowns(self):
+        root = self.root
+        enrolled = ["Library/Application Support/Block/goose/sessions",
+                    ".local/share/new/profiles/child/data/sessions",
+                    ".local/share/new/native/alternate/data/sessions",
+                    "custom/live/data/sessions"]
+        excluded = ["unrelated/data/sessions", ".local/share/warp/native/demo/data/sessions",
+                    ".local/share/staging/native/demo/data/sessions", ".bb/thread-storage/x/data/sessions"]
+        for folder in enrolled + excluded:
+            (root / folder).mkdir(parents=True)
+            (root / folder / "sessions.db").touch()
+        link = root / ".local/share/new/native/symlink"
+        link.symlink_to(root / "unrelated")
+        other = root / enrolled[0] / "future.sqlite"
+        other.touch()
+        stores, _, issues, _ = mac_conversations.inventory(root, {"goose_path_roots": ["custom/live"]})
+        self.assertEqual(stores, {Path(p) / "sessions.db" for p in enrolled})
+        self.assertCountEqual(issues, [str(p.relative_to(root)) for p in (other, link)])
+        for invalid in ("..", "/", ".ssh", ".local/share/warp", ".local/share/*"):
+            with self.assertRaises(ValueError):
+                mac_conversations.inventory(root, {"goose_path_roots": [invalid]})
+
+    def test_profile_added_then_lost_remains_visible(self):
+        rules = {"mac_conversations": True}
+        source = dict(id="native", required_coverage=["mac_conversations"])
+        capture = session_files.capture(self.root, self.root / "first", rules)
+        self.assertTrue(session_files.coverage_problems(source, capture))
+        profile = self.root / ".codex/profiles/new/sessions"
+        profile.mkdir(parents=True)
+        name = "rollout-2026-01-01T01-01-01-00000000-0000-4000-8000-000000000001.jsonl"
+        (profile / name).write_text("{}")
+        (profile.parent / "auth.json").write_text("excluded")
+        store = self.root / ".local/share/new/native/user/data/sessions/sessions.db"
+        store.parent.mkdir(parents=True)
+        with closing(sqlite3.connect(store)) as db:
+            db.executescript("CREATE TABLE sessions(id); CREATE TABLE messages(id,session_id);")
+        rules["expected_mac"] = dict(profiles=[".codex/profiles/new"],
+                                     stores={str(store.relative_to(self.root)): [store.stat().st_dev, store.stat().st_ino]})
+        (self.root / "second").mkdir()
+        capture = session_files.capture(self.root, self.root / "second", rules)
+        self.assertFalse(session_files.coverage_problems(source, capture))
+        self.assertEqual(len(capture["files"]), 1)
+        (profile / name).unlink()
+        for step in ("third", "fourth"):
+            (self.root / step).mkdir()
+            capture = session_files.capture(self.root, self.root / step, rules,
+                                            prior_mac=capture["coverage"]["mac_conversations"])
+            self.assertTrue(session_files.coverage_problems(source, capture))
+
+    def test_preflight_independent_of_first_discovery_and_durable_deferrals(self):
+        profile = self.root / ".pi/agent/sessions"
+        profile.mkdir(parents=True)
+        live = profile / "00000000-0000-4000-8000-000000000001.jsonl"
+        live.write_text("{}")
+        absent = ".local/share/other/native/operator/data/sessions/sessions.db"
+        expected = dict(profiles=[".pi/agent"], stores={absent: [1, 2]})
+        rules = dict(mac_conversations=True, expected_mac=expected)
+        vanished = str(live.relative_to(self.root)).replace("1.jsonl", "2.jsonl")
+        prior = None
+        retry = [vanished]
+        for step in range(3):
+            if step == 2:
+                (self.root / vanished).write_text("{}")
+            seen = session_files.capture(self.root, self.root / str(step), rules, retry=retry, prior_mac=prior)
+            prior = seen["coverage"]["mac_conversations"]
+            retry = seen["deferred"]
+            self.assertEqual(retry, [vanished] if step < 2 else [])
+            self.assertTrue(prior["preflight"])
+            self.assertEqual(prior["missing"], [absent])
+            self.assertTrue(session_files.coverage_problems(dict(id="native"), seen))
+
+    def test_bb_thread_and_event_continuity_without_successful_revision(self):
+        dbpath = self.root / "source.db"
+        with closing(sqlite3.connect(dbpath)) as db:
+            db.executescript("""
+                CREATE TABLE threads(id,project_id,provider_id,title,created_at,updated_at,environment_id,
+                                     archived_at,deleted_at,visibility);
+                CREATE TABLE environments(id,path);
+                CREATE TABLE events(id,sequence,type,data,created_at,scope_kind,turn_id,environment_id,
+                                    provider_thread_id,item_id,item_kind,parent_tool_call_id,thread_id);
+                CREATE TABLE project_attachments(id,stored_path,original_name,size_bytes,ready_at,
+                                                 deletion_claimed_at,project_id);
+                CREATE TABLE project_attachment_threads(thread_id,attachment_id);
+                INSERT INTO threads VALUES ('thr_x','p','a','x',1,1,NULL,NULL,NULL,'hidden'),
+                                           ('thr_y','p','a','y',1,1,NULL,NULL,NULL,'visible');
+                INSERT INTO events VALUES ('ev',1,'event','{}',1,'thread',NULL,NULL,NULL,NULL,NULL,NULL,'thr_y');
+                INSERT INTO project_attachments VALUES ('asset','file','x',3,1,NULL,'p');
+                INSERT INTO project_attachment_threads VALUES ('thr_x','asset');
+            """)
+            prior = dict(revisions={})
+            for step in range(3):
+                output = self.root / str(step)
+                bb_legacy.export(dbpath, output, [self.root], prior["revisions"], set(), prior)
+                prior = json.loads((output / "manifest.json").read_bytes())
+                self.assertNotIn("thr_x", prior["revisions"])
+                if step:
+                    self.assertEqual(prior["coverage"]["missing_threads"], ["thr_x"])
+                    self.assertEqual(prior["coverage"]["event_gaps"], ["thr_y"])
+                    self.assertEqual(prior["coverage"]["missing_assets"], ["thr_x/asset"])
+                    self.assertTrue(session_files.coverage_problems(dict(id="server"), prior))
+                else:
+                    db.executescript("""DELETE FROM threads WHERE id='thr_x';
+                                        UPDATE events SET data='[1]';
+                                        INSERT INTO events VALUES
+                                        ('new',2,'event','{}',2,'thread',NULL,NULL,NULL,NULL,NULL,NULL,'thr_y');""")
+
+    def test_bb_census_includes_dangling_rows_and_wrong_project(self):
+        dbpath = self.root / "bb.db"
+        with closing(sqlite3.connect(dbpath)) as db:
+            db.executescript("""
+                CREATE TABLE threads(id,project_id,provider_id,title,created_at,updated_at,environment_id,
+                                     archived_at,deleted_at,visibility);
+                CREATE TABLE environments(id,path);
+                CREATE TABLE events(id,sequence,type,data,created_at,scope_kind,turn_id,environment_id,
+                                    provider_thread_id,item_id,item_kind,parent_tool_call_id,thread_id);
+                CREATE TABLE project_attachments(id,stored_path,original_name,size_bytes,ready_at,
+                                                 deletion_claimed_at,project_id);
+                CREATE TABLE project_attachment_threads(thread_id,attachment_id);
+                INSERT INTO threads VALUES('thr_x','proj','a','x',1,1,NULL,NULL,NULL,'visible');
+                INSERT INTO project_attachments VALUES ('foreign','data','other',3,1,NULL,'other');
+                INSERT INTO project_attachment_threads VALUES
+                    ('thr_x','absent'),('thr_x','foreign'),('thr_gone','foreign');
+            """)
+            for project in ("proj", "other"):
+                (self.root / project).mkdir()
+                (self.root / project / "data").write_bytes(b"abc")
+            output = self.root / "first"
+            bb_legacy.export(dbpath, output, [self.root], {}, set())
+            manifest = output / "manifest.json"
+            first = json.loads(manifest.read_bytes())
+            self.assertEqual(first["association_count"], 3)
+            self.assertEqual(first["missing_attachments"], 3)
+            self.assertEqual(first["coverage"]["missing_assets"],
+                             ["thr_gone/foreign", "thr_x/absent", "thr_x/foreign"])
+            self.assertFalse((output / "thr_x/attachments").exists())
+            self.assertNotIn("thr_x", first["revisions"])
+            manifest.write_text(json.dumps(dict(first, association_count=2)))
+            with self.assertRaisesRegex(ValueError, "attachment associations"):
+                bb_legacy.bb_history.verify(output)
+            db.executescript("""
+                UPDATE project_attachments SET project_id='proj';
+                INSERT INTO project_attachments VALUES('absent','data','other',3,1,NULL,'proj');
+                DELETE FROM project_attachment_threads WHERE thread_id='thr_gone';
+            """)
+            restored = self.root / "restored"
+            bb_legacy.export(dbpath, restored, [self.root], first["revisions"], set(), first)
+            repaired = json.loads((restored / "manifest.json").read_bytes())
+            self.assertEqual(repaired["missing_attachments"], 0)
+            self.assertEqual(repaired["coverage"]["missing_assets"], ["thr_gone/foreign"])
+            self.assertEqual(len(repaired["attachment_ledgers"]["thr_x"]), 2)
+
+    def test_legacy_only_unchanged_file_remains_unclassified(self):
+        name = "legacy.jsonl"
+        (self.root / name).write_text("{}")
+        policy = dict(file_globs=[name])
+        first = session_files.capture(self.root, self.root / "first", policy)
+        policy["mac_conversations"] = True
+        prior = None
+        for step in ("unchanged", "gone"):
+            capture = session_files.capture(self.root, self.root / step, policy, first["revisions"], prior_mac=prior)
+            prior = capture["coverage"]["mac_conversations"]
+            self.assertEqual(prior["unclassified"], [name])
+            self.assertFalse(capture["files"])
+            (self.root / name).unlink(missing_ok=True)
+
+    def test_scoped_legacy_and_dynamic_selectors_reject_protected_files(self):
+        layout = ".claude/profiles/new/projects"
+        uid = "00000000-0000-4000-8000-000000000001"
+        for project in ("test", "warp", "staging", "ok", "secrets"):
+            folder = self.root / layout / project
+            folder.mkdir(parents=True)
+            (folder / (uid + ".jsonl")).write_text("{}")
+            (folder / "credentials.json").write_text("excluded")
+        policy = dict(mac_conversations=True, file_globs=[layout + "/**/*"])
+        manifest = session_files.capture(self.root, self.root / "out", policy)
+        self.assertEqual(list(manifest["revisions"]), [layout + "/ok/" + uid + ".jsonl"])
+        policy["file_globs"] = ["**/*.jsonl"]
+        with self.assertRaises(ValueError):
+            session_files.capture(self.root, self.root / "unused", policy)
+
+    def test_typed_goose_sidecars_only(self):
+        (self.root / "attachments").mkdir()
+        (self.root / "outside").write_text("excluded")
+        (self.root / "attachments/alias").symlink_to(self.root / "outside")
+        (self.root / "attachments/secret.json").write_text("excluded")
+        for name in ("outside", "../outside", "attachments/../outside", "attachments/secret.json",
+                     "attachments/alias", "attachments/missing"):
+            self.assertFalse(goose_sessions.copy_asset(self.root, {"path": name}, self.root / "out", set(), 0))
+            self.assertFalse((self.root / "out").exists())
+
+    def test_verify_wal_without_changing_members(self):
+        with closing(sqlite3.connect(self.root / "file.db")) as db:
+            db.executescript("PRAGMA journal_mode=WAL; CREATE TABLE t(a); INSERT INTO t VALUES(2);")
+            folder = self.root / "out"
+            manifest = session_files.capture(self.root, folder, {"sqlite": ["file.db"]})
+            (folder / "manifest.json").write_text(json.dumps(manifest))
+            self.assertIn("file.db-wal", manifest["revisions"])
+            session_files.verify(folder, scratch=self.root)
+            session_files.verify(folder, scratch=self.root)
+
+    def test_reject_late_failure_and_unsafe_or_short_stream(self):
+        archive = self.root / "payload.tar"
+        command = ["sh", "-c", 'cat "$1"; exit "$2"', "private-argument", str(archive), "0"]
+        for i, (name, code, error) in enumerate([
+                ("valid", "9", subprocess.CalledProcessError), ("../escape", "0", ValueError),
+                ("truncated", "0", tarfile.TarError), ("duplicate", "0", ValueError)]):
+            with tarfile.open(archive, "w") as out:
+                entry = tarfile.TarInfo(name)
+                entry.size = 1024
+                out.addfile(entry, io.BytesIO(bytes(entry.size)))
+                if name == "duplicate":
+                    out.addfile(entry, io.BytesIO(bytes(entry.size)))
+            if name == "truncated":
+                archive.write_bytes(archive.read_bytes()[:600])
+            source = dict(id=f"source{i}", kind="native", command=command[:-1] + [code])
+            with self.assertRaises(error) as failure:
+                collect_plan.collect_one(source, self.root, None)
+            self.assertNotIn("private-argument", str(failure.exception))
+        self.assertFalse((self.root / "escape").exists())
+
+    def test_silent_delta_omission(self):
+        for kind, evidence in (("bb", {"event_ledgers": {}}),
+                               ("native", {"coverage": {"mac_conversations": {}}})):
+            manifest = dict(evidence, revisions={"session": "new"}, files=[])
+            for previous in (None, b'{"revisions":{"session":"old"}}'):
+                with self.assertRaisesRegex(ValueError, "lacks a payload"):
+                    collect_plan.verify_delta(manifest, previous, kind)
+            collect_plan.verify_delta(manifest, b'{"revisions":{"session":"new"}}', kind)
+
+    def test_active_work_does_not_replace_committed_protection(self):
+        active = self.root / "active-attempt"
+        pointer = self.root / "committed-snapshot"
+        cfg = dict(archive_id="archive", restic_command=["restic"], sources=[])
+        receipt = b'{"schema":1,"archive":"archive","sources":{}}'
+        with (self.root / "prepare.lock").open("w") as lock:
+            for state in ("working", "upload"):
+                active.write_text(state)
+                fcntl.flock(lock, fcntl.LOCK_EX if state == "working" else fcntl.LOCK_UN)
+                pointer.unlink(missing_ok=True)
+                with self.assertRaises(FileNotFoundError):
+                    collect_plan.check(cfg, self.root, 24)
+                pointer.write_text("a" * 64)
+                with (patch.object(collect_plan, "snapshot_file", return_value=receipt),
+                      patch.object(subprocess, "check_output") as cat):
+                    now = datetime.now(timezone.utc)
+                    cat.return_value = json.dumps(dict(time=(now - timedelta(hours=25)).isoformat()))
+                    with self.assertRaisesRegex(RuntimeError, "freshness window"):
+                        collect_plan.check(cfg, self.root, 24)
+                    cat.return_value = json.dumps(dict(time=now.isoformat()))
+                    with redirect_stdout(io.StringIO()) as out:
+                        collect_plan.check(cfg, self.root, 24)
+                    self.assertIn("in progress", out.getvalue())
+            os.utime(active, (1, 1))
+            with self.assertRaisesRegex(RuntimeError, "interrupted"):
+                collect_plan.check(cfg, self.root, 24)
+            active.write_text("working")
+            with self.assertRaisesRegex(RuntimeError, "interrupted"):
+                collect_plan.check(cfg, self.root, 24)
+
+    def test_active_probe_reports_delivery_and_preserves_prior_incident(self):
+        from argparse import Namespace
+        incident = self.root / "incident"
+        args = Namespace(staging=self.root, delivery=self.root / "delivery", state=incident, local=False,
+                         recipient="reader@example.invalid", test=True)
+        prior = dict(status="failed", recipient=args.recipient, accepted=True)
+        incident.write_text(json.dumps(prior))
+        sent = []
+
+        @contextmanager
+        def transport(args):
+            yield "sender@example.invalid", sent.append
+
+        with (patch.object(archive_alert, "probe_status", return_value="active"),
+              patch.object(archive_alert, "delivery_problems", return_value=set()) as delivery):
+            self.assertEqual(archive_alert.run(args, transport=transport), 0)
+            self.assertEqual(json.loads(incident.read_bytes()), prior)
+            delivery.return_value = {"index"}
+            self.assertEqual(archive_alert.run(args, transport=transport), 1)
+            self.assertEqual(len(sent), 1)
+            self.assertIn("index", sent[0]["Subject"])
+            self.assertEqual(set(json.loads(incident.read_bytes())["active"]), {"failed", "index"})
+
+    def test_timeout(self):
+        argv = [sys.executable, "-c", "import time; time.sleep(10)"]
+        with self.assertRaises(subprocess.TimeoutExpired):
+            with collect_plan.capture_stream(argv, self.root, None, 0, "source", timeout=.1) as reader:
+                reader.read(1)
+
+    def test_profile_layouts_have_primary_streams(self):
+        uid = "00000000-0000-4000-8000-000000000001"
+        for name in (f".bb/plugins/spork/bridge-data/spork_{uid}.json", ".bb/pi-bridge-sessions/thr_x.jsonl",
+                     f".bb/pi-bridge-sessions/pi_{uid}.jsonl", f".claude/profiles/a/projects/x/{uid}.jsonl", f".pi/profiles/a/agent/sessions/{uid}.jsonl",
+                     ".gemini/profiles/a/tmp/w/chats/session-now.json", f".continue/profiles/a/sessions/{uid}.json",
+                     ".copilot/profiles/a/session-state/id/events.jsonl"):
+            agent, identity, _, leaf = session_tree.identify(session_tree.matchers({}, "native"), name, "unknown")
+            self.assertTrue(session_tree.primary_stream(agent, identity, leaf))
+
+
+if __name__ == "__main__":
+    unittest.main()
