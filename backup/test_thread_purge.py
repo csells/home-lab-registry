@@ -19,12 +19,14 @@ from receive_search_receipt import clone
 from thread_purge import pending, purge, require_idle
 
 
-@unittest.skipUnless(os.getenv("PURGE_REVIEW_ROOT") and os.getenv("PURGE_REVIEW_THREAD"),
-                     "needs an offline review subset and a BB thread with a retained mirror")
+@unittest.skipUnless(os.getenv("PURGE_REVIEW_ROOT") and os.getenv("PURGE_REVIEW_SESSIONS"),
+                     "needs an offline review subset and the sessions of a BB thread with a retained mirror")
 class PurgeTests(unittest.TestCase):
     def test_retry_and_replay(self):
         root = Path(os.environ["PURGE_REVIEW_ROOT"]).resolve(strict=True)
-        thread = os.environ["PURGE_REVIEW_THREAD"]
+        sessions = os.environ["PURGE_REVIEW_SESSIONS"].split()
+        thread = sessions[0].removeprefix("bb:")
+        listed = dict(root=sessions[0], sessions=sessions)
         with tempfile.TemporaryDirectory(dir=root.parent) as tmp:
             work = Path(tmp) / "work"
             library = Path(tmp) / "library"
@@ -38,22 +40,22 @@ class PurgeTests(unittest.TestCase):
             publish(library, work / "locations.db", work / "mount", managed=True)
             config = dict(work=str(work), library=str(library))
             before = list(map(json.loads, (library / "current/manifest.jsonl").read_text().splitlines()))
-            preview = purge(config, thread)
+            preview = purge(config, listed)
             self.assertEqual(preview["state"], "preview")
             self.assertGreater(len(preview["providers"]), 1)
             digest = preview["digest"]
             with self.assertRaises(ValueError):
-                purge(config, thread, hashlib.sha256(digest.encode()).hexdigest())
+                purge(config, dict(listed, apply=hashlib.sha256(digest.encode()).hexdigest()))
             self.assertFalse(pending(work).exists())
             config["minimum_free_bytes"] = shutil.disk_usage(work).total + 1
             with self.assertRaisesRegex(ValueError, "consolidation"):
-                purge(config, thread, digest)
+                purge(config, dict(listed, apply=digest))
             with self.assertRaises(ValueError):
                 require_idle(work)
-            self.assertEqual(purge(config, thread)["state"], "pending")
+            self.assertEqual(purge(config, listed)["state"], "pending")
             del config["minimum_free_bytes"]
-            self.assertEqual(purge(config, thread, digest)["state"], "purged")
-            self.assertEqual(purge(config, thread, digest)["state"], "already_purged")
+            self.assertEqual(purge(config, dict(listed, apply=digest))["state"], "purged")
+            self.assertEqual(purge(config, dict(listed, apply=digest))["state"], "already_purged")
             require_idle(work)
             after = list(map(json.loads, (library / "current/manifest.jsonl").read_text().splitlines()))
             self.assertEqual(len(before) - len(after), preview["observations"])

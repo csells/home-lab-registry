@@ -653,6 +653,25 @@ observed transcript and preserves its previous contents across a non-prefix
 change. The journal and version files remain on the source across missed uploads.
 A client that omits hooks or deletes unobserved turns still has unknown coverage.
 
+At each session start the recorder also writes the BB thread and the parent
+Codex or Claude session that the new process inherited. It copies only
+those identifiers and never the rest of the environment. For Claude it appends
+`AGENT_ARCHIVE_SESSION` to the session's shell environment, because a nested
+Claude replaces the ID it inherited. Other agents have no launch record.
+
+[session_links.py](exporters/session_links.py) reads these records, BB's thread
+links and the parents that Codex, Claude, Pi and Goose write themselves:
+
+```sh
+python3 backup/exporters/session_links.py CAPTURE_FOLDER...
+python3 backup/exporters/session_links.py CAPTURE_FOLDER... --under bb:THREAD_ID
+```
+
+Each link names its evidence. `started-by` and `ran-in` make a session part of
+another, while `copied-from` and `resumed-by` do not. The command exits with
+status 1 and lists `unreadable` paths when it could not read everything. A BB
+thread captured by an older exporter has no parent field, which means unknown.
+
 Configure `expected_source_ids` on the controller from the independent producer
 inventory. The freshness checker alerts if an expected source disappears from
 the verified receipt. The coverage report records each source measurement
@@ -774,97 +793,162 @@ identify which pins are available on the production dashboard. Keep exporter cre
 locator, Recoll files and unfinished captures private to their respective
 services. Use a separate scratch directory for analysis.
 
-#### Purge a thread from the published archive
+#### Remove a session permanently
 
-Install [thread_purge.py](thread_purge.py) with the receiver and its Python
-imports in the root-owned bundle. Give the archive writer a dedicated SSH
-key restricted to `restrict,command="/usr/bin/python3 -B /opt/agent-conversation-archive/thread_purge.py"`.
-The command requires the original verb `purge` and reads the fixed
-`/etc/agent-conversation-archive/receiver.json`. Keep the reader and delivery
-identities separate. Install the updated [operator](archive_operator.py)
-and attest its digest in the registry. Enroll the dedicated key on the Mac
-in a private mode 0600 sibling `operator.purge.json` with `destination`,
-`identity` and `known_hosts`. A staging installation uses `review.purge.json`.
+**Not deployed.** This is a staged candidate. Status, evidence and open work are
+in [plan 0018](../specs/plans/0018-session-lineage-and-guided-removal.md).
 
-Use the [skill's preview and apply procedure](../.bb/skills/agent-home-lab-search/SKILL.md#purge-an-archived-bb-thread).
-Ownership comes from content and never from a filename alone. The rules are in
-[purge_filter.py](exporters/purge_filter.py), and the collector, the writer, the
-controller and the Mac all use them:
+An agent investigates and proposes a list, the owner approves that exact list,
+and fixed code deletes it. Agents follow the
+[removal procedure](../.bb/skills/agent-home-lab-search/references/removing-a-session.md)
+in the search skill. Four programs do the work:
 
-* A file belongs to the thread if its path or its own header carries one of the
-  thread's session IDs, or if it is one of the exact observations in the review.
-  A file whose IDs disagree stays and is reported. BB names Pi files with its
-  own ID, so that pair is an alias.
-* Codex sub-agents and reviewers name their parent in their header. They go with
-  it, at any depth. A fork is a separate conversation and stays.
-* A session found only in the thread's BB storage or workspace goes with it. A
-  copy of someone else's session goes, and the session stays.
-* Shared Codex databases and prompt histories lose only the thread's rows. All
-  other rows are compared before and after, then the file is compacted. A
-  database with an unfamiliar column holding a purged ID is left whole and
-  reported.
+| Program | Runs on | Does |
+| --- | --- | --- |
+| [removal_case.py](removal_case.py) | Operator Mac | Keeps the case, searches, writes the review, checks the approval and runs every step |
+| [purge_sources.py](purge_sources.py) and [removal_files.py](removal_files.py) | Operator Mac, or another machine over SSH | Delete listed provider sessions and listed files |
+| [thread_purge.py](thread_purge.py) | Archive writer | Removes listed sessions from the library and its index |
+| [purge_history.py](purge_history.py) and [older_backups.py](older_backups.py) | Backup controller | Rewrite the encrypted backups that hold them, in the current layout or an earlier one |
 
-The planner refuses if another BB thread ran one of the sessions or continues
-one that they started. The writer checks the preview digest under the delivery
-lock, finishes any interrupted index exchange, removes the exact observations,
-republishes the library and drops objects nothing refers to. Keep enough space
-for index consolidation on both volumes. If interrupted, resume with the
-pending digest before maintenance, delivery or checkpoint export.
+**What decides ownership.** The list names sessions as `AGENT:ID`. Recorded links
+([session_links.py](exporters/session_links.py)) and the archive add everything
+they know belongs with them. If the request leaves one out, the writer answers
+`incomplete` and names it. Nothing is added silently. The shared rules in
+[purge_filter.py](exporters/purge_filter.py) then decide each file:
 
-The locator keeps hashed exclusions, which travel in later index checkpoints. A
-late or replayed receipt cannot restore the thread. For recovery use a
-checkpoint containing every purge.
+* A file belongs to a listed session if its path or its own header carries that
+  ID, or if it is listed by exact path and hash. A file whose IDs disagree stays
+  and is reported.
+* A fork is a separate conversation and stays. So does a session that quotes
+  this one.
+* Shared Codex databases and prompt histories lose only the listed rows. All
+  other rows are compared before and after. A database with an unfamiliar
+  column holding a listed ID is left whole and reported.
+* If the archive would lose the fullest copy of a session that stays, the review
+  says so under `only_copies`.
 
-The [encrypted purge](purge_history.py) applies to the dedicated conversation
-repository. Enroll a second forced key on the controller for
-`/usr/bin/python3 -B /opt/agent-conversation-archive/purge_history.py` with
-the same restrictions. Use a private `operator.history.json` on the Mac
-(`review.history.json` on staging). Use a root-owned installation and a
-private `/etc/agent-conversation-archive/history.json` with the following
-settings.
+##### Install
+
+* **Writer.** Install `thread_purge.py` with the receiver and its Python imports
+  in the root-owned bundle. Give the archive writer a dedicated SSH key
+  restricted to `restrict,command="/usr/bin/python3 -B /opt/agent-conversation-archive/thread_purge.py"`.
+  It accepts the verb `purge` and reads `/etc/agent-conversation-archive/receiver.json`.
+* **Controller.** Give the backup controller a second forced key for
+  `/usr/bin/python3 -B /opt/agent-conversation-archive/purge_history.py` with
+  the same restrictions. Settings are below.
+* **Operator Mac.** Install the updated [operator](archive_operator.py) and
+  attest its digest in the registry. Beside it, in private mode 0600 files, put
+  `operator.purge.json` and `operator.history.json`, each with `destination`,
+  `identity` and `known_hosts`, and `operator.removal.json`:
+
+| Key in `operator.removal.json` | Meaning |
+| --- | --- |
+| `program` | Absolute path of `removal_case.py` in a trusted checkout |
+| `rules` | The collector's private selectors for this Mac |
+| `machine` | This Mac's name in the archive |
+| `machines` | Other machines by name, each with the `ssh` command that reaches it |
+| `other_copies` | Retained copies that no command reaches. The agent must account for each |
+| `review_only` | `true` on staging, which reads live sessions. Prepares a removal and refuses to apply one |
+| `cases` | Folder for case files. Default `~/.local/share/agent-archive/removals` |
+
+A staging installation uses the same names starting with `review`. Keep the
+reader, delivery, purge and history identities separate.
+
+The controller reads a private `/etc/agent-conversation-archive/history.json`:
 
 * Use the checkpoint job's `reader_command` and locking `restic_command`.
   Pin `repository_id` to the full ID from `restic cat config`. Keep the
   controller wrapper's credentials private and pass through
   `RCLONE_DRIVE_USE_TRASH=false` for repository erasure.
-* Use the delivery job's `receiver` argv and absolute `delivery_lock`.
-  Point `capture_root` at the collector's absolute `current` folder and
-  `scratch` at private disk space for two copies of the largest raw capture.
-  Use absolute paths for commands and credentials.
+* Use the delivery job's `receiver` argv, which must answer `status`, and its
+  absolute `delivery_lock`. Point `capture_root` at the collector's absolute
+  `current` folder and `scratch` at private disk space for one copy of the
+  largest backup and 1 GiB more. An older backup that does not fit is `blocked`. Use absolute paths for commands and credentials.
 * Install the exporters folder with the collector. Set `purge_policy` in both
   configurations to the same private file outside the capture tree. Initialize
   it once with an empty JSON array. Include it in controller configuration
   recovery. Keep the exclusions when restoring.
+* `search_older_layouts` reads every byte of each older snapshot for the IDs.
+  Without it those that do not name the session in a path are reported as
+  `not searched`.
 
-The first run installs the exclusions and returns `awaiting_clean_capture`.
-Complete a normal capture and delivery, then repeat. Each affected capture is
-restored, filtered, saved, restored again and compared. Before any snapshot is
+##### How the archive steps behave
+
+`purge` takes one JSON request on stdin: `root`, `sessions`, `kept`,
+`observations` (exact path, member and hash of a file listed on judgment) and
+`apply`, which is null for a preview or the preview's digest. States are
+`preview`, `incomplete`, `absent`, `pending`, `purged` and `already_purged`.
+
+The writer checks the digest under the delivery lock, finishes any interrupted
+index exchange, removes the exact observations, republishes the library and
+drops objects nothing refers to. Keep enough space for index consolidation on
+both volumes. After an interruption repeat the same request before maintenance,
+delivery or checkpoint export. The locator keeps hashed exclusions, which travel
+in later checkpoints, so a late or replayed receipt cannot restore the session.
+For recovery use a checkpoint containing every purge.
+
+The first backup run installs the exclusions. It returns
+`awaiting_clean_capture` while the newest capture still holds the session, and
+`awaiting_delivery` while a capture that holds it has not reached the archive.
+Repeat it after the next scheduled capture and delivery. Each affected capture
+is restored, filtered, saved, read back in full and compared. Before any snapshot is
 forgotten, every file that could be recovered before must still resolve in the
 snapshots that will remain. Otherwise the command stops with nothing forgotten.
-Rerun it after an interruption. It reuses finished copies.
 
-`purged` means every snapshot was examined. `partial` lists what is `blocked`:
-an older capture layout, a full archive export, a checkpoint without a
-generation, or a capture with an unsettled owner. Those need their own rewrite.
-Record the returned checkpoint ID in the private recovery inventory.
+Backups from before the current capture layout go through the same steps. Their
+files sit under other folders, so the code does not rely on a list of layouts. For
+each file it applies the first rule that fits:
 
-[purge_sources.py](purge_sources.py) covers the provider files on the Mac. Add
-`sources` to the private purge route file with `machine`, `program` (the absolute
-path of this script in a trusted checkout) and `rules` (the collector's private
-selectors). It uses the collector's discovery and also looks for files and
-folders named after a session. Codex sessions go through `codex delete`, which
-does not remove reviewers or generated images, so the script handles those. It
-refuses until BB has deleted the thread. BB's own folders and attachments are
-only reported. List retained copies that no command can reach under
-`other_copies`, each with `store` and `reason`. They stay `unchecked`, so the
-operator cannot report `complete` while one exists.
+1. The library already decided about these exact bytes at this path. Its answer
+   stands.
+2. A manifest or session catalog lists the file. It is filtered as in a current
+   capture, and the manifest, catalog and receipt are rewritten to match.
+3. The file is a shared prompt history or Codex database. Only the listed rows go.
+4. Its path or its own records name exactly one owner. It goes if that owner is
+   listed. Files in the folder BB keeps for a listed thread go too, except a
+   transcript of another session that the library does not have.
+5. Nobody owns it, but it is a list or report with separate entries. Entries that
+   name a listed session go.
 
-[qualify_thread_purge.py](qualify_thread_purge.py) runs the whole pipeline on
-real archived threads in private repositories on a disposable guest. Its parts
-are independent and take up to five minutes each. `test_thread_purge` exercises
-an offline receiver subset, set with `PURGE_REVIEW_ROOT` and
-`PURGE_REVIEW_THREAD`, and a raw capture, set with `PURGE_REVIEW_CAPTURE` and
-`PURGE_REVIEW_POLICY`. The other `test_purge_*` files need no real data.
+A file that names a listed session and fits none of these stays, and the backup
+is `blocked`. So is an older BB database, a compressed file that cannot be read
+and a damaged manifest. A replacement must keep every file the library still
+lists for that backup.
+
+Three older kinds are derived from other data and are deleted, not rewritten: an
+index checkpoint without a generation, a full archive export and an early search
+index. The first two go only if the library still has every other file they
+list, the last only if every backup it was built from is still present.
+
+`purged` means every snapshot was examined and nothing is left to settle.
+`partial` lists what is `blocked` and why. `older_replaced` counts rewritten older
+backups and `older_files_removed` the files taken out of them. Record the returned checkpoint ID in the private recovery inventory.
+
+##### On the Mac
+
+Codex sessions go through `codex delete` and BB threads through
+`bb thread delete`. `codex delete` leaves reviewers, generated images and the
+deleted text in unused database space, so the tool handles the first two and
+then rewrites those databases when no program has them open. BB keeps its own
+database open, so deleted text can remain there until BB reuses the space.
+
+`search` skips files last changed before the oldest listed session began. Any
+write moves a file's change time, and a program cannot set it back.
+
+The approval check looks in BB for a message the owner sent. It stops a mistaken
+agent and instructions hidden in a transcript. It does not stop a program that
+sets out to misuse this account, because such a program could delete the files
+or edit BB's records directly.
+
+##### Test
+
+`test_removal_case`, `test_purge_ownership`, `test_purge_sources` and the
+exporter tests need no real data. Neither does `test_older_backups`. [qualify_thread_purge.py](qualify_thread_purge.py)
+runs the archive steps on real archived threads in private repositories on a
+disposable guest. Its parts are independent and take up to five minutes each.
+`test_thread_purge` exercises an offline receiver subset, set with
+`PURGE_REVIEW_ROOT` and `PURGE_REVIEW_SESSIONS` (space-separated `AGENT:ID`), and
+a raw capture, set with `PURGE_REVIEW_CAPTURE` and `PURGE_REVIEW_POLICY`.
 
 #### Drive-backed delivery and reconstruction
 

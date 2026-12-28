@@ -39,6 +39,16 @@ def inventory(db: Path, selected: list[str]) -> list[tuple[str, str]]:
     return [(thread, project) for thread, project in threads if not selected or thread in selected]
 
 
+# How BB relates one thread to another. Older databases lack some of these.
+LINKS = {"parent_thread_id": "parentThreadId", "lifecycle_owner_thread_id": "lifecycleOwnerThreadId",
+         "source_thread_id": "sourceThreadId", "origin_kind": "originKind"}
+
+
+def link_columns(conn) -> list[str]:
+    present = {row[1] for row in conn.execute("PRAGMA table_info(threads)")}
+    return [column for column in LINKS if column in present]
+
+
 def thread_inventory(db: Path, thread: str):
     with sqlite3.connect(db.as_uri() + "?mode=ro", uri=True) as conn:
         conn.execute("BEGIN")
@@ -50,9 +60,9 @@ def thread_inventory(db: Path, thread: str):
             digest.update(payload)
 
         metadata = conn.execute(
-            """
-            SELECT project_id, environment_id, provider_id, title, archived_at,
-                   parent_thread_id, source_thread_id, updated_at
+            f"""
+            SELECT {", ".join(["project_id, environment_id, provider_id, title, archived_at, updated_at",
+                               *link_columns(conn)])}
             FROM threads WHERE id = ? AND deleted_at IS NULL
             """,
             (thread,),

@@ -53,6 +53,28 @@ def append_hook(folder, record):
         os.fsync(stream.fileno())
 
 
+# Identifiers a new process inherits from whatever started it. Copy these names
+# only: the same environment also holds access tokens.
+INHERITED = {"BB_THREAD_ID": "bb", "CODEX_THREAD_ID": "codex", "CLAUDE_CODE_SESSION_ID": "claude-code"}
+MARKER = "AGENT_ARCHIVE_SESSION"
+
+
+def launch(agent, identity):
+    """Every session above this one that the environment names."""
+    found = {name + ":" + os.environ.get(key, "") for key, name in INHERITED.items()}
+    found.add(os.environ.get(MARKER, ""))
+    found.discard(agent + ":" + identity)
+    return {"session": agent + ":" + identity, "inherited": sorted(v for v in found if re.fullmatch(r"[a-z-]{1,40}:[a-zA-Z0-9_-]{1,180}", v))}
+
+
+def mark_shells(agent, identity):
+    """Claude replaces its own ID in a nested Claude, so give its shells another one."""
+    path = os.environ.get("CLAUDE_ENV_FILE")
+    if agent == "claude-code" and path:
+        with open(path, "a") as stream:
+            stream.write(f"export {MARKER}={agent}:{identity}\n")
+
+
 def run(agent, source_roots, spool, event):
     identity = event["session_id"]
     if not re.fullmatch(r"[a-zA-Z0-9_-]{1,180}", identity):
@@ -71,7 +93,14 @@ def run(agent, source_roots, spool, event):
               "hook": {"session_id": identity, "hook_event_name": event.get("hook_event_name")}, "observations": {}}
     with (folder / ".lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        append_hook(folder, {"phase": "started", "hook_id": hook_id, "hook": event, "observations": {}})
+        started = {"phase": "started", "hook_id": hook_id, "hook": event, "observations": {}}
+        if event.get("hook_event_name") == "SessionStart":
+            started["launch"] = launch(agent, identity)
+            try:
+                mark_shells(agent, identity)
+            except OSError as problem:
+                started["launch"]["unmarked"] = type(problem).__name__
+        append_hook(folder, started)
         for directory in (folder, folder.parent, spool):
             sync_dir(directory)
         error = False

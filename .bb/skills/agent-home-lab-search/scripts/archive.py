@@ -135,28 +135,11 @@ def search_page(result, args):
 
 def local(args):
     command, expiry = operator(getattr(args, "review", None))
-    if args.op == "purge":
+    if args.op == "removal":
         if bool(args.review) != bool(expiry):
-            raise ValueError("Name the registered review service explicitly for a staging purge.")
-        if not re.fullmatch(r"thr_[a-zA-Z0-9_-]{1,160}", args.thread):
-            raise ValueError("Expected one exact BB thread ID.")
-        if args.apply is not None and not re.fullmatch("[0-9a-f]{64}", args.apply):
-            raise ValueError("Use the digest returned by the purge preview.")
-        call = [str(command), "purge", args.thread]
-        if args.apply:
-            call.extend(["--apply", args.apply])
-        if args.backups:
-            if not args.apply:
-                raise ValueError("Preview the library first, then use --backups with --apply DIGEST.")
-            call.append("--backups")
-        if args.sources:
-            if not args.apply or not re.fullmatch("[0-9a-f]{64}", args.sources):
-                raise ValueError("Use --sources with the provider files digest from the preview, and with --apply.")
-            call.extend(["--sources", args.sources])
-        result = json.loads(subprocess.check_output(call))
-        result["archive"] = "local-review" if expiry else "local-production"
-        print(json.dumps(result))
-        return
+            raise ValueError("Name the registered review service explicitly to use a staging archive.")
+        # The installed case tool holds the rules. This client only finds it.
+        return subprocess.call([str(command), "removal", *args.command])
     call = [str(command), *sys.argv[1:]]
     if args.op == "search":
         call = [str(command), "search", "--path", args.path, "--offset", str(args.offset)]
@@ -219,12 +202,9 @@ def main():
     read.add_argument("path")
     read.add_argument("pin")
     ops.add_parser("status", help="Local archive size, latest observation times and review expiry")
-    purge = ops.add_parser("purge", help="Preview removal from the session library and search index")
-    purge.add_argument("thread", help="Exact BB thread ID")
-    purge.add_argument("--apply", metavar="DIGEST", help="Apply this reviewed purge scope")
-    purge.add_argument("--backups", action="store_true", help="Also erase matching encrypted history")
-    purge.add_argument("--sources", metavar="DIGEST", help="Also erase the reviewed provider files on this machine")
-    purge.add_argument("--review", metavar="RECORD", help="Use the named staging service in the registry")
+    removal = ops.add_parser("removal", help="Investigate and permanently remove one session with everything it left")
+    removal.add_argument("--review", metavar="RECORD", help="Use the named staging service in the registry")
+    removal.add_argument("command", nargs=argparse.REMAINDER, help="new, show, search, judge, place, review, apply or abandon")
     inventory = ops.add_parser("inventory", help="Emit all paths, provisional identities and version pins")
     inventory.add_argument("--summary", action="store_true")
     inventory.add_argument("--provider", help="Restrict inventory to one provider folder")

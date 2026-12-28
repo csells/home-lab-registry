@@ -554,15 +554,19 @@ flags a daily attempt left unfinished before receipt creation. The
 incidents and groups newly active categories into one message. Controller checkpoint commands
 check the local writer's registry service before exposing a generation.
 
-A thread purge exists as a staged candidate and is not in production. One set
-of [ownership rules](../../backup/exporters/purge_filter.py) serves the
-collector, the receiver, the backup controller and the source machine. They see
-hashed session IDs. The [library step](../../backup/thread_purge.py) fixes the
-scope, the [backup step](../../backup/purge_history.py) replaces affected
-captures and forgets the originals only after every other file resolves without
-them, and the [source step](../../backup/purge_sources.py) handles provider
-files on the Mac. The operator lists every store and reports `complete` only
-when none is blocked or unchecked. [Plan 0017](../plans/0017-thread-purge.md#verification)
+Permanent removal of a session exists as a staged candidate and is not in
+production. An agent investigates with a [case tool](../../backup/removal_case.py),
+the owner approves one exact list in BB, and fixed code deletes it. One set of
+[ownership rules](../../backup/exporters/purge_filter.py) serves the collector,
+the receiver, the backup controller and the source machine. The collector and
+later checkpoints see only hashed session IDs. The
+[library step](../../backup/thread_purge.py) refuses a list that leaves out
+anything the archive records. The [backup step](../../backup/purge_history.py)
+replaces affected captures and forgets the originals only after every other file
+resolves without them. Backups in earlier layouts go through the
+[same proof](../../backup/older_backups.py), file by file. The [source step](../../backup/purge_sources.py) handles
+provider files on the Mac. The tool reports `complete` only when nothing remains
+and nothing was left unsearched. [Plan 0018](../plans/0018-session-lineage-and-guided-removal.md#part-3-an-agent-investigates-a-fixed-tool-deletes)
 holds the evidence and limits.
 
 The [index writer](../../backup/latest_search.py) now builds

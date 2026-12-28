@@ -210,6 +210,7 @@ class PurgeFilterTests(unittest.TestCase):
             with self.subTest(table=table):
                 path = self.folder / "x.sqlite"
                 with closing(sqlite3.connect(path)) as db, db:
+                    db.execute("PRAGMA journal_mode=WAL")
                     db.execute(table)
                     db.execute("INSERT INTO notes VALUES(?, 'body')", (T,))
                     if "VIRTUAL" in table:

@@ -1,10 +1,32 @@
 # Permanent thread purge
 
-Status: active, 2026-12-27. Built and verified on staging. Production still
+Status: active, 2026-12-27. **Do not deploy or apply this candidate.** It passed
+its own tests on staging, then failed an adversarial review. Production still
 runs the release recorded in [plan 0013](0013-local-agent-archive.md) and has
-no purge support.
+no purge support. [Plan 0018](0018-session-lineage-and-guided-removal.md) replaces its
+ownership guesses with recorded links and an approved list.
 
-An adversarial review of the first candidate failed it in both directions. A
+## Review findings
+
+Each one was reproduced. The checked items below describe what was built, not
+proof that the acceptance criteria hold. [Plan 0018](0018-session-lineage-and-guided-removal.md)
+carries the work, and nothing is deployed.
+
+| # | Finding | State in the candidate |
+| --- | --- | --- |
+| 1 | It can delete the only full copy of a session it says it keeps. It also treats a bare session ID as unique, and Goose reuses small numbers. | Fixed. Sessions are listed explicitly, only unique IDs can stand for one, and a last full copy is declared in the review. |
+| 2 | It stops halfway if the library has an older tree without its marker, which production does. | Fixed. It checks before changing anything and handles unmarked trees. |
+| 3 | It drops the delivery marker of a capture not yet delivered, which then blocks later deliveries. | Fixed. It answers `awaiting_delivery`. |
+| 4 | It misses BB child threads. The archive recorded no parent for any thread. | Fixed for threads BB still has. Links for threads deleted earlier are lost. |
+| 5 | It misses sessions a thread started from a shell. | Recorded once the hooks are enrolled. Until then the investigating agent looks for them. |
+| 6 | It passes snapshots in the older layout as clean. | Fixed. It searches them and rewrites the ones that hold the session ([evidence](0018-session-lineage-and-guided-removal.md#older-backups)). |
+| 7 | It does not report several places on the Mac that it never searched. | Fixed. Each place is searched or explained. |
+| 8 | An unfamiliar database column can stop every later capture. | Fixed. The database is kept whole and reported. |
+| 9 | Deleting by folder is too broad when threads share a workspace. | Fixed. Only listed files go, each checked by hash, apart from the folders BB deletes with a thread. |
+
+## First review
+
+An earlier review of the first candidate failed it in both directions. A
 session that reused a purged filename was deleted. A purged session that
 moved to a new filename survived. The cause is one design choice: the
 candidate permanently blocked filenames. This plan replaces that with
@@ -94,7 +116,7 @@ the purge code. The repository was local, so Drive itself was not exercised.
 | Second purge over the same snapshots, with a shared Claude history | Only that session's prompts removed. |
 | Restore on an empty root from the new backups alone | Same manifest as the live library, every byte verified. |
 | Survivors made unresolvable on purpose | Refused before any snapshot was forgotten. |
-| Thread in snapshots with the older layout | Reported `partial`, "older capture layout". |
+| Thread in snapshots with the older layout | Reported `partial`, "older capture layout". Now rewritten, see [plan 0018](0018-session-lineage-and-guided-removal.md#older-backups). |
 
 The installed candidate then ran the same purge through the operator, with its
 forced-command keys and separate service users. It replaced 3 captures, retired
@@ -129,11 +151,11 @@ operator run above used the candidate from before that merge.
   matched by content, which also finds another thread's copy of the same file.
 - Provider files on other machines are `unchecked`.
 - The time and scratch space for the production repository are not measured.
-  Rewriting a capture needs room for two copies of it.
+  Rewriting a backup needs room for one copy of it.
 
 ## Out of scope
 
-Snapshots written before the current capture layout are reported as blocked
-when they contain the thread. They need their own rewrite procedure.
+Snapshots written before the current capture layout were out of scope here.
+[Plan 0018](0018-session-lineage-and-guided-removal.md#older-backups) covers them.
 Deploying the candidate and purging the production archive follow the usual
 promotion approval.

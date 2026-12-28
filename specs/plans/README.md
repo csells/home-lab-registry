@@ -15,7 +15,8 @@ the public repository and this index.
 | [0013 Local agent archive](0013-local-agent-archive.md) | Production serves ranked native files from compressed storage. Everything readable is indexed since December 25, in an index a quarter of the former size. Open: daily index cost in production, text in older revisions, alert and rollback checks, and producer coverage. |
 | [0014 Pool images for every test VM](0014-pool-recipes-for-every-test-vm.md) | Open: moving hand-made test guests into pools, the NVMe move, and plan 0015's remainder: sized Mac leases, image-import edge cases and a pinned compiler. |
 | [0016 Mac conversation coverage](0016-mac-conversation-coverage.md) | Production captures every agent store on the operator Mac since December 28. Open: the next daily receipts and release of the held predecessor. |
-| [0017 Permanent thread purge](0017-thread-purge.md) | Built and verified on staging with real threads: ownership by content, shared stores edited by row, recovery proven before backups go, and a report naming every store. Production has no purge support. |
+| [0017 Permanent thread purge](0017-thread-purge.md) | Built on staging, then failed an adversarial review in both directions. Do not deploy it. Production has no purge support; plan 0018 replaces how it decides ownership. |
+| [0018 Session lineage and guided removal](0018-session-lineage-and-guided-removal.md) | Records which thread or session started each agent session, and removes a session through an investigating agent, an approved list and fixed code. Both ran on staging from a branch. Old backups are now rewritten too. Open: BB's own deletion, Google Drive, hook enrollment and agents without hooks. |
 
 ## Archived
 

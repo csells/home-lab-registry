@@ -1,18 +1,14 @@
-#!/usr/bin/env python3
-"""Preview or erase a purged thread on the machine that recorded it.
+"""Preview or erase the listed sessions on the machine that recorded them.
 
-Run as the user who owns the files, after the library purge has settled which
-sessions belong to the thread. SCOPE is that purge's hashed scope on stdin.
-Codex sessions go through `codex delete`. BB's own files are only reported.
+SCOPE is the archive's hashed scope. Codex sessions go through `codex delete`.
+BB's own files are only reported, because BB deletes them with the thread.
 """
-import argparse
 from contextlib import closing
 import hashlib
 import json
 import os
 from pathlib import Path
 import re
-import shutil
 import sqlite3
 import subprocess
 import sys
@@ -23,6 +19,7 @@ sys.path[:0] = [str(HERE), str(HERE / "exporters")]
 
 import purge_filter
 from purge_filter import BRIDGE, HISTORIES, PROVIDERS, TARGET, UNRESOLVED, fingerprint, session_token
+from removal_files import content, work as handle_files
 import session_files
 
 # Every folder here in which a BB provider keeps state about a session.
@@ -46,17 +43,6 @@ def names_session(name, tokens):
     return None
 
 
-def content(path):
-    """Pin a file, or a folder with everything in it."""
-    if path.is_symlink():
-        return fingerprint("link", os.readlink(path))
-    if path.is_file():
-        with path.open("rb") as stream:
-            return hashlib.file_digest(stream, "sha256").hexdigest()
-    return fingerprint("folder", [(str(p.relative_to(path)), content(p) if p.is_file() or p.is_symlink() else "")
-                                  for p in sorted(path.rglob("*"))])
-
-
 def survey(home, rules, scope, scratch=None):
     """List what the thread still has here, and what could not be read or settled."""
     tokens, items, problems = set(scope["tokens"]), {}, {}
@@ -75,13 +61,16 @@ def survey(home, rules, scope, scratch=None):
             readable.append((name, path))
         else:
             problem("files", "unreadable", name)
-    tokens = purge_filter.with_children(tokens, readable)
-    codex, hits = set(), {}
+    everyone = purge_filter.with_children(tokens, readable)
+    codex, hits = {}, {}
 
     for name, path in readable:
         if name in HISTORIES:
             continue
         verdict = purge_filter.classify(tokens, "native", name, path, path=path)
+        if everyone != tokens and verdict != TARGET and name.endswith(".jsonl") and (
+                said := purge_filter.declared_identity(path)) and session_token(*said) in everyone:
+            problem("sessions", "started by a listed session but not listed", ":".join(said))
         if verdict == TARGET:
             hits[name] = purge_filter.declared_identity(path) if name.endswith(".jsonl") else None
         elif verdict == UNRESOLVED:
@@ -116,7 +105,7 @@ def survey(home, rules, scope, scratch=None):
             continue
         if name.startswith((".codex/sessions/", ".codex/archived_sessions/")):
             if owner and owner[0] == "codex":
-                codex.add(owner[1])
+                codex.setdefault(owner[1], []).append(content(home / name))
             else:
                 problem("codex", "not a Codex session file", name)
         elif name.startswith(".bb/") and not (home / name).is_file():
@@ -136,7 +125,11 @@ def survey(home, rules, scope, scratch=None):
                 shared = purge_filter.SharedDatabase(db, tokens)
                 owned, strange = shared.owned(), shared.unexplained()
                 if store == "codex":
-                    codex |= shared.sessions()
+                    for session in shared.sessions():
+                        if session_token("codex", session) in tokens:
+                            codex.setdefault(session, [])
+                        else:
+                            problem("sessions", "started by a listed session but not listed", "codex:" + session)
                 if strange or owned and store != "codex":
                     problem(store, "rows only its own program can remove", name)
                 elif owned:
@@ -151,8 +144,8 @@ def survey(home, rules, scope, scratch=None):
                          and session_token(*owner) in tokens]
             if lines:
                 items[name] = dict(store="history", action="edit", pin=hashlib.sha256(b"".join(lines)).hexdigest())
-    for session in codex:
-        items["codex session " + session] = dict(store="codex", action="codex", pin=session)
+    for session, seen in codex.items():
+        items["codex session " + session] = dict(store="codex", action="codex", pin=session, seen=sorted(seen))
     return dict(items=items, tokens=sorted(tokens), problems=[
         dict(store=store, reason=reason, paths=sorted(paths)) for (store, reason), paths in sorted(problems.items())])
 
@@ -175,75 +168,42 @@ def rewrite_live(path, name, tokens):
 
 
 def erase(home, found):
-    """Remove exactly the previewed items."""
-    tokens = set(found["tokens"])
+    """Remove exactly the approved items. Return what a program said when it failed."""
+    tokens, errors = set(found["tokens"]), set()
     # Codex first. It leaves some folders named after a session behind.
     for name, item in sorted(found["items"].items(), key=lambda pair: pair[1]["action"] != "codex"):
         path = home / name
         if item["action"] == "delete":
-            if not path.exists() and not path.is_symlink():
-                continue
-            if path.parent.resolve() != path.parent or content(path) != item["pin"]:
+            if handle_files(dict(apply=True, rows=[dict(path=str(path), pin=item["pin"])]))[0] not in ("deleted", "missing"):
                 raise ValueError("A file changed after the preview")
-            shutil.rmtree(path) if path.is_dir() and not path.is_symlink() else path.unlink()
         elif item["action"] == "edit":
             rewrite_live(path, name, tokens)
         elif name.startswith("codex session "):
-            subprocess.run(["codex", "delete", "--force", item["pin"]], stdin=subprocess.DEVNULL,
-                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                           env=dict(os.environ, HOME=str(home), CODEX_HOME=str(home / ".codex")))
+            done = subprocess.run(["codex", "delete", "--force", item["pin"]], stdin=subprocess.DEVNULL,
+                                  stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+                                  env=dict(os.environ, HOME=str(home), CODEX_HOME=str(home / ".codex")))
+            if done.returncode:
+                errors.add("codex delete: " + (done.stderr.decode(errors="replace").strip().splitlines() or ["failed"])[-1])
+    return sorted(errors)
 
 
-def report(found, state, digest):
-    stores = {}
-    for name, item in sorted(found["items"].items()):
-        stores.setdefault(item["store"], []).append(name)
-    return dict(state=state, digest=digest, erase=stores, blocked=found["problems"])
+def unapproved(found, approved):
+    """Items that differ from the approved ones. Codex's own row counts move as it deletes."""
+    return [name for name, item in found["items"].items() if name not in approved
+            or item["action"] != approved[name]["action"]
+            or item["pin"] != approved[name]["pin"] and not (item["action"] == "codex" and "/" in name)
+            or not set(item.get("seen", ())) <= set(approved[name].get("seen", ()))]
 
 
-def purge(home, rules, scope, apply=None, scratch=None):
+def purge(home, rules, scope, approved, scratch=None):
+    """Erase what is left of the approved items, then look again."""
     found = survey(home, rules, scope, scratch)
-    digest = fingerprint(str(home), sorted((n, i["action"], i["pin"]) for n, i in found["items"].items()))
-    if not found["items"]:
-        return report(found, "blocked" if found["problems"] else "erased", digest)
-    if apply is None:
-        return report(found, "preview", digest)
-    if apply != digest:
-        raise ValueError("The files changed. Review the current preview")
-    erase(home, found)
-    left = survey(home, rules, scope, scratch)
-    return report(left, "partial" if left["items"] else "blocked" if left["problems"] else "erased", digest)
-
-
-def bb_state(thread):
-    """BB must have deleted the thread, or it will keep writing to it."""
-    result = subprocess.run(["bb", "thread", "show", thread], stdin=subprocess.DEVNULL, capture_output=True, text=True)
-    if result.returncode == 0:
-        return "present"
-    return "deleted" if "404" in result.stderr + result.stdout else "unknown"
-
-
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("thread")
-    parser.add_argument("--rules", type=Path, required=True, help="the collector's private selectors for this machine")
-    parser.add_argument("--apply", metavar="DIGEST")
-    args = parser.parse_args()
-    if not re.fullmatch("thr_[A-Za-z0-9_-]{1,160}", args.thread):
-        raise ValueError("Expected one exact BB thread ID")
-    scope = json.load(sys.stdin)
-    if session_token("bb", args.thread) not in scope["tokens"]:
-        raise ValueError("This scope belongs to another thread")
-    state = bb_state(args.thread)
-    if args.apply and state != "deleted":
-        raise ValueError(f"Delete the thread in BB first (it is {state})")
-    result = purge(Path.home().resolve(), json.loads(args.rules.read_bytes()), scope, args.apply)
-    print(json.dumps(dict(result, bb_thread=state)))
-
-
-if __name__ == "__main__":
-    os.umask(0o077)
-    try:
-        main()
-    except (ValueError, KeyError, OSError, sqlite3.Error, subprocess.SubprocessError) as error:
-        sys.exit(f"Source purge: {error}")
+    if unapproved(found, approved):
+        raise ValueError("The files on this machine changed. Review the current list")
+    if found["items"]:
+        errors = erase(home, found)
+        # Codex also fails on a session it has already removed. Only what is left counts.
+        found = survey(home, rules, scope, scratch)
+        if found["items"]:
+            found["errors"] = errors
+    return found

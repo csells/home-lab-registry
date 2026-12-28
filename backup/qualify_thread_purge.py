@@ -143,7 +143,7 @@ else:
                          restic_command=self.restic, local_library=True)
         repo = json.loads(subprocess.check_output([*self.restic, "cat", "config"]))["id"]
         self.history = dict(restic_command=self.restic, reader_command=[str(peer)], receiver=[str(peer)],
-                            capture_root=str(self.current), scratch=str(self.root / "scratch"),
+                            capture_root=str(self.current), scratch=str(self.root / "scratch"), search_older_layouts=True,
                             purge_policy=str(self.root / "policy"), repository_id=repo)
         (self.root / "backrest.json").write_text(json.dumps(dict(repos=[dict(
             id=REPO, uri=str(self.root / "repo"), password=(self.root / "password").read_text())])))
@@ -154,27 +154,111 @@ else:
         shutil.copyfile(self.objects / row["hash"], target)
 
     def legacy(self):
-        """Real files from the older snapshot layouts seed the library and index."""
-        rows = [r for r in self.data["rows"] if not r["member"].startswith(ROOT)]
-        tree = self.root / "legacy"
-        for row in rows:
-            self.place(row, tree / row["member"].lstrip("/"))
-        # Different snapshots reused some legacy names. Keep the last bytes placed.
-        rows = {(r["path"], r["member"]): r for r in rows}.values()
-        output = subprocess.check_output([*self.restic, "backup", "--json", "."], cwd=tree)
-        self.legacy_id = json.loads(output.splitlines()[-1])["snapshot_id"]
-        mount = self.work / "mount" / self.legacy_id
-        shutil.copytree(tree, mount)
-        members = [(r["path"], r["member"], receiver.file_digest(mount / r["member"].lstrip("/"))) for r in rows]
-        os.umask(0o027)
-        register(self.work / "locations.db", self.legacy_id, "0" * 64, "2026-01-01T00:00:00Z", members, mount,
-                 proof="capture")
+        """Real files under their real names, one backup for each older backup that held them."""
+        groups = {}
+        for row in self.data["rows"]:
+            if not row["member"].startswith(ROOT):
+                groups.setdefault(row["snapshot"], []).append(row)
+        self.legacy_ids = []
+        for original, rows in sorted(groups.items()):
+            tree = self.root / "legacy" / original
+            for row in rows:
+                self.place(row, tree / row["member"].lstrip("/"))
+            self.seal(tree)
+            sid = self.save(tree)
+            self.legacy_ids.append(sid)
+            mount = self.work / "mount" / sid
+            shutil.copytree(tree, mount)
+            members = [(r["path"], r["member"], receiver.file_digest(mount / r["member"].lstrip("/"))) for r in rows]
+            os.umask(0o027)
+            register(self.work / "locations.db", sid, "0" * 64, "2026-01-01T00:00:00Z", members, mount, proof="capture")
         with redirect_stdout(sys.stderr):
             counts = latest_search.publish_latest(self.work / "locations.db", self.work / "config", self.work / "mount",
                                                   segmented=False)
             local_archive.publish(self.library, self.work / "locations.db", self.work / "mount", managed=True)
-        receiver.save(self.work / "drive-index.json", dict(snapshot=self.legacy_id, stamp="2026-01-01T00:00:00+00:00",
+        receiver.save(self.work / "drive-index.json", dict(snapshot=self.legacy_ids[-1], stamp="2026-01-01T00:00:00+00:00",
                                                            id="0" * 64, publication=counts))
+
+    def save(self, tree, *tags):
+        output = subprocess.check_output([*self.restic, "backup", "--json", *(a for t in tags for a in ("--tag", t)), "."],
+                                         cwd=tree)
+        return json.loads(output.splitlines()[-1])["snapshot_id"]
+
+    def seal(self, tree):
+        """Write the manifests the first collector left in its temporary folders."""
+        import bb_history
+        for capture in tree.glob("var/tmp/*/capture"):
+            pins = {}
+            for source in sorted(p for p in capture.iterdir() if p.is_dir()):
+                files = bb_history.manifest_files(source)
+                bb = source.name.startswith("bb-")
+                manifest = dict(schema=1, files=files, revisions={
+                    f["path"].split("/")[0] if bb else f["path"]: f["sha256"] for f in files})
+                manifest.update(dict(threads=sum(f["path"].endswith("/thread.json") for f in files)) if bb
+                                else dict(sqlite_databases=[], coverage={}, deferred=[]))
+                (source / "manifest.json").write_text(json.dumps(manifest))
+                pins[source.name] = dict(kind="bb" if bb else "native", scope=None,
+                                         sha256=receiver.file_digest(source / "manifest.json"))
+            if "combined" in str(capture):  # the others had no receipt over their sources
+                (capture / "capture.json").write_text(json.dumps(dict(schema=1, archive=REPO, sources=pins)))
+
+    def older_forms(self, thread):
+        """Backups the library never indexed: a session tree, an index checkpoint, a search index and loose copies."""
+        from exporters import session_tree
+        root = self.root / "forms"
+        generation = root / "tree" / ROOT.strip("/")
+        generation.mkdir(parents=True)
+        catalog, texts = {}, []
+        for row in self.data["rows"]:
+            _, machine, agent, _, name, *rest = row["path"].split("/")
+            if agent.endswith("-view") or not rest and "." not in name:
+                continue
+            identity, member = (name, "/".join(rest[1:] if rest[0] == "current" else rest[2:])) if rest else (
+                Path(name).stem, "session" + Path(name).suffix)
+            session_tree.add(generation / "agent-sessions", catalog, machine, agent, identity, "2026-01-01", member,
+                             self.objects / row["hash"], row["hash"])
+            texts.append((row["member"], (self.objects / row["hash"]).read_text(errors="replace")[:20000]))
+        (generation / "session-catalog.json").write_text(json.dumps(catalog))
+        (generation / "session-coverage.json").write_text(json.dumps(dict(mac=dict(other_files=[m for m, _ in texts]))))
+        (generation / "capture.json").write_text(json.dumps(dict(
+            schema=1, archive=REPO, sources={}, session_catalog_sha256=session_tree.digest(generation / "session-catalog.json"),
+            session_coverage_sha256=session_tree.digest(generation / "session-coverage.json"))))
+        forms = dict(tree=self.save(root / "tree"))
+
+        (root / "checkpoint").mkdir()
+        with tarfile.open(root / "checkpoint" / search_checkpoint.NAME, "w") as tar:
+            sums = []
+            for path in [self.work / "locations.db", *search_checkpoint.members(self.work)]:
+                name = str(path.relative_to(self.work))
+                sums.append(f"{receiver.file_digest(path)}  {name}\n")
+                tar.add(path, arcname=name)
+            info = tarfile.TarInfo("SHA256SUMS")
+            info.size = len("".join(sums))
+            tar.addfile(info, io.BytesIO("".join(sums).encode()))
+        forms["checkpoint"] = self.save(root / "checkpoint", search_checkpoint.TAG)
+
+        index = root / "index/srv/work"
+        (index / "index").mkdir(parents=True)
+        with closing(sqlite3.connect(index / "index/agent_search.db")) as db, db:
+            db.execute("CREATE TABLE conversations(source_path TEXT, body TEXT)")
+            db.executemany("INSERT INTO conversations VALUES(?,?)", texts)
+        (index / "indexed-snapshots.json").write_text(json.dumps(self.legacy_ids))
+        forms["index"] = self.save(root / "index")
+
+        loose = root / "loose/var/tmp/agent-provider-audit.Drill/payload"
+        others = [r for r in self.data["rows"] if "/bb/" in r["path"] and thread not in r["path"]][:4]
+        for row in [*others, *(r for r in self.data["rows"] if thread in r["path"])]:
+            self.place(row, loose / "evidence" / Path(row["member"]).parent.name / Path(row["member"]).name)
+        storage = loose / "mac/.bb/thread-storage" / thread
+        storage.mkdir(parents=True)
+        (storage / "notes.md").write_text("Notes the thread kept.\n")
+        files = sorted(p for p in loose.rglob("*") if p.is_file())
+        (loose / "SHA256SUMS").write_text("".join(f"{receiver.file_digest(p)}  {p.relative_to(loose)}\n" for p in files))
+        (loose / "files.txt").write_text("".join(f"payload/{p.relative_to(loose)}\n" for p in files))
+        forms["loose"] = self.save(root / "loose")
+        self.kept_loose = {str(p.relative_to(root / "loose")): receiver.file_digest(p) for p in files if thread not in str(p)}
+        assert self.kept_loose and len(self.kept_loose) < len(files)
+        return forms
 
     def live(self, generation):
         """Recreate the source machine, using each file's first or last archived bytes."""
@@ -224,6 +308,16 @@ else:
             if any(i in member.split("/") or i in Path(member).name or f"/claude-prompts/{i}/" in member for i in ids) or view:
                 result[row] = n
         return result, ids
+
+    def request(self, thread, apply=None, extra=()):
+        """The approved list, written down from the thread's known IDs."""
+        sessions = {"bb:" + thread, *(f"{agent}:{i}" for agent, i in self.native.get(thread, ())), *extra}
+        for row in self.data["rows"]:
+            # Pi records an ID of its own inside the file that BB named.
+            if any(a == "pi" and f"pi_{i}.jsonl" in row["member"] for a, i in self.native.get(thread, ())):
+                with (self.objects / row["hash"]).open() as stream:
+                    sessions.add("pi:" + json.loads(stream.readline())["id"])
+        return dict(root="bb:" + thread, sessions=sorted(s for s in sessions if s != "pi:" + thread), apply=apply)
 
     def scope(self, thread):
         key = session_token("bb", thread)
@@ -298,9 +392,16 @@ else:
         shutil.rmtree(root)
 
 
-def purge_library(lab, thread, *, kill=False):
-    preview = thread_purge.purge(lab.receiver, thread)
-    assert preview["state"] == "preview"
+def purge_library(lab, thread, *, kill=False, extra=()):
+    known = lab.request(thread, extra=extra)
+    for name in known["sessions"][:3] if len(known["sessions"]) > 1 else ():
+        # Leaving out any recorded session must stop the purge and name it.
+        if name != known["root"]:
+            short = dict(known, sessions=[s for s in known["sessions"] if s != name])
+            found = thread_purge.purge(lab.receiver, short)
+            assert found["state"] == "incomplete" and name in found["missing"] or name in extra, found["state"]
+    preview = thread_purge.purge(lab.receiver, known)
+    assert preview["state"] == "preview", preview.get("missing", preview["state"])
     points = [(thread_purge, "discard"), (local_archive, "publish"), (latest_search, "publish_latest"),
               (index_maintenance, "consolidate"), (thread_purge, "cleanup")] if kill else []
     for module, name in points:
@@ -311,24 +412,24 @@ def purge_library(lab, thread, *, kill=False):
             raise Killed(name)
         try:
             with patch.object(module, name, stop):
-                thread_purge.purge(lab.receiver, thread, preview["digest"])
+                thread_purge.purge(lab.receiver, dict(known, apply=preview["digest"]))
             raise AssertionError(name + " was not reached")
         except Killed:
-            assert thread_purge.purge(lab.receiver, thread)["state"] == "pending"
-    result = thread_purge.purge(lab.receiver, thread, preview["digest"])
+            assert thread_purge.purge(lab.receiver, known)["state"] == "pending"
+    result = thread_purge.purge(lab.receiver, dict(known, apply=preview["digest"]))
     assert result["state"] == "purged", result
-    assert thread_purge.purge(lab.receiver, thread, preview["digest"])["state"] == "already_purged"
-    return preview
+    assert thread_purge.purge(lab.receiver, dict(known, apply=preview["digest"]))["state"] == "already_purged"
+    return {k: v for k, v in preview.items() if k not in ("scope", "digest")}
 
 
-def erase_interrupted(lab, thread):
-    """Die after every single change to the repository until one run finishes."""
+def erase_interrupted(lab, thread, backups=40):
+    """Die after every change to the repository, up to BACKUPS of one kind, until one run finishes."""
     kills = []
     real = purge_history.run
 
     def run(command, *args, **kwargs):
         output = real(command, *args, **kwargs)
-        if args[0] in ("backup", "forget") or args[0] == "prune" and "prune" not in kills:
+        if args[0] in ("backup", "forget") and kills.count(args[0]) < backups or args[0] == "prune" and "prune" not in kills:
             kills.append(args[0])
             raise Killed(args[0])
         return output
@@ -350,6 +451,10 @@ def part_target(lab, report):
     expected, ids = lab.expected("target")
     assert any(i in held for i in ids), "the late capture does not hold the thread"
     report["preview"] = purge_library(lab, lab.roles["target"], kill=True)
+    # Dropping that capture now would lose whatever else only it holds.
+    before_erase = {s["id"] for s in lab.snapshots()}
+    assert lab.erase(lab.roles["target"])["encrypted_history"] == "awaiting_delivery"
+    assert before_erase == {s["id"] for s in lab.snapshots()}
     lab.check_library(before - expected)
     report["removed"], report["kept"] = sum(expected.values()), sum((before - expected).values())
     base = latest_search.recoll_files(lab.work / "config")
@@ -416,21 +521,28 @@ def part_codex(lab, report):
     report["quoted_by_others"] = len(lab.residue(ids))
 
 
-def part_prompts(lab, report):
-    """A second purge over already rewritten snapshots, and a shared Claude history."""
+def part_family(lab, report):
+    """A Codex thread and its children, old enough to be in backups of an earlier layout."""
     before = lab.rows()
     expected, ids = lab.expected("family")
     counts = {name: database_rows(lab.home / ".codex" / name, ids) for name in
               ("state_5.sqlite", "thread_history_1.sqlite")}
     report["family"] = purge_library(lab, lab.roles["family"])
-    assert report["family"]["started_sessions"] == len(lab.native[lab.roles["family"]]) - 1 > 0
+    assert report["family"]["sessions"] == len(lab.native[lab.roles["family"]]) + 1 > 2
     lab.check_library(before - expected)
     lab.clean_capture(lab.roles["family"])
     result = lab.erase(lab.roles["family"])
-    # This thread is old enough to be in the earlier layout, and must say so.
-    assert result["encrypted_history"] == "partial" and result["blocked"] == {"older capture layout": 1}, result
+    # This thread is old enough to be in backups of an earlier layout.
+    assert result["encrypted_history"] == "purged" and result["older_replaced"] >= 1, result
     verify_databases(lab, ids, counts)
-    assert not lab.residue(ids, allowed=["var/tmp/"]), "the thread remains in a current capture"
+    assert not lab.residue(ids), lab.residue(ids)
+
+
+def part_prompts(lab, report):
+    """A second purge over already rewritten snapshots, and a shared Claude history."""
+    purge_library(lab, lab.roles["target"])
+    lab.clean_capture(lab.roles["target"])
+    assert lab.erase(lab.roles["target"])["replaced"]
     # A real Claude session from the shared prompt history stands in for the
     # native session of another thread. No BB thread in the archive has one.
     prompts = Counter(m[len(thread_purge.VIRTUAL):].split("/")[0] for _, m, _, _ in lab.rows()
@@ -439,9 +551,7 @@ def part_prompts(lab, report):
     thread = lab.roles["shared"]
     before = lab.rows()
     own, mine = lab.expected("shared")
-    real = thread_purge.provider_sessions
-    with patch.object(thread_purge, "provider_sessions", lambda *a: real(*a) | {("claude-code", session)}):
-        preview = purge_library(lab, thread, kill=True)
+    preview = purge_library(lab, thread, kill=True, extra=["claude-code:" + session])
     assert preview["rewritten_histories"] >= 1
     gone = set(own) | {row for row in before if f"/claude-prompts/{session}/" in row[1] or session in Path(row[1]).name}
     after = lab.rows()
@@ -457,10 +567,13 @@ def part_prompts(lab, report):
     assert not report["prompts"]["residue"]
 
 
-def part_edges(lab, report):
-    """An older layout, a shared attachment and an index exchange interrupted before the purge."""
+def part_older(lab, report):
+    """Backups in every older form, and an index exchange interrupted before the purge."""
+    forms = lab.older_forms(lab.roles["legacy"])
     before = lab.rows()
     expected, ids = lab.expected("legacy")
+    older = [s for s in lab.legacy_ids if any(row[3] == s for row in expected)]
+    stored = {s: purge_history.stored(lab.restic, s) for s in (*lab.legacy_ids, *forms.values())}
     head = json.loads((lab.work / "drive-index.json").read_bytes())["publication"]
 
     def stop(*args):
@@ -485,10 +598,35 @@ def part_edges(lab, report):
         except ValueError as error:
             assert "strand" in str(error), error
     assert present <= {s["id"] for s in lab.snapshots()}
-    result = lab.erase(lab.roles["legacy"])
-    assert result["encrypted_history"] == "partial" and "older capture layout" in result["blocked"], result
+    result, report["kills"] = erase_interrupted(lab, lab.roles["legacy"], backups=2)
+    assert result["encrypted_history"] == "purged" and not result["unrecoverable"], result
     report["legacy"]["history"] = result
-    # Both threads sent the same attachment. Only one of them goes.
+    report["quotes"] = sorted(lab.residue(ids))
+    assert not [n for n in report["quotes"] if any(i in n for i in ids)], report["quotes"]
+    # Every backup lost this thread's files and nothing else.
+    moved = restore_drive.replacement_ids(lab.snapshots())
+    assert {forms["tree"], forms["loose"], *older} <= moved.keys(), "an older backup was not rewritten"
+    present = {s["id"] for s in lab.snapshots()}
+    assert not {forms["checkpoint"], forms["index"]} & present, "a derived copy still holds the thread"
+    mine = {row[2] for row in expected}
+    for sid in {*lab.legacy_ids, forms["tree"], forms["loose"]}:
+        after = purge_history.stored(lab.restic, moved.get(sid, sid))
+        lost = {n: pin for n, pin in stored[sid].items() if after.get(n) != pin}
+        notes = {n for n in lost if n in after and Path(n).name in (
+            "manifest.json", "capture.json", "session-catalog.json", "session-coverage.json", "files.txt", "SHA256SUMS")}
+        assert after.keys() <= stored[sid].keys(), "a rewrite added files"
+        stray = {n for n in lost.keys() - notes if lost[n] not in mine and not any(i in n for i in ids)}
+        assert not stray, f"another session's files changed: {sorted(stray)[:5]}"
+    after = purge_history.stored(lab.restic, moved[forms["loose"]])
+    assert all(after.get("/" + n) == pin for n, pin in lab.kept_loose.items())
+    lab.restore(result["recovery_checkpoint"])
+
+
+def part_edges(lab, report):
+    """Two threads sent the same attachment. Only one of them goes."""
+    purge_library(lab, lab.roles["legacy"])
+    lab.clean_capture(lab.roles["legacy"])
+    assert lab.erase(lab.roles["legacy"])["encrypted_history"] == "purged"
     before = lab.rows()
     expected, _ = lab.expected("target")
     pins = {row[2] for row in expected if "/attachments/" in row[1]}
@@ -537,7 +675,7 @@ def main():
     parser.add_argument("--bb-source", type=Path, help=argparse.SUPPRESS)
     parser.add_argument("subset", type=Path, nargs="?")
     parser.add_argument("codex", type=Path, nargs="?")
-    parser.add_argument("--part", choices=["target", "later", "codex", "prompts", "edges"])
+    parser.add_argument("--part", choices=["target", "later", "codex", "family", "prompts", "older", "edges"])
     args = parser.parse_args()
     if args.bb_source:
         return bb_source(args.bb_source)

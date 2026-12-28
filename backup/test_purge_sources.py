@@ -7,7 +7,6 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-import archive_operator
 from exporters.purge_filter import fingerprint, session_token
 import purge_sources
 
@@ -38,10 +37,10 @@ class SourceTests(unittest.TestCase):
     def files(self):
         return {p.relative_to(self.home).as_posix() for p in self.home.rglob("*") if p.is_file()}
 
-    def purge(self, apply=None):
-        return purge_sources.purge(self.home, RULES, self.scope, apply)
+    def look(self):
+        return purge_sources.survey(self.home, RULES, self.scope)
 
-    def test_erases_the_thread_and_nothing_else(self):
+    def test_erases_the_listed_sessions_and_nothing_else(self):
         pi = line(type="session", version=3, cwd="/", id=INNER)
         gone = {self.write(name, text).relative_to(self.home).as_posix() for name, text in {
             BRIDGE + f"pi_{T}.jsonl": pi, "notes/moved.jsonl": pi,
@@ -57,17 +56,26 @@ class SourceTests(unittest.TestCase):
         history = [line(display="a", sessionId=T), line(display="b " + T, sessionId=U), "damaged\n"]
         self.write(".claude/history.jsonl", "".join(history))
         before = self.files()
-        preview = self.purge()
-        self.assertEqual((preview["state"], self.files()), ("preview", before))
-        with self.assertRaises(ValueError):
-            self.purge("0" * 64)
+        approved = self.look()["items"]
         self.assertEqual(self.files(), before)
-        result = self.purge(preview["digest"])
-        self.assertEqual((result["state"], result["erase"], result["blocked"]), ("erased", {}, []))
+        for name in approved:  # anything that was not approved stops the whole step
+            with self.assertRaises(ValueError):
+                purge_sources.purge(self.home, RULES, self.scope, {k: v for k, v in approved.items() if k != name})
+        self.assertEqual(self.files(), before)
+        for _ in range(2):  # repeating a finished step is harmless
+            left = purge_sources.purge(self.home, RULES, self.scope, approved)
+            self.assertEqual((left["items"], left["problems"]), ({}, []))
         self.assertEqual(before - self.files(), gone)
         self.assertEqual({n: (self.home / n).read_text() for n in kept}, kept)
         self.assertEqual((self.home / ".claude/history.jsonl").read_text(), "".join(history[1:]))
-        self.assertEqual(self.purge()["state"], "erased")
+
+    def test_an_unlisted_child_is_named_and_not_erased(self):
+        name = f".codex/sessions/rollout-2026-01-01T00-00-00-{U}.jsonl"
+        self.write(name, line(type="session_meta", payload=dict(id=U, parent_thread_id=T)))
+        scope = dict(tokens=[session_token("codex", T)])
+        found = purge_sources.survey(self.home, dict(file_globs=[".codex/sessions/*"]), scope)
+        self.assertEqual(found["items"], {})
+        self.assertEqual([(p["store"], p["paths"]) for p in found["problems"]], [("sessions", ["codex:" + U])])
 
     def test_a_changed_file_is_not_deleted(self):
         path = self.write(BRIDGE + f"pi_{T}.jsonl", line(type="session", version=3, cwd="/", id=INNER))
@@ -83,9 +91,9 @@ class SourceTests(unittest.TestCase):
         self.write(".bb/attachments/project/other.pdf")
         self.write("notes/unowned.jsonl", line(note=THREAD))
         before = self.files()
-        result = self.purge()
-        self.assertEqual(result["state"], "blocked")
-        self.assertEqual({(row["store"], *row["paths"]) for row in result["blocked"]}, {
+        result = self.look()
+        self.assertEqual(result["items"], {})
+        self.assertEqual({(row["store"], *row["paths"]) for row in result["problems"]}, {
             ("bb", f".bb/thread-storage/{THREAD}"), ("bb", ".bb/attachments/project/stored-name.pdf"),
             ("files", "notes/unowned.jsonl")})
         self.assertEqual(self.files(), before)
@@ -95,9 +103,7 @@ class SourceTests(unittest.TestCase):
         folder = self.write(".claude/file-history/x/one").parent
         folder.chmod(0)
         self.addCleanup(folder.chmod, 0o700)
-        result = self.purge()
-        self.assertEqual(result["state"], "blocked")
-        self.assertEqual(result["blocked"][0]["reason"], "unreadable")
+        self.assertEqual(self.look()["problems"][0]["reason"], "unreadable")
 
     def test_a_prompt_saved_during_the_rewrite_survives(self):
         path = self.write(".claude/history.jsonl", line(display="", sessionId=T) + line(display="", sessionId=U, n=1))
@@ -110,24 +116,6 @@ class SourceTests(unittest.TestCase):
         with patch.object(os, "replace", swap):
             purge_sources.rewrite_live(path, ".claude/history.jsonl", set(self.scope["tokens"]))
         self.assertEqual(path.read_text(), line(display="", sessionId=U, n=1) + line(display="", sessionId=U, n=2))
-
-
-class LedgerTests(unittest.TestCase):
-    def ledger(self, *, machines=("mac",), copies=(), catalog=False, sources=True, bb="deleted", state="erased", **result):
-        found = sources and dict(state=state, digest="d", erase={}, blocked=[], bb_thread=bb)
-        cfg = dict(sources=dict(machine="mac"), other_copies=list(copies))
-        base = dict(state="already_purged", encrypted_history="purged", catalog_names_thread=catalog,
-                    scope=dict(machines=list(machines)))
-        return archive_operator.ledger(base | result, found, cfg)
-
-    def test_complete_needs_every_store(self):
-        self.assertTrue(self.ledger()["complete"])
-        for change in (dict(state="preview"), dict(encrypted_history="partial", blocked={"older capture layout": 1}),
-                       dict(encrypted_history="unchecked"), dict(machines=["mac", "server"]), dict(sources=False),
-                       dict(catalog=True), dict(copies=[dict(store="old disk", reason="offline")]),
-                       dict(bb="present"), dict(bb="unknown")):
-            with self.subTest(change):
-                self.assertFalse(self.ledger(**change)["complete"])
 
 
 if __name__ == "__main__":

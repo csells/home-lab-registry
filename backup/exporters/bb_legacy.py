@@ -137,9 +137,12 @@ def export(database: Path, output: Path, attachments: list[Path], previous: dict
           closing(sqlite3.connect(source.as_uri() + '?mode=ro', uri=True)) as db):
         db.execute('BEGIN')
         tables = {row[0] for row in db.execute("SELECT name FROM sqlite_schema WHERE type='table'")}
-        threads = db.execute('''
+        # Part of the revision, so a thread archived without its links is sent again.
+        columns = bb_history.link_columns(db)
+        threads = db.execute(f'''
             SELECT t.id, t.project_id, t.provider_id, t.title, t.created_at, t.updated_at,
                    t.environment_id, e.path, t.archived_at, t.deleted_at, t.visibility
+                   {''.join(', t.' + column for column in columns)}
             FROM threads t LEFT JOIN environments e ON e.id = t.environment_id
             ORDER BY t.created_at, t.id
         ''').fetchall()
@@ -165,7 +168,7 @@ def export(database: Path, output: Path, attachments: list[Path], previous: dict
                     raise ValueError("Duplicate BB attachment association")
                 ids.append(bb_history.identifier(attachment))
         for count, metadata in enumerate(threads, 1):
-            thread, project, provider, title, created, updated, environment, workspace, archived, deleted, visibility = metadata
+            thread, project, provider, title, created, updated, environment, workspace, archived, deleted, visibility, *related = metadata
             project_key = bb_history.identifier(project)
             attachments_before, missing_before = captured_assets(db, thread, project_key, None, attachments, tables)
             attachment_ledgers[thread] = {a['path']: a['sha256'] for a in attachments_before}
@@ -195,7 +198,8 @@ def export(database: Path, output: Path, attachments: list[Path], previous: dict
             write_json(folder / 'thread.json', {
                 'thread': {'id': thread, 'projectId': project, 'providerId': provider, 'title': title,
                            'createdAt': created, 'updatedAt': updated, 'environmentId': environment,
-                           'archivedAt': archived, 'deletedAt': deleted, 'visibility': visibility},
+                           'archivedAt': archived, 'deletedAt': deleted, 'visibility': visibility,
+                           **{bb_history.LINKS[column]: value for column, value in zip(columns, related)}},
                 'environment': {'path': workspace},
             })
             links, missing = captured_assets(db, thread, project_key, folder, attachments, tables)

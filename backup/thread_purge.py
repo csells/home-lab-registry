@@ -14,11 +14,11 @@ import sys
 import tempfile
 
 from archive_index import FOLDED, HEX
-from exporters import purge_filter
+from exporters import purge_filter, session_links
 from exporters.bb_event_ledger import read_events
 from exporters.purge_filter import (declared_identity, fingerprint, native_identity, observation_token,
                                     path_identity, rendering_source, session_token, source_token)
-from exporters.session_tree import CLAUDE_HISTORY, UUID
+from exporters.session_tree import CLAUDE_HISTORY, extends
 from prompt_history import VIRTUAL, location
 
 
@@ -61,12 +61,12 @@ def require_idle(work):
 PROVIDER_SESSION = re.compile(rb'"providerThreadId"\s*:\s*"([^"\\]+)"')
 
 
-def recorded_sessions(rows, objects, thread):
+def recorded_sessions(rows, objects, threads):
     """Every provider session mentioned by other BB threads' events. One pass over the archive."""
     found = {}
     for _, path, _, pin, _ in rows:
         owner = identity(path)
-        if not owner or owner[0] != "bb" or owner[1] == thread or not path.endswith("/events.json") or pin in found:
+        if not owner or owner[0] != "bb" or owner in threads or not path.endswith("/events.json") or pin in found:
             continue
         source = object_file(objects, pin)
         found[pin] = set()
@@ -91,12 +91,12 @@ def object_file(objects, pin):
     return objects / pin
 
 
-def provider_sessions(rows, objects, thread, recorded):
-    """Read the thread's own BB records for the native sessions it ran."""
-    providers, sessions, inspected = set(), set(), set()
+def provider_sessions(rows, objects, threads):
+    """Read the threads' own BB records for the native sessions they ran."""
+    providers, sessions, inspected = {}, {}, set()
     for _, path, _, pin, _ in rows:
-        leaf = Path(path).name
-        if identity(path) != ("bb", thread) or pin in inspected or leaf not in ("thread.json", "events.json"):
+        leaf, owner = Path(path).name, identity(path)
+        if owner not in threads or pin in inspected or leaf not in ("thread.json", "events.json"):
             continue
         inspected.add(pin)
         source = object_file(objects, pin)
@@ -106,56 +106,17 @@ def provider_sessions(rows, objects, thread, recorded):
         if leaf == "thread.json":
             data = json.loads(source.read_bytes())
             metadata = data.get("thread", data)
-            if metadata["id"] != thread:
+            if metadata["id"] != owner[1]:
                 raise ValueError("Inconsistent thread metadata")
-            providers.add(metadata["providerId"])
+            providers.setdefault(owner, set()).add(metadata["providerId"])
         else:
             for event in read_events(source):
-                if event["threadId"] != thread:
+                if event["threadId"] != owner[1]:
                     raise ValueError("Inconsistent event ownership")
                 if event.get("providerThreadId"):
-                    sessions.add(event["providerThreadId"])
-    targets = set()
-    for session in sessions:
-        if session.startswith("pi_") and re.fullmatch(UUID, session[3:]):
-            targets.add(("pi", session[3:]))
-        elif re.fullmatch("spork_" + UUID, session):
-            targets.add(("spork", session))
-        elif re.fullmatch(UUID, session):
-            compatible = providers & set(purge_filter.PROVIDERS)
-            if len(compatible) != 1:
-                raise ValueError("Ambiguous native session ownership")
-            targets.add((compatible.pop(), session))
-        else:
-            raise ValueError("Unsupported provider session identifier")
-    if claimed_sessions(recorded, objects, sessions):
-        raise ValueError("Another BB thread uses this provider session")
-    return targets
-
-
-def stored_sessions(rows, objects, thread, targets, recorded):
-    """Files captured from this thread's own storage or workspace.
-
-    Agents also keep copies of other sessions there. A session belongs to the
-    thread only if it was never seen outside that folder. Otherwise the copy
-    goes and the session stays.
-    """
-    folder = re.compile(rf"/(?:thread-storage|workspaces)/{re.escape(thread)}/")
-    inside, outside = {}, set()
-    for row in rows:
-        owner = identity(row[1])
-        if not owner or owner in targets or owner[0] == "bb" or owner[0].endswith("-view"):
-            continue
-        if folder.search(row[2]):
-            inside.setdefault(owner, []).append(row)
-        else:
-            outside.add(owner)
-    names = {("pi_" + name if provider == "pi" else name): (provider, name) for provider, name in inside}
-    # Threads can share a workspace. A session another thread ran stays with it.
-    for name in claimed_sessions(recorded, objects, set(names)):
-        del inside[names[name]]
-    exclusive = inside.keys() - outside
-    return exclusive, [row for owner in inside.keys() & outside for row in inside[owner]]
+                    sessions.setdefault(owner, set()).add(event["providerThreadId"])
+    return {purge_filter.provider_session(providers.get(owner, ()), value)
+            for owner, values in sessions.items() for value in values}
 
 
 def aliases(rows, objects, targets):
@@ -179,27 +140,30 @@ def aliases(rows, objects, targets):
     return inside
 
 
-def started_sessions(rows, objects, targets, recorded):
-    """Sub-agents and reviewers that the thread's Codex sessions started, at any depth.
-
-    BB does not record these. Each one names its parent in its own header.
-    """
-    links, checked = {}, {}
+def recorded_links(rows, objects):
+    """Every link between sessions that a captured file records."""
+    found, checked = [], {}
     for _, path, member, pin, _ in rows:
-        owner = identity(path)
-        if (not owner or owner[0] != "codex" or not member.endswith(".jsonl") or location(member)
-                or Path(path).name == "projection.jsonl"):
+        owner, leaf = identity(path), Path(member).name
+        if (not owner or location(member) or leaf == "projection.jsonl" or owner[0].endswith("-view")
+                or leaf != "thread.json" and not leaf.endswith(".jsonl")):
             continue
-        if pin not in checked:
-            checked[pin] = purge_filter.declared_parent(object_file(objects, pin))
-        if checked[pin]:
-            links[owner] = checked[pin]
-    started = purge_filter.descendants(links, targets)
-    # Codex removes a session together with those it spawned, so one that
-    # another BB thread took over cannot be kept apart.
-    if claimed_sessions(recorded, objects, {name for _, name in started}):
-        raise ValueError("Another BB thread continues a session that this one started")
-    return started
+        if (pin, leaf) not in checked:
+            checked[pin, leaf] = session_links.links(object_file(objects, pin), leaf)
+            found += checked[pin, leaf]
+    return found
+
+
+def covered(row, survivors, objects):
+    """Whether what stays still holds everything in this copy."""
+    return any(row[3] == other or extends(object_file(objects, row[3]), object_file(objects, other))
+               for other in survivors.get(identity(row[1]), ()))
+
+
+class Incomplete(ValueError):
+    def __init__(self, missing):
+        super().__init__("Sessions recorded as part of this one are not in the list")
+        self.missing = sorted(missing)
 
 
 def without_prompts(source, tokens):
@@ -220,33 +184,62 @@ def remapped(member, histories):
                                prompts["path"].lstrip("/")))
 
 
-def plan(db, library, thread):
+def plan(db, library, root, sessions, kept=(), observations=()):
+    """Resolve an approved list to exact rows. Report whatever it leaves out, and add nothing."""
     rows = list(db.execute("SELECT rowid,path,member,hash,snapshot FROM files ORDER BY path,member,snapshot"))
     objects = library / "objects"
-    if not any(identity(row[1]) == ("bb", thread) for row in rows):
-        raise ValueError("No archived BB thread with this identifier")
-    recorded = recorded_sessions(rows, objects, thread)
-    targets = {("bb", thread), ("pi", thread)} | provider_sessions(rows, objects, thread, recorded)
-    nested, copies = stored_sessions(rows, objects, thread, targets, recorded)
-    targets |= nested
-    targets |= aliases(rows, objects, targets)
-    started = started_sessions(rows, objects, targets, recorded)
-    targets |= started
-    sessions = {session_token(*target) for target in targets}
+    listed = {purge_filter.session(value) for value in sessions}
+    spared = {purge_filter.session(value) for value in kept}
+    if purge_filter.session(root) not in listed or listed & spared:
+        raise ValueError("Inconsistent session list")
+    threads = {target for target in listed if target[0] == "bb"}
+    # A few old Pi files use the BB thread ID as their own.
+    targets = listed | {("pi", name) for _, name in threads}
 
+    links = recorded_links(rows, objects)
+    names = [":".join(target) for target in listed]
+    fixed = [row for row in links if row["evidence"] != "launch-environment"]
+    inseparable = session_links.below(fixed, *names) & {":".join(target) for target in spared}
+    if inseparable:
+        raise ValueError("Its own program would delete a session you decided to keep")
+    related = session_links.below(links, *names, stop=[":".join(target) for target in spared])
+    ran = provider_sessions(rows, objects, threads)
+    known = targets | spared
+    missing = ({name for name in related if tuple(name.split(":", 1)) not in known}
+               | {":".join(target) for target in (ran | aliases(rows, objects, targets | ran)) - known})
+    if missing:
+        raise Incomplete(missing)
+    recorded = recorded_sessions(rows, objects, threads)
+    if claimed_sessions(recorded, objects, {("pi_" if agent == "pi" else "") + name for agent, name in listed - threads}):
+        raise ValueError("Another BB thread uses a listed session")
+
+    tokens = {session_token(*target) for target in targets}
     owned = [row for row in rows if identity(row[1]) in targets]
     native = {row[3] for row in owned if identity(row[1])[0] != "bb"}
-    folder = f"/thread-storage/{thread}/"
     renderings = []
     for row in rows:
         owner = identity(row[1])
         if owner and owner[0].endswith("-view") and (source := rendering_source(object_file(objects, row[3]))):
             found = path_identity(source[0])
-            if source[1] in native or found and session_token(*found) in sessions or folder in "/" + source[0]:
+            if source[1] in native or found and session_token(*found) in tokens:
                 renderings.append(row)
-    copies = [row for row in copies if identity(row[1]) not in targets]
+    wanted = {tuple(value) for value in observations}
+    taken = {row[0] for row in owned + renderings}
+    copies = [row for row in rows if row[1:4] in wanted and row[0] not in taken]
+    if wanted - {row[1:4] for row in rows}:
+        raise ValueError("A listed archive file is not in the archive")
+    if any(identity(row[1]) and identity(row[1])[0] == "bb" for row in copies):
+        raise ValueError("List a BB thread as a session and not by file")
     removed = owned + renderings + copies
     gone = {row[0] for row in removed}
+    if not removed:
+        raise LookupError("Nothing in the archive belongs to this list")
+    staying = {}
+    for row in rows:
+        if row[0] not in gone and (owner := identity(row[1])):
+            staying.setdefault(owner, set()).add(row[3])
+    only = sorted({row[1:4] for row in copies if not covered(row, staying, objects)})
+    sessions = tokens
 
     histories = {}
     for pin in sorted({prompts["source_pin"] for row in rows if (prompts := location(row[2]))}):
@@ -265,16 +258,16 @@ def plan(db, library, thread):
     # A review VM can have byte-identical copies of production observations.
     host = Path("/etc/machine-id").read_text().strip()
     observed = sorted(row[1:] for row in removed)
-    return dict(thread=session_token("bb", thread), digest=fingerprint(host, str(library), observed, scope),
+    return dict(thread=session_token(*purge_filter.session(root)), digest=fingerprint(host, str(library), observed, scope),
                 scope=scope, rows=observed, pins=sorted({row[3] for row in removed} | histories.keys()),
                 observations=len(removed), paths=len({row[1] for row in removed}),
-                snapshots=len(scope["snapshots"]), renderings=len(renderings), stored_sessions=len(nested), started_sessions=len(started), stored_copies=len(copies),
-                rewritten_histories=len(histories), shared_files_kept=len({row[3] for row in removed} & survivors),
+                snapshots=len(scope["snapshots"]), renderings=len(renderings), sessions=len(listed), copies=len(copies),
+                only_copies=only, rewritten_histories=len(histories), shared_files_kept=len({row[3] for row in removed} & survivors),
                 providers=sorted({identity(row[1])[0] for row in removed}))
 
 
-COUNTS = ("digest", "observations", "paths", "snapshots", "providers", "renderings", "stored_sessions", "started_sessions", "stored_copies",
-          "rewritten_histories", "shared_files_kept")
+COUNTS = ("digest", "observations", "paths", "snapshots", "providers", "renderings", "sessions", "copies",
+          "only_copies", "rewritten_histories", "shared_files_kept")
 
 
 def summary(job, state):
@@ -361,18 +354,82 @@ def compact(database):
             raise ValueError("Close other readers of the locator and retry this purge")
 
 
-def cleanup(library, work, pins):
+def unmanaged(library, current):
+    return [folder for folder in library.glob("generation-*")
+            if folder != current and not folder.is_symlink() and not (folder / ".drive-managed").is_file()]
+
+
+def withdraw(folder, removed):
+    """Take the thread's files out of an older tree and its manifest."""
+    for path, _, pin, _ in removed:
+        for name in (folder / "agent-sessions" / path.lstrip("/"), folder / "history" / pin / path.lstrip("/")):
+            if name.is_file() and not name.is_symlink():
+                with name.open("rb") as stream:
+                    if hashlib.file_digest(stream, "sha256").hexdigest() != pin:
+                        continue
+                name.unlink()
+                parent = name.parent
+                while parent != folder and not any(parent.iterdir()):
+                    parent.rmdir()
+                    parent = parent.parent
+    manifest = folder / "manifest.jsonl"
+    if manifest.is_file():
+        gone = {(path, pin) for path, _, pin, _ in removed}
+        lines = manifest.read_bytes().splitlines(keepends=True)
+        kept = [line for line in lines if (row := json.loads(line)) and (row.get("path"), row.get("hash")) not in gone]
+        if len(kept) != len(lines):
+            with tempfile.NamedTemporaryFile(dir=folder, delete=False) as out:
+                out.writelines(kept)
+                os.fchmod(out.fileno(), manifest.stat().st_mode & 0o7777)
+            os.replace(out.name, manifest)
+
+
+def extra_links(library, pins):
+    """Names an interrupted import left beside the objects."""
+    held = {(info.st_dev, info.st_ino) for pin in pins if (info := stat_of(library / "objects" / pin))}
+    return [path for path in (library / "objects").iterdir()
+            if path.name.startswith("tmp") and not path.is_symlink()
+            and (info := stat_of(path)) and (info.st_dev, info.st_ino) in held]
+
+
+def stat_of(path):
+    try:
+        return path.lstat()
+    except FileNotFoundError:
+        return None
+
+
+def require_removable(library, work, job):
+    """Account for every hard link before the first change, so cleanup cannot stop halfway."""
+    names = Counter()
+    pins = {(info.st_dev, info.st_ino): info.st_nlink for pin in job["pins"]
+            if (info := stat_of(library / "objects" / pin))}
+    places = [library, *(f for f in (work / "mount").glob("index-inputs*") if not f.is_symlink())]
+    for place in places:
+        for folder, _, leaves in os.walk(place):
+            for leaf in leaves:
+                info = stat_of(Path(folder, leaf))
+                if info and (info.st_dev, info.st_ino) in pins:
+                    names[info.st_dev, info.st_ino] += 1
+    if any(names[key] != count for key, count in pins.items()):
+        raise ValueError("Something outside the archive links to these files. Settle that first")
+
+
+def cleanup(library, work, pins, removed=()):
     # The caller has drained library readers and published a new generation.
     current = (library / "current").resolve(strict=True)
     if current.parent != library or not (current / ".drive-managed").is_file():
         raise ValueError("Unexpected current generation")
     for folder in library.glob("generation-*"):
-        if folder == current or folder.is_symlink():
-            continue
-        if (folder / ".drive-managed").is_file():
+        if folder != current and not folder.is_symlink() and (folder / ".drive-managed").is_file():
             shutil.rmtree(folder)
     kept = json.loads((library / "objects/.verified.json").read_bytes())
     obsolete = set(pins) - kept.keys()
+    # A tree that someone else keeps loses only the thread.
+    for folder in unmanaged(library, current):
+        withdraw(folder, removed)
+    for path in extra_links(library, obsolete):
+        path.unlink()
     for folder in (work / "mount").glob("index-inputs*"):
         if folder.is_symlink() or not re.fullmatch(r"index-inputs(-[0-9]+)?", folder.name):
             continue
@@ -427,7 +484,7 @@ def finish(work, library, db, job, config):
             raise ValueError("Free space for index consolidation and retry this purge")
         publication.update(hidden_base_locations=0, segments=0)
     require_populated_index(work)
-    cleanup(library, work, job["pins"])
+    cleanup(library, work, job["pins"], job["rows"])
     compact(work / "locations.db")
     pointer = work / "drive-index.json"
     head = json.loads(pointer.read_bytes())
@@ -437,17 +494,17 @@ def finish(work, library, db, job, config):
     return summary(job, "purged")
 
 
-def purge(config, thread, apply=None, scope=False):
-    """Preview or apply. With SCOPE, also say what the other stores must look for."""
+def purge(config, request):
+    """Preview or apply one approved list. The preview says what the other stores must look for."""
     from receive_search_receipt import local_library, save
     from latest_search import sync_directory
 
-    if not re.fullmatch(r"thr_[a-zA-Z0-9_-]{1,160}", thread):
-        raise ValueError("Expected one exact BB thread ID")
+    apply = request.get("apply")
+    root = purge_filter.session(request["root"])
     if apply is not None and not HEX.fullmatch(apply):
         raise ValueError("Apply requires the preview digest")
     work = Path(config["work"])
-    key = session_token("bb", thread)
+    key = session_token(*root)
     with (work / "locations.lock").open("r") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX if apply else fcntl.LOCK_SH)
         library = local_library(config)
@@ -464,16 +521,30 @@ def purge(config, thread, apply=None, scope=False):
                 if apply is not None and apply != digest:
                     raise ValueError("Purge digest mismatch")
                 result = dict(state="already_purged", digest=digest, encrypted_history="unchecked")
-                return result | (details(db, work, key) if scope else {})
+                return result | details(db, work, key)
             else:
                 if apply:
                     recover_exchange(work, library)
-                job = plan(db, library, thread)
+                try:
+                    job = plan(db, library, request["root"], request["sessions"], request.get("kept", ()),
+                               request.get("observations", ()))
+                except Incomplete as gap:
+                    if apply:
+                        raise
+                    return dict(state="incomplete", missing=gap.missing)
+                except LookupError:
+                    if apply:
+                        raise
+                    return dict(state="absent")
                 state = "preview"
             if apply is None:
-                return summary(job, state) | (details(db, work, key, job) if scope else {})
+                # The owner approves these, so name them.
+                files = sorted({(row[0], row[2]) for row in job["rows"]})
+                return summary(job, state) | details(db, work, key, job) | dict(files=files)
             if apply != job["digest"]:
                 raise ValueError("Purge scope changed. Review the current preview")
+            if state == "preview":
+                require_removable(library, work, job)
             fd = os.open(library, os.O_RDONLY | os.O_DIRECTORY)
             try:
                 fcntl.flock(fd, fcntl.LOCK_EX)
@@ -482,7 +553,7 @@ def purge(config, thread, apply=None, scope=False):
                     os.fsync(record.fileno())
                 sync_directory(work)
                 result = finish(work, library, db, job, config)
-                return result | (details(db, work, key) if scope else {})
+                return result | details(db, work, key)
             finally:
                 os.close(fd)
 
@@ -492,8 +563,8 @@ if __name__ == "__main__":
     try:
         if len(sys.argv) != 1 or os.environ.get("SSH_ORIGINAL_COMMAND") != "purge":
             raise ValueError("Use the dedicated purge operator")
-        request = json.loads(sys.stdin.buffer.readline(1024))
+        request = json.loads(sys.stdin.buffer.read(16 * 1024**2))
         config = json.loads(Path("/etc/agent-conversation-archive/receiver.json").read_bytes())
-        print(json.dumps(purge(config, request["thread"], request.get("apply"), request.get("scope") is True)))
+        print(json.dumps(purge(config, request)))
     except Exception as error:
         sys.exit(f"Thread purge failed ({type(error).__name__})")

@@ -7,13 +7,14 @@ A filename is never enough to delete a file. Ownership comes from an ID in the
 path, the ID the file itself records, or the exact bytes seen in the reviewed
 purge. If those disagree the file stays and is reported as unresolved.
 """
-from contextlib import closing
+from contextlib import closing, contextmanager
 import hashlib
 import itertools
 import json
 import os
 from pathlib import Path
 import re
+import shutil
 import sqlite3
 import tempfile
 
@@ -49,6 +50,30 @@ def observation_token(member, checksum):
 def source_token(checksum):
     """A superseded shared file. Its replacement keeps the other sessions."""
     return fingerprint("source", checksum)
+
+
+def session(value):
+    """Read AGENT:ID. Only an ID that is unique everywhere can stand for a session."""
+    agent, _, identity = value.partition(":")
+    pattern = {"bb": "thr_[A-Za-z0-9_-]{1,160}", "spork": "spork_" + session_tree.UUID}.get(
+        agent, session_tree.UUID if agent in PROVIDERS else None)
+    if not pattern or not re.fullmatch(pattern, identity):
+        raise ValueError("Not a unique session ID. List the files of this session instead")
+    return agent, identity
+
+
+def provider_session(providers, value):
+    """The native session behind an ID that BB recorded for a thread of these providers."""
+    if value.startswith("pi_") and re.fullmatch(session_tree.UUID, value[3:]):
+        return "pi", value[3:]
+    if re.fullmatch("spork_" + session_tree.UUID, value):
+        return "spork", value
+    if not re.fullmatch(session_tree.UUID, value):
+        raise ValueError("Unsupported provider session identifier")
+    compatible = set(providers) & set(PROVIDERS)
+    if len(compatible) != 1:
+        raise ValueError("Ambiguous native session ownership")
+    return compatible.pop(), value
 
 
 def native_identity(provider, name):
@@ -132,13 +157,17 @@ def rendering_source(path):
 
 def mentions(path, tokens):
     """Whether a file nobody owns contains a purged ID. Never proof of ownership."""
+    with path.open("rb") as stream:
+        return mentions_in(stream, tokens)
+
+
+def mentions_in(stream, tokens):
     seen = set()
     tail = b""
-    with path.open("rb") as stream:
-        while block := stream.read(1024 * 1024):
-            data = tail + block
-            seen.update(MENTION.findall(data))
-            tail = data[-256:]
+    while block := stream.read(1024 * 1024):
+        data = tail + block
+        seen.update(MENTION.findall(data))
+        tail = data[-256:]
     return any(session_token(provider, value.decode()) in tokens
                for value in seen for provider in ("bb", *PROVIDERS))
 
@@ -234,6 +263,9 @@ class SharedDatabase:
             session_token(p, v) in tokens for p in PROVIDERS), deterministic=True)
 
         def owned_path(value):
+            # One Codex table keeps the bare session ID here instead of a path.
+            if isinstance(value, str) and re.fullmatch(session_tree.UUID, value):
+                return session_token("codex", value) in tokens
             found = path_identity(value.lstrip("/")) if isinstance(value, str) else None
             return bool(found) and session_token(*found) in tokens
         db.create_function("purge_path", 1, owned_path, deterministic=True)
@@ -314,37 +346,66 @@ class SharedDatabase:
             raise ValueError("The database still holds rows of the purged thread")
 
 
-def filter_database(path, tokens):
-    """Return whether PATH held rows of the thread. Raise if it cannot be separated."""
-    # Even a read-only connection creates these beside a database in WAL mode.
+@contextmanager
+def unchanged_folder(path):
+    """Even a read-only connection creates files beside a database in WAL mode."""
     created = [side for suffix in ("-wal", "-shm") if not (side := path.with_name(path.name + suffix)).exists()]
     try:
-        with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as db:
-            db.text_factory = lambda b: b.decode(errors="surrogateescape")
-            shared = SharedDatabase(db, tokens)
-            owned, strange = shared.owned(), shared.unexplained()
+        yield
     finally:
         for side in created:
             side.unlink(missing_ok=True)
+
+
+def filter_database(path, tokens):
+    """Return whether PATH held rows of the thread. Raise if it cannot be separated."""
+    with unchanged_folder(path), closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as db:
+        db.text_factory = lambda b: b.decode(errors="surrogateescape")
+        shared = SharedDatabase(db, tokens)
+        owned, strange = shared.owned(), shared.unexplained()
     if not owned and not strange:
         return False
+    if strange:
+        raise ValueError("The database names the thread in a column this code does not know")
     if any(columns is None for columns in shared.columns.values()):
         raise ValueError("A shared database with virtual tables needs its own review")
     info = path.stat()
-    with closing(sqlite3.connect(path)) as db:
-        db.text_factory = lambda b: b.decode(errors="surrogateescape")
-        db.execute("PRAGMA foreign_keys=OFF")
-        db.execute("PRAGMA secure_delete=ON")
-        if db.execute("PRAGMA journal_mode=DELETE").fetchone() != ("delete",):
-            raise ValueError("The captured database is in use")
-        SharedDatabase(db, tokens).purge()
-        db.execute("VACUUM")
-        if db.execute("PRAGMA integrity_check").fetchall() != [("ok",)]:
-            raise ValueError("The rewritten database failed its integrity check")
+    # Work on a copy. A refusal must leave the capture exactly as it was.
+    with tempfile.TemporaryDirectory(dir=path.parent, prefix=".purge-") as directory:
+        for suffix in ("", "-wal"):
+            if (side := path.with_name(path.name + suffix)).exists():
+                shutil.copyfile(side, Path(directory) / side.name)
+        copy = Path(directory) / path.name
+        with closing(sqlite3.connect(copy)) as db:
+            db.text_factory = lambda b: b.decode(errors="surrogateescape")
+            db.execute("PRAGMA foreign_keys=OFF")
+            db.execute("PRAGMA secure_delete=ON")
+            if db.execute("PRAGMA journal_mode=DELETE").fetchone() != ("delete",):
+                raise ValueError("The captured database is in use")
+            SharedDatabase(db, tokens).purge()
+            db.execute("VACUUM")
+            if db.execute("PRAGMA integrity_check").fetchall() != [("ok",)]:
+                raise ValueError("The rewritten database failed its integrity check")
+        os.chmod(copy, info.st_mode & 0o7777)
+        os.utime(copy, ns=(info.st_atime_ns, info.st_mtime_ns))
+        copy.replace(path)
     for suffix in ("-wal", "-shm", "-journal"):
         path.with_name(path.name + suffix).unlink(missing_ok=True)
-    os.utime(path, ns=(info.st_atime_ns, info.st_mtime_ns))
     return True
+
+
+def names_thread(path, tokens):
+    """Whether a database outside the captured stores has a BB thread's ID as a value."""
+    journal = path.with_name(path.name + "-wal")
+    if not mentions(path, tokens) and not (journal.exists() and mentions(journal, tokens)):
+        return False
+    with unchanged_folder(path), closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as db:
+        db.text_factory = lambda b: b.decode(errors="surrogateescape")
+        db.create_function("purge_thread", 1, lambda v: isinstance(v, str) and session_token("bb", v) in tokens)
+        tables = [r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'")]
+        return any(db.execute(f"SELECT 1 FROM {quoted(table)} WHERE substr({quoted(column)},1,4)='thr_'"
+                              f" AND purge_thread({quoted(column)}) LIMIT 1").fetchone()
+                   for table in tables for column in [r[1] for r in db.execute(f"PRAGMA table_info({quoted(table)})")])
 
 
 def scrub(value, gone):

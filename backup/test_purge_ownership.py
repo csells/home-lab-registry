@@ -86,16 +86,30 @@ class PurgePlanTests(unittest.TestCase):
         with closing(sqlite3.connect(self.work / "locations.db")) as db:
             return set(db.execute("SELECT path,member,hash,snapshot FROM files"))
 
-    def purge(self, thread=THREAD):
+    def plan(self, *sessions, kept=(), files=()):
         with closing(sqlite3.connect(self.work / "locations.db")) as db:
-            job = json.loads(json.dumps(thread_purge.plan(db, self.library, thread)))
+            return thread_purge.plan(db, self.library, "bb:" + THREAD, ["bb:" + THREAD, *sessions], kept, files)
+
+    def missing(self, *sessions, **options):
+        with self.assertRaises(thread_purge.Incomplete) as caught:
+            self.plan(*sessions, **options)
+        return caught.exception.missing
+
+    def file(self, name):
+        """The archive row of one captured file, as the case tool lists it."""
+        row, = {row[:3] for row in self.rows() if row[1].endswith(name)}
+        return row
+
+    def purge(self, *sessions, **options):
+        job = json.loads(json.dumps(self.plan(*sessions, **options)))
+        with closing(sqlite3.connect(self.work / "locations.db")) as db:
             before = self.rows()
             thread_purge.rewrite_histories(self.library, job)
             for _ in range(2):  # an interrupted purge repeats this
                 thread_purge.discard(db, job, self.work / "mount")
                 publish(self.library, self.work / "locations.db", self.work / "mount", reuse=True, managed=True,
                         purge=thread_purge.survivors_of(job))
-        thread_purge.cleanup(self.library, self.work, job["pins"])
+        thread_purge.cleanup(self.library, self.work, job["pins"], job["rows"])
         thread_purge.compact(self.work / "locations.db")
         after = self.rows()
         for path, member, pin, _ in after:
@@ -115,7 +129,8 @@ class PurgePlanTests(unittest.TestCase):
             self.native("pi", INNER, "copied-elsewhere.jsonl", header + line(more=1), "streams/x/copied.jsonl"),
             ("/mac/pi-view/unknown-start/view.md", ROOT + "mac/v1.md", view.format("moved.jsonl", pin))])
         self.publish()
-        job, removed, after = self.purge()
+        self.assertEqual(self.missing(), ["pi:" + T, "pi:" + INNER])
+        job, removed, after = self.purge("pi:" + T, "pi:" + INNER)
         self.assertEqual({row[1] for row in after}, {member for _, member, _ in keep})
         self.assertEqual((job["renderings"], job["shared_files_kept"], len(removed)), (1, 1, 6))
         self.assertEqual(len(list((self.library / "objects").glob("?" * 64))), len({row[2] for row in after}))
@@ -130,12 +145,15 @@ class PurgePlanTests(unittest.TestCase):
             self.native("codex", V, store + "shared-workspace.jsonl", codex(V)),
             self.native("codex", INNER, store + "own-run.jsonl", codex(INNER))])
         self.publish()
-        job, removed, after = self.purge()
+        # A folder is not proof. Without a listed file or session these all stay.
+        self.assertEqual({Path(row[1]).name for row in self.plan("codex:" + T)["rows"]}, {"thread.json", "events.json"})
+        job, removed, after = self.purge("codex:" + T, "codex:" + INNER, files=[self.file("fixture.jsonl")])
         gone = {Path(row[1]).name for row in removed}
         self.assertEqual(gone, {"thread.json", "events.json", "fixture.jsonl", "own-run.jsonl"})
         kept = {Path(row[1]).name for row in after}
         self.assertLessEqual({"original.jsonl", "shared-workspace.jsonl"}, kept)
-        self.assertEqual((job["stored_sessions"], job["stored_copies"]), (1, 1))
+        # The other copy has different text, so this one was the only copy of its own.
+        self.assertEqual((job["copies"], len(job["only_copies"])), (1, 1))
         self.assertNotIn(session_token("codex", U), job["scope"]["tokens"])
 
     def test_earlier_updates_leave_no_trace_in_the_locator(self):
@@ -148,7 +166,7 @@ class PurgePlanTests(unittest.TestCase):
             db.execute("PRAGMA secure_delete=OFF")  # some distributions turn it on
             db.execute("DELETE FROM search_files WHERE path LIKE '/old/%'")
         self.assertIn(T.encode(), path.read_bytes())
-        self.purge()
+        self.purge("codex:" + T)
         held = b"".join(p.read_bytes() for p in self.work.glob("locations.db*"))
         self.assertNotIn(T.encode(), held)
         self.assertNotIn(THREAD.encode(), held)
@@ -160,12 +178,83 @@ class PurgePlanTests(unittest.TestCase):
         self.add("a" * 64, [*self.bb(THREAD, "codex", T), *self.bb(OTHER, "codex", U),
                             *(self.native("codex", i, name + ".jsonl", text) for name, (i, text) in family.items())])
         self.publish()
-        job, removed, after = self.purge()
+        both = ["codex:" + child, "codex:" + grandchild]
+        self.assertEqual(self.missing("codex:" + T), both)
+        with self.assertRaisesRegex(ValueError, "decided to keep"):
+            self.plan("codex:" + T, kept=both)
+        job, removed, after = self.purge("codex:" + T, *both)
         self.assertEqual({Path(row[1]).stem for row in removed}, {"thread", "events", "own", "child", "grandchild"})
         self.assertIn("fork", {Path(row[1]).stem for row in after})
-        self.assertEqual(job["started_sessions"], 2)
+
+    def test_recorded_threads_and_launches_must_be_listed(self):
+        child = "thr_child"
+        path, member, _ = next(self.bb(child, "codex", U))
+        journal = line(phase="started", hook=dict(source="startup"), observations={},
+                       launch=dict(session="claude-code:" + V, inherited=["bb:" + child]))
+        self.add("a" * 64, [*self.bb(THREAD, "codex", T), *self.bb(OTHER, "codex", INNER),
+                            (path, member, line(id=child, providerId="codex", parentThreadId=THREAD)),
+                            *list(self.bb(child, "codex", U))[1:],
+                            self.native("claude-code", V, ".local/share/agent-archive/native-retention/x/hooks.jsonl",
+                                        journal, "hooks.jsonl")])
+        self.publish()
+        self.assertEqual(self.missing("codex:" + T), ["bb:" + child, "claude-code:" + V])
+        self.assertEqual(self.missing("codex:" + T, "bb:" + child, kept=["claude-code:" + V]), ["codex:" + U])
+        # A launch record can be stale, so a person may keep that session.
+        _, removed, after = self.purge("codex:" + T, "bb:" + child, "codex:" + U, kept=["claude-code:" + V])
+        self.assertIn("hooks.jsonl", {Path(row[1]).name for row in after})
+        self.assertEqual(len(removed), 4)
+
+    def test_only_unique_identifiers_stand_for_a_session(self):
+        store = f".bb/thread-storage/{THREAD}/"
+        far = "/other/goose/2026-12-01/7/current/7.jsonl", ROOT + "other/7.jsonl", "unrelated"
+        self.add("a" * 64, [*self.bb(THREAD, "codex", T), *self.bb(OTHER, "codex", V), far,
+                            self.native("goose", "7", store + "7.jsonl", "mine", "7.jsonl")])
+        self.publish()
+        with self.assertRaisesRegex(ValueError, "unique"):
+            self.plan("codex:" + T, "goose:7")
+        job, removed, after = self.purge("codex:" + T, files=[self.file(store + "7.jsonl")])
+        self.assertIn(far[1], {row[1] for row in after})
+        # The same number later, on any machine, is another conversation.
+        self.add("b" * 64, [("/mac/goose/2026-12-09/7/current/7.jsonl", ROOT + "mac/7.jsonl", "a later session")])
+        self.assertEqual(sum("goose" in row[0] for row in self.rows()), 2)
+
+    def test_the_longer_copy_of_a_kept_session_is_declared(self):
+        full = codex(U) + line(type="event", text="only here")
+        self.add("a" * 64, [*self.bb(THREAD, "codex", T), *self.bb(OTHER, "codex", V),
+                            self.native("codex", U, "short.jsonl", codex(U)),
+                            self.native("codex", U, "full.jsonl", full, "full.jsonl")])
+        self.publish()
+        self.assertEqual([m for _, m, _ in self.plan("codex:" + T, files=[self.file("full.jsonl")])["only_copies"]],
+                         [ROOT + "mac/full.jsonl"])
+        self.assertEqual(self.plan("codex:" + T, files=[self.file("short.jsonl")])["only_copies"], [])
+
+    def test_a_tree_someone_keeps_loses_only_the_thread(self):
+        self.add("a" * 64, [*self.bb(THREAD, "codex", T), *self.bb(OTHER, "codex", U),
+                            self.native("codex", T, "t.jsonl", codex(T)), self.native("codex", U, "u.jsonl", codex(U))])
+        self.publish()
+        kept = (self.library / "current").resolve()
+        (kept / ".drive-managed").unlink()
+        self.add("b" * 64, [self.native("codex", V, "v.jsonl", codex(V))])
+        self.publish()
+        pin = self.file("t.jsonl")[2]
+        os.link(self.library / "objects" / pin, self.library / "objects/tmpleft")
+        job = self.plan("codex:" + T)
+        thread_purge.require_removable(self.library, self.work, job)
+        os.link(self.library / "objects" / pin, self.root / "elsewhere")
+        with self.assertRaisesRegex(ValueError, "outside"):
+            thread_purge.require_removable(self.library, self.work, job)
+        (self.root / "elsewhere").unlink()
+        before = {p for p in kept.rglob("*") if p.is_file()}
+        self.purge("codex:" + T)
+        gone = {p.name for p in before if not p.exists()}
+        self.assertEqual(gone, {"thread.json", "events.json", "session.jsonl"})
+        text = (kept / "manifest.jsonl").read_text()
+        self.assertNotIn(THREAD, text)
+        self.assertIn(OTHER, text)
+        self.assertFalse((self.library / "objects" / pin).exists() or (self.library / "objects/tmpleft").exists())
 
     def test_shared_ownership_stops_before_any_change(self):
+        listed = dict(claimed=["codex:" + U], taken_over=["codex:" + U])
         cases = dict(
             resumed=[*self.bb(THREAD, "codex", T), *self.bb(OTHER, "codex", T)],
             disagreeing=[*self.bb(THREAD, "codex", T), *self.bb(OTHER, "codex", U),
@@ -181,8 +270,9 @@ class PurgePlanTests(unittest.TestCase):
                 (self.work / "mount").mkdir(parents=True)
                 self.add(str(number) * 64, entries)
                 self.publish()
-                with closing(sqlite3.connect(self.work / "locations.db")) as db, self.assertRaises(ValueError):
-                    thread_purge.plan(db, self.library, THREAD)
+                with self.assertRaises(ValueError) as caught:
+                    self.plan("codex:" + T, *listed.get(name, ()))
+                self.assertNotIsInstance(caught.exception, thread_purge.Incomplete)
 
     def test_prompt_history_is_rewritten_and_recoverable_from_either_copy(self):
         def prompt(i, text):
@@ -190,7 +280,7 @@ class PurgePlanTests(unittest.TestCase):
         history = prompt(T, "private") + prompt(U, "keep") + prompt(U, "mentions " + T)
         self.add("a" * 64, [*self.bb(THREAD, "claude-code", T), *self.bb(OTHER, "codex", V)], history)
         self.publish()
-        job, removed, after = self.purge()
+        job, removed, after = self.purge("claude-code:" + T)
         (old, new), = job["scope"]["histories"].items()
         self.assertEqual({row[0].split("/")[2] for row in after}, {"bb", "claude-code"})
         self.assertNotIn(b"private", b"".join(p.read_bytes() for p in (self.library / "objects").glob("?" * 64)))
@@ -225,7 +315,7 @@ class PurgePlanTests(unittest.TestCase):
         self.publish()
         before = self.rows()
         with closing(sqlite3.connect(self.work / "locations.db")) as db:
-            job = thread_purge.plan(db, self.library, THREAD)
+            job = self.plan("codex:" + T)
             for rows in (job["rows"][:-1], job["rows"] + [("/mac/x/y/z", "/m", "0" * 64, "a" * 64)]):
                 with self.assertRaises(ValueError):
                     thread_purge.discard(db, dict(job, rows=rows), self.work / "mount")
@@ -243,6 +333,28 @@ class ReplacementTests(unittest.TestCase):
         self.assertEqual(replacement_ids([snapshot(c, a, b)]), {a: c, b: c})
         with self.assertRaises(ValueError):
             replacement_ids([snapshot(b, a), snapshot(d, a)])
+
+    def test_a_backup_that_only_reports_a_removed_file_is_rewritten(self):
+        def name(identity):
+            return f".codex/sessions/rollout-2026-01-01T00-00-00-{identity}.jsonl"
+        physical = Path("/capture/current")
+        for field, value, expected in (
+                ("coverage", dict(mac_conversations=dict(lost_members=[name(T), name(U)])), purge_history.TARGET),
+                ("deferred", [name(T)], purge_history.TARGET),
+                ("coverage", dict(mac_conversations=dict(lost_members=[name(U)]), selectors={"x": 1}), purge_history.OTHER)):
+            with self.subTest(field, expected=expected), tempfile.TemporaryDirectory() as tmp:
+                folder = Path(tmp).resolve()
+                (folder / "mac").mkdir()
+                manifest = folder / "mac/manifest.json"
+                manifest.write_text(json.dumps({"files": [], "revisions": {}, field: value}))
+                (folder / "capture.json").write_text(json.dumps(dict(schema=1, archive=purge_history.REPO, sources=dict(
+                    mac=dict(kind="native", sha256=hashlib.sha256(manifest.read_bytes()).hexdigest())))))
+                tokens = {session_token("codex", T)}
+                with patch.object(purge_history, "run", lambda command, verb, sid, path: (
+                        folder / Path(path).relative_to(physical)).read_bytes()):
+                    self.assertEqual(purge_history.inspect([], "sid", physical, tokens, folder, {}), expected)
+                self.assertEqual(purge_history.filter_capture(folder, physical, tokens), expected == purge_history.TARGET)
+                self.assertNotIn(T, manifest.read_text())
 
     def test_unresolvable_locations_are_noticed(self):
         needed = [("a" * 64, "/x", "1" * 64, 3), ("b" * 64, "/y", "2" * 64, None)]
