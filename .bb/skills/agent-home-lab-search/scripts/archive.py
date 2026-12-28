@@ -62,12 +62,14 @@ def route():
     return url, collection, ssh
 
 
-def operator():
+def operator(review=None):
     # A production installation is a fixed local path. Registry data may
     # attest its digest, never choose an executable on the operator's Mac.
+    if review is not None and not review.strip():
+        raise ValueError("Supply the staging record ID.")
     service_spec = service(registry_reader(), "agent-session-search")
     resources = service_spec["resources"]
-    if "local_archive" in resources:
+    if "local_archive" in resources and not review:
         route = resources["local_archive"]
         if (service_spec["lifecycle"] != "active" or route["protocol"] != 1
                 or route["dashboard_local"] is not True):
@@ -81,7 +83,7 @@ def operator():
     data = subprocess.check_output([sys.executable, registry_reader(), "list",
                                     "--capability", "agent-session-archive-staging"])
     active = [row["spec"]["resources"] for row in json.loads(data)["services"]
-              if row["spec"]["lifecycle"] == "active"
+              if (not review or row["id"] == review) and row["spec"]["lifecycle"] == "active"
               and row["spec"]["resources"].get("review_protocol") == 1
               and datetime.fromisoformat(row["spec"]["resources"]["lease_expiry"]) > datetime.now(timezone.utc)]
     if len(active) != 1:
@@ -132,7 +134,29 @@ def search_page(result, args):
 
 
 def local(args):
-    command, expiry = operator()
+    command, expiry = operator(getattr(args, "review", None))
+    if args.op == "purge":
+        if bool(args.review) != bool(expiry):
+            raise ValueError("Name the registered review service explicitly for a staging purge.")
+        if not re.fullmatch(r"thr_[a-zA-Z0-9_-]{1,160}", args.thread):
+            raise ValueError("Expected one exact BB thread ID.")
+        if args.apply is not None and not re.fullmatch("[0-9a-f]{64}", args.apply):
+            raise ValueError("Use the digest returned by the purge preview.")
+        call = [str(command), "purge", args.thread]
+        if args.apply:
+            call.extend(["--apply", args.apply])
+        if args.backups:
+            if not args.apply:
+                raise ValueError("Preview the library first, then use --backups with --apply DIGEST.")
+            call.append("--backups")
+        if args.sources:
+            if not args.apply or not re.fullmatch("[0-9a-f]{64}", args.sources):
+                raise ValueError("Use --sources with the provider files digest from the preview, and with --apply.")
+            call.extend(["--sources", args.sources])
+        result = json.loads(subprocess.check_output(call))
+        result["archive"] = "local-review" if expiry else "local-production"
+        print(json.dumps(result))
+        return
     call = [str(command), *sys.argv[1:]]
     if args.op == "search":
         call = [str(command), "search", "--path", args.path, "--offset", str(args.offset)]
@@ -195,6 +219,12 @@ def main():
     read.add_argument("path")
     read.add_argument("pin")
     ops.add_parser("status", help="Local archive size, latest observation times and review expiry")
+    purge = ops.add_parser("purge", help="Preview removal from the session library and search index")
+    purge.add_argument("thread", help="Exact BB thread ID")
+    purge.add_argument("--apply", metavar="DIGEST", help="Apply this reviewed purge scope")
+    purge.add_argument("--backups", action="store_true", help="Also erase matching encrypted history")
+    purge.add_argument("--sources", metavar="DIGEST", help="Also erase the reviewed provider files on this machine")
+    purge.add_argument("--review", metavar="RECORD", help="Use the named staging service in the registry")
     inventory = ops.add_parser("inventory", help="Emit all paths, provisional identities and version pins")
     inventory.add_argument("--summary", action="store_true")
     inventory.add_argument("--provider", help="Restrict inventory to one provider folder")

@@ -554,6 +554,17 @@ flags a daily attempt left unfinished before receipt creation. The
 incidents and groups newly active categories into one message. Controller checkpoint commands
 check the local writer's registry service before exposing a generation.
 
+A thread purge exists as a staged candidate and is not in production. One set
+of [ownership rules](../../backup/exporters/purge_filter.py) serves the
+collector, the receiver, the backup controller and the source machine. They see
+hashed session IDs. The [library step](../../backup/thread_purge.py) fixes the
+scope, the [backup step](../../backup/purge_history.py) replaces affected
+captures and forgets the originals only after every other file resolves without
+them, and the [source step](../../backup/purge_sources.py) handles provider
+files on the Mac. The operator lists every store and reports `complete` only
+when none is blocked or unchecked. [Plan 0017](../plans/0017-thread-purge.md#verification)
+holds the evidence and limits.
+
 The [index writer](../../backup/latest_search.py) now builds
 separate Recoll indexes for changed inputs. One SQLite transaction switches
 the active indexes and the visible pins. A single Recoll query ranks

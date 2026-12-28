@@ -211,20 +211,9 @@ def claude_census(source, pin):
     return dict(sha256=pin, valid=valid, invalid=invalid)
 
 
-def identify_stream(path, source, day):
-    """Recognize a retained provider stream even when another tool renamed it."""
-    if path == CLAUDE_HISTORY or path in CODEX_HISTORY or not path.endswith(".jsonl"):
-        return None
-    with source.open("rb") as stream:
-        first = stream.readline(1024 * 1024)
-    try:
-        row = json.loads(first)
-    except (ValueError, UnicodeError, RecursionError):
-        return None
-    if not isinstance(row, dict):
-        return None
+def stream_identity(row):
+    """The session a native record says it belongs to, whatever its file is called."""
     kind = row.get("type")
-    stamp = row.get("timestamp")
     if kind == "thread.started":
         agent, identity = "codex", row.get("thread_id")
     elif kind == "session_meta" and isinstance(row.get("payload"), dict):
@@ -239,6 +228,26 @@ def identify_stream(path, source, day):
         return None
     if not isinstance(identity, str) or not re.fullmatch(UUID, identity):
         return None
+    return agent, identity
+
+
+def identify_stream(path, source, day):
+    """Recognize a retained provider stream even when another tool renamed it."""
+    if path == CLAUDE_HISTORY or path in CODEX_HISTORY or not path.endswith(".jsonl"):
+        return None
+    with source.open("rb") as stream:
+        first = stream.readline(1024 * 1024)
+    try:
+        row = json.loads(first)
+    except (ValueError, UnicodeError, RecursionError):
+        return None
+    if not isinstance(row, dict):
+        return None
+    found = stream_identity(row)
+    if not found:
+        return None
+    agent, identity = found
+    stamp = row.get("timestamp")
     if isinstance(stamp, str) and re.match(r"^\d{4}-\d{2}-\d{2}T", stamp):
         day = stamp[:10]
     # Different runtime exports of the same session can contain different turns.

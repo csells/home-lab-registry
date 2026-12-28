@@ -24,6 +24,7 @@ from prompt_history import location
 from receive_search_receipt import adopt_receipts, require_populated_index
 from restore_local_archive import output_path
 from search_checkpoint import MeasuredReader, verify
+from thread_purge import exclusions, without_prompts
 
 
 def checkpoint(stream, root, *, sha256=None, generation=None):
@@ -167,6 +168,34 @@ def batches(rows, limit):
         yield batch
 
 
+def replacement_ids(snapshots):
+    """Resolve historical locator IDs through verified replacement snapshots.
+
+    A capture purged twice is replaced twice. Between the second replacement
+    and the removal of the first, both name the same original. The earlier
+    one is still complete, so it stays the answer until it is gone.
+    """
+    present = {s["id"] for s in snapshots}
+    claims, origins = {}, {}
+    for snapshot in snapshots:
+        for tag in snapshot.get("tags") or []:
+            if not tag.startswith("purge-origin:"):
+                continue
+            original = tag.removeprefix("purge-origin:")
+            if not HEX.fullmatch(original) or not HEX.fullmatch(snapshot["id"]):
+                raise ValueError("Invalid replacement identity")
+            origins.setdefault(snapshot["id"], set()).add(original)
+            if original not in present:
+                claims.setdefault(original, set()).add(snapshot["id"])
+    result = {}
+    for original, candidates in claims.items():
+        first = [c for c in candidates if not origins[c] & candidates]
+        if len(first) != 1:
+            raise ValueError("Ambiguous replacement snapshot")
+        result[original], = first
+    return result
+
+
 def fetch(rows, limit, output, scratch=Path("/var/tmp")):
     """Controller only. Accept a private operator plan, never an exposed service request."""
     if limit <= 0 or not scratch.is_dir():
@@ -177,9 +206,13 @@ def fetch(rows, limit, output, scratch=Path("/var/tmp")):
     if filesystem in ("tmpfs", "ramfs"):
         raise ValueError("Recovery needs disk-backed scratch")
     repo = next(r for r in json.loads(CONFIG.read_bytes())["repos"] if r["id"] == REPO)
+    with restic(repo, "snapshots", "--json") as proc:
+        replacements = replacement_ids(json.load(proc.stdout) or [])
+        complete(proc)
     with tarfile.open(fileobj=output, mode="w|", dereference=True) as tar:
         for batch in batches(rows, limit):
             sid, name, pin, length = batch[0]
+            sid = replacements.get(sid, sid)
             if len(batch) == 1:
                 with restic(repo, "dump", sid, "--", name) as proc:
                     if length is None:
@@ -219,10 +252,18 @@ def fetch(rows, limit, output, scratch=Path("/var/tmp")):
                     tar.add(path, arcname=pin, recursive=False)
 
 
+def recorded_exclusions(locator):
+    if not locator.is_file():
+        return set()
+    with closing(sqlite3.connect(locator.as_uri() + "?mode=ro", uri=True)) as db:
+        return exclusions(db)
+
+
 def ingest(root, stream):
     objects = root / "library/objects"
     objects.mkdir(mode=0o700, exist_ok=True)
     count = 0
+    tokens = None
     with tarfile.open(fileobj=stream, mode="r|*", bufsize=1024**2) as tar:
         for entry in tar:
             if not entry.isreg() or not HEX.fullmatch(entry.name):
@@ -231,7 +272,18 @@ def ingest(root, stream):
                 shutil.copyfileobj(tar.extractfile(entry), tmp, 1024**2)
                 tmp.seek(0)
                 if hashlib.file_digest(tmp, "sha256").hexdigest() != entry.name:
-                    raise ValueError("Restored member digest mismatch")
+                    # A snapshot from before a purge can hold the longer shared
+                    # prompt history. Reapply the purge and check it again.
+                    if tokens is None:
+                        tokens = recorded_exclusions(root / "work/locations.db")
+                    tmp.flush()
+                    kept = without_prompts(Path(tmp.name), tokens) if tokens else None
+                    if kept is None or hashlib.sha256(kept).hexdigest() != entry.name:
+                        raise ValueError("Restored member digest mismatch")
+                    tmp.seek(0)
+                    tmp.truncate()
+                    tmp.write(kept)
+                    tmp.flush()
                 os.fchmod(tmp.fileno(), 0o440)
                 os.link(tmp.name, objects / entry.name)
             count += 1

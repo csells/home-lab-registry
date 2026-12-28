@@ -774,6 +774,98 @@ identify which pins are available on the production dashboard. Keep exporter cre
 locator, Recoll files and unfinished captures private to their respective
 services. Use a separate scratch directory for analysis.
 
+#### Purge a thread from the published archive
+
+Install [thread_purge.py](thread_purge.py) with the receiver and its Python
+imports in the root-owned bundle. Give the archive writer a dedicated SSH
+key restricted to `restrict,command="/usr/bin/python3 -B /opt/agent-conversation-archive/thread_purge.py"`.
+The command requires the original verb `purge` and reads the fixed
+`/etc/agent-conversation-archive/receiver.json`. Keep the reader and delivery
+identities separate. Install the updated [operator](archive_operator.py)
+and attest its digest in the registry. Enroll the dedicated key on the Mac
+in a private mode 0600 sibling `operator.purge.json` with `destination`,
+`identity` and `known_hosts`. A staging installation uses `review.purge.json`.
+
+Use the [skill's preview and apply procedure](../.bb/skills/agent-home-lab-search/SKILL.md#purge-an-archived-bb-thread).
+Ownership comes from content and never from a filename alone. The rules are in
+[purge_filter.py](exporters/purge_filter.py), and the collector, the writer, the
+controller and the Mac all use them:
+
+* A file belongs to the thread if its path or its own header carries one of the
+  thread's session IDs, or if it is one of the exact observations in the review.
+  A file whose IDs disagree stays and is reported. BB names Pi files with its
+  own ID, so that pair is an alias.
+* Codex sub-agents and reviewers name their parent in their header. They go with
+  it, at any depth. A fork is a separate conversation and stays.
+* A session found only in the thread's BB storage or workspace goes with it. A
+  copy of someone else's session goes, and the session stays.
+* Shared Codex databases and prompt histories lose only the thread's rows. All
+  other rows are compared before and after, then the file is compacted. A
+  database with an unfamiliar column holding a purged ID is left whole and
+  reported.
+
+The planner refuses if another BB thread ran one of the sessions or continues
+one that they started. The writer checks the preview digest under the delivery
+lock, finishes any interrupted index exchange, removes the exact observations,
+republishes the library and drops objects nothing refers to. Keep enough space
+for index consolidation on both volumes. If interrupted, resume with the
+pending digest before maintenance, delivery or checkpoint export.
+
+The locator keeps hashed exclusions, which travel in later index checkpoints. A
+late or replayed receipt cannot restore the thread. For recovery use a
+checkpoint containing every purge.
+
+The [encrypted purge](purge_history.py) applies to the dedicated conversation
+repository. Enroll a second forced key on the controller for
+`/usr/bin/python3 -B /opt/agent-conversation-archive/purge_history.py` with
+the same restrictions. Use a private `operator.history.json` on the Mac
+(`review.history.json` on staging). Use a root-owned installation and a
+private `/etc/agent-conversation-archive/history.json` with the following
+settings.
+
+* Use the checkpoint job's `reader_command` and locking `restic_command`.
+  Pin `repository_id` to the full ID from `restic cat config`. Keep the
+  controller wrapper's credentials private and pass through
+  `RCLONE_DRIVE_USE_TRASH=false` for repository erasure.
+* Use the delivery job's `receiver` argv and absolute `delivery_lock`.
+  Point `capture_root` at the collector's absolute `current` folder and
+  `scratch` at private disk space for two copies of the largest raw capture.
+  Use absolute paths for commands and credentials.
+* Install the exporters folder with the collector. Set `purge_policy` in both
+  configurations to the same private file outside the capture tree. Initialize
+  it once with an empty JSON array. Include it in controller configuration
+  recovery. Keep the exclusions when restoring.
+
+The first run installs the exclusions and returns `awaiting_clean_capture`.
+Complete a normal capture and delivery, then repeat. Each affected capture is
+restored, filtered, saved, restored again and compared. Before any snapshot is
+forgotten, every file that could be recovered before must still resolve in the
+snapshots that will remain. Otherwise the command stops with nothing forgotten.
+Rerun it after an interruption. It reuses finished copies.
+
+`purged` means every snapshot was examined. `partial` lists what is `blocked`:
+an older capture layout, a full archive export, a checkpoint without a
+generation, or a capture with an unsettled owner. Those need their own rewrite.
+Record the returned checkpoint ID in the private recovery inventory.
+
+[purge_sources.py](purge_sources.py) covers the provider files on the Mac. Add
+`sources` to the private purge route file with `machine`, `program` (the absolute
+path of this script in a trusted checkout) and `rules` (the collector's private
+selectors). It uses the collector's discovery and also looks for files and
+folders named after a session. Codex sessions go through `codex delete`, which
+does not remove reviewers or generated images, so the script handles those. It
+refuses until BB has deleted the thread. BB's own folders and attachments are
+only reported. List retained copies that no command can reach under
+`other_copies`, each with `store` and `reason`. They stay `unchecked`, so the
+operator cannot report `complete` while one exists.
+
+[qualify_thread_purge.py](qualify_thread_purge.py) runs the whole pipeline on
+real archived threads in private repositories on a disposable guest. Its parts
+are independent and take up to five minutes each. `test_thread_purge` exercises
+an offline receiver subset, set with `PURGE_REVIEW_ROOT` and
+`PURGE_REVIEW_THREAD`, and a raw capture, set with `PURGE_REVIEW_CAPTURE` and
+`PURGE_REVIEW_POLICY`. The other `test_purge_*` files need no real data.
+
 #### Drive-backed delivery and reconstruction
 
 Keep the central daily Backrest plan, its producer credentials, the encrypted

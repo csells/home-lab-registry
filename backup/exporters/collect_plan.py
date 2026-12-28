@@ -479,6 +479,13 @@ def prepare(config: dict, staging: Path) -> None:
         if previous.exists() and not current.exists():
             previous.rename(current)
         layout = any(source.get("session_layout") for source in sources)
+        exclusions = set()
+        if "purge_policy" in config:
+            if layout:
+                raise ValueError("Thread purge requires raw receipt delivery")
+            exclusions = set(json.loads(Path(config["purge_policy"]).read_bytes()))
+            if any(not re.fullmatch("[0-9a-f]{64}", token) for token in exclusions):
+                raise ValueError("Invalid purge policy")
         if layout and not config.get("restic_command"):
             raise ValueError("Session layout requires verified snapshot checkpoints")
         if (current / "session-catalog.json").exists() and not layout:
@@ -514,6 +521,15 @@ def prepare(config: dict, staging: Path) -> None:
                 print(f"[{i}/{len(sources)}] collecting {source['id']}", file=sys.stderr, flush=True)
                 collect_one(source, incoming, checkpoints.get(source["id"]),
                             reserve=reserve_bytes(config))
+                if exclusions:
+                    import purge_filter
+                    folder = incoming / source["id"]
+                    if purge_filter.filter_source(folder, current / source["id"], source["kind"], exclusions):
+                        with redirect_stdout(sys.stderr):
+                            if source["kind"] == "bb":
+                                bb_history.verify(folder)
+                            else:
+                                session_files.verify(folder, scratch=incoming, reserve=reserve_bytes(config))
             if config.get("restic_command"):
                 receipt = {
                     "schema": 1,

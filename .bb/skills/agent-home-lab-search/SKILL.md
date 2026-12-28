@@ -1,6 +1,6 @@
 ---
 name: agent-home-lab-search
-description: Start here for past agent work, requests, decisions, counts and conversations across the home lab, including archived BB threads. Search the index across providers and inspect native files. Use bb-cli for live BB state and operations.
+description: Start here for past agent work, requests, decisions, counts and conversations across the home lab, including archived BB threads. Search the index across providers and inspect native files. Preview or apply an authorized permanent purge of one thread. Use bb-cli for live BB state and operations.
 ---
 
 ## Start with the right source
@@ -45,6 +45,52 @@ python3 "$client" exec sed -n '35,42p' "$file" | cut -c1-240
 Here `$file` is the returned filename, relative to the working directory
 of `exec`. Keep `path` and `pin` for citations. If the tree changed since
 search or the result lacks `file`, use `read "$path" "$pin"` for the exact bytes.
+
+## Purge an archived BB thread
+
+A purge is permanent. Apply one only for an explicit deletion request that
+covers this thread, using the exact BB ID from that request.
+Delete the thread in BB first, then preview on the enrolled operator Mac. The
+preview changes nothing.
+
+```sh
+client=.bb/skills/agent-home-lab-search/scripts/archive.py
+python3 "$client" purge "$thread"
+```
+
+Show the user the counts and every row in `stores` before applying. For a
+staging test append `--review RECORD` with its registry ID to every command.
+
+Included: the BB export with all versions, provider sessions BB recorded, the
+sub-agents and reviewers those sessions started (`started_sessions`), sessions
+kept only in the thread's own storage, rendered transcripts and the thread's
+rows in shared Codex databases and prompt histories. Forks, other threads that
+quote this one and bytes another thread also uses stay. If ownership is unclear
+the command refuses or reports `blocked`. Do not work around it by hand.
+
+Apply in this order, using the digests from the preview:
+
+```sh
+python3 "$client" purge "$thread" --apply "$digest" --backups
+# After the next scheduled capture and delivery:
+python3 "$client" purge "$thread" --apply "$digest" --backups --sources "$source_digest"
+```
+
+The first run returns `awaiting_clean_capture`, because the newest backup still
+holds the thread. Every later capture leaves it out. Take `source_digest` from
+the `digest` of the row for this Mac's provider files. The command refuses if
+those files changed since. Repeat the same command after any interruption.
+Resume a `pending` purge before other archive maintenance.
+
+Only `"complete": true` means the thread is gone everywhere the operator knows
+about. Otherwise report each store that is not `erased` or `absent`:
+
+* `blocked` gives a reason, for example an older snapshot layout or an
+  attachment that BB has no command to delete.
+* `unchecked` was not examined, for example another machine or an offline disk.
+* `partial` or `present` still holds data.
+
+Use the dedicated purge keys. The dashboard and ordinary readers cannot purge.
 
 ## Inspect archive coverage
 

@@ -25,6 +25,8 @@ from local_archive import publish, retire_generations
 from browse import absolute
 from index_archive_receipts import checked, component, file_digest, index_receipt, index_rows, raw_members
 from latest_search import publish_latest, recoll_files
+from exporters import purge_filter
+from thread_purge import excluded, exclusions, require_idle
 
 
 def save(path, value):
@@ -84,9 +86,11 @@ def register_sources(work, destination, root, cap, sid, pin, stamp, profiles, ca
     mount = work / "mount"
     gaps = {}
     days = None
+    blocked = set()
     if proof == "local" or (inventory is not None and dbpath.exists()):
         days = {}
         with closing(sqlite3.connect(dbpath.as_uri() + "?mode=ro", uri=True)) as db:
+            blocked = exclusions(db)
             for (path,) in db.execute("SELECT DISTINCT path FROM files"):
                 parts = path.strip("/").split("/")
                 if len(parts) >= 4:
@@ -101,6 +105,10 @@ def register_sources(work, destination, root, cap, sid, pin, stamp, profiles, ca
             member = base / absolute("/" + f["path"]).lstrip("/")
             if not member.is_file() or file_digest(member) != f["sha256"]:
                 raise ValueError("Invalid source payload")
+        # A late capture can hold a session the purged thread started and that
+        # no earlier capture had shown.
+        barred = blocked and description["kind"] == "native" and purge_filter.with_children(
+            blocked, ((f["path"], base / f["path"]) for f in manifest["files"])) or blocked
         profile = profiles.get(source)
         mapped = []
         if profile and profile["kind"] == description["kind"]:
@@ -131,6 +139,7 @@ def register_sources(work, destination, root, cap, sid, pin, stamp, profiles, ca
                     expected.add(name)
         expected.update(expected_streams)
         resolved = {str(Path(member).relative_to(root / source)) for _, member, _ in mapped}
+        ignored = {member for path, member, pinned in mapped if excluded(barred, path, member, pinned)}
         if (expected & changed.keys()) - resolved:
             raise ValueError("Unmapped conversation members in capture")
         for name in expected:
@@ -139,6 +148,9 @@ def register_sources(work, destination, root, cap, sid, pin, stamp, profiles, ca
                 raise ValueError("Unpinned conversation member")
             if inventory is not None:
                 member = absolute(str(root / source / name))
+                if member in ignored or (barred and purge_filter.classify(
+                        barred, description["kind"], name, member, digest) == purge_filter.TARGET):
+                    continue
                 session = identify(matchers(profile or {}, description["kind"]), name, UNKNOWN_START)
                 inventory[member] = (digest, name in expected_streams, name,
                                      (profile or {}).get("machine"), session and session[:2])
@@ -152,11 +164,16 @@ def register_sources(work, destination, root, cap, sid, pin, stamp, profiles, ca
             from prompt_history import rows as prompt_rows
             if CLAUDE_HISTORY in changed:
                 audit = dict(snapshot=sid)
+                delivered = changed[CLAUDE_HISTORY]
+                # A capture taken before the controller learned of a purge can
+                # still hold the thread's prompts. Store only the other ones.
+                if blocked and purge_filter.filter_history(base / CLAUDE_HISTORY, CLAUDE_HISTORY, blocked):
+                    changed[CLAUDE_HISTORY] = file_digest(base / CLAUDE_HISTORY)
                 mapped.extend(prompt_rows(profile["machine"], catalog, mount / sid,
                                           str(root / source / CLAUDE_HISTORY), changed[CLAUDE_HISTORY],
                                           audit=audit))
                 valid = audit["projected_rows"] + audit["catalog_skipped_rows"] + audit["withheld_rows"]
-                if "claude_history" in mac and mac["claude_history"] != dict(
+                if changed[CLAUDE_HISTORY] == delivered and "claude_history" in mac and mac["claude_history"] != dict(
                         sha256=audit["sha256"], valid=valid, invalid=audit["invalid_rows"]):
                     raise ValueError("Claude history census differs from receipt")
                 if aggregates is not None:
@@ -181,6 +198,7 @@ def register_sources(work, destination, root, cap, sid, pin, stamp, profiles, ca
             gaps[source] = len(unresolved)
         else:
             gaps[source] = len(unmapped)
+        mapped = [row for row in mapped if not excluded(barred, *row)]
         index_rows(dbpath, work / "config", mount, sid, pin, stamp, mapped, proof=proof)
     return gaps
 
@@ -280,6 +298,7 @@ def apply(config, stream):
     profiles = json.loads((p / "profiles.json").read_bytes())
     with (p / "locations.lock").open("r" if "library" in config else "a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
+        require_idle(p)
         library = local_library(config) if "library" in config else None
         reserve = config.get("minimum_free_bytes", 1024**3)
         pending = p / "drive-pending.json"
@@ -428,6 +447,7 @@ def maintain(config):
     pointer = work / "drive-index.json"
     with (work / "locations.lock").open("r") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
+        require_idle(work)
         library = local_library(config)
         retire_generations(library)
         index_maintenance.cleanup(work / "config")
@@ -468,6 +488,7 @@ def rebuild(config):
     pointer = work / "drive-index.json"
     with (work / "locations.lock").open("r") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
+        require_idle(work)
         library = local_library(config)
         index_maintenance.cleanup(work / "config")
         if (work / "drive-pending.json").exists():
@@ -525,6 +546,16 @@ def main():
         if command:
             raise SystemExit("A rebuild runs only from a local shell")
         rebuild(cfg)
+    elif command and command.startswith("purge-scope-") and HEX.fullmatch(command[12:]):
+        work = Path(cfg["work"])
+        with (work / "locations.lock").open("r") as lock:
+            fcntl.flock(lock, fcntl.LOCK_SH)
+            local_library(cfg)
+            require_idle(work)
+            with closing(sqlite3.connect((work / "locations.db").as_uri() + "?mode=ro", uri=True)) as db:
+                digest, scope = db.execute("SELECT digest,scope FROM purge_jobs WHERE thread=?",
+                                           (command[12:],)).fetchone()
+                print(json.dumps(dict(json.loads(scope), digest=digest)))
     elif command == "status":
         if "library" in cfg:
             local_library(cfg)

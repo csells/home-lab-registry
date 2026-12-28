@@ -18,6 +18,7 @@ HEX = re.compile(r"[0-9a-f]{64}")
 
 def register(database, snapshot, manifest, stamp, members, mounted_snapshot, indexed_locations=None, proof="legacy"):
     """Store file locations and receipt metadata only. Recoll owns all text indexing."""
+    from thread_purge import excluded, exclusions
     if not HEX.fullmatch(snapshot) or not HEX.fullmatch(manifest):
         raise ValueError("Expected full snapshot and manifest digests")
     moment = datetime.fromisoformat(stamp)
@@ -46,6 +47,7 @@ def register(database, snapshot, manifest, stamp, members, mounted_snapshot, ind
         indexed_locations = indexed_locations or {}
         for checksum, location in indexed_locations.items():
             db.execute("UPDATE files SET local=? WHERE hash=? AND local<>?", (location, checksum, location))
+        blocked = exclusions(db)
         for path, member, digest in members:
             if (
                 absolute(path) == "/"
@@ -56,6 +58,8 @@ def register(database, snapshot, manifest, stamp, members, mounted_snapshot, ind
             local = mounted_snapshot / member.lstrip("/")
             if local.resolve(strict=True) != local or not local.is_file():
                 raise ValueError("Expected a regular immutable snapshot member")
+            if excluded(blocked, path, member, digest):
+                continue
             prior = db.execute(
                 "SELECT hash FROM files WHERE path=? AND snapshot=? AND member=?", (path, snapshot, member)
             ).fetchone()

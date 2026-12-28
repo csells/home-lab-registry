@@ -46,6 +46,8 @@ def require_persistent_source(config):
 
 
 def members(work):
+    from thread_purge import require_idle
+    require_idle(work)
     files = [work / n for n in ("profiles.json", "reference.json", "config/recoll.conf")]
     capture = work / "local-capture.json"
     index = work / "local-index.json"
@@ -76,11 +78,14 @@ def members(work):
 
 
 def generation(work):
+    from thread_purge import exclusions
     h = hashlib.sha256()
     with closing(sqlite3.connect((work / "locations.db").as_uri() + "?mode=ro", uri=True)) as db:
         for table in ("publications", "attestations", "files", "search_files"):
             for row in db.execute(f"SELECT * FROM {table} ORDER BY rowid"):
                 h.update(json.dumps(row, separators=(",", ":")).encode() + b"\n")
+        for token in sorted(exclusions(db)):
+            h.update(b"excluded:" + token.encode() + b"\n")
         for key, locations in segments(db).items():
             h.update(json.dumps([key, sorted(locations)]).encode() + b"\n")
     for file in members(work):

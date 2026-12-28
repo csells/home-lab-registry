@@ -45,7 +45,7 @@ def status(work):
             busy = False
         except BlockingIOError:
             busy = True
-        pending = (work / "pending").exists() or (work / "drive-pending.json").exists()
+        pending = any((work / name).exists() for name in ("pending", "drive-pending.json", "thread-purge.pending"))
         delivery = None
         path = work / "drive-index.json"
         if path.exists():

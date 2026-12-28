@@ -139,7 +139,7 @@ def same_tree(current, generation):
     return True
 
 
-def check_history(current, db):
+def check_history(current, db, *, purge=None):
     if not current.is_symlink():
         if current.exists():
             raise ValueError("Expected a generation link.")
@@ -148,6 +148,10 @@ def check_history(current, db):
     with (current / "manifest.jsonl").open() as manifest:
         for line in manifest:
             row = json.loads(line)
+            if purge:
+                row = purge(row)
+                if row is None:
+                    continue
             if not db.execute("""SELECT 1 FROM files JOIN publications USING(snapshot)
                     WHERE path=:path AND snapshot=:snapshot AND member=:member
                       AND hash=:hash AND bytes=:bytes AND stamp=:stamp AND manifest=:manifest_sha256
@@ -176,7 +180,7 @@ def retire_generations(root):
         os.close(fd)
 
 
-def publish(root, database, mount, *, reuse=False, managed=False):
+def publish(root, database, mount, *, reuse=False, managed=False, purge=None):
     root.mkdir(parents=True, exist_ok=True)
     with (root / "writer.lock").open("a") as lock, closing(
         sqlite3.connect(database.as_uri() + "?mode=ro", uri=True)
@@ -184,7 +188,7 @@ def publish(root, database, mount, *, reuse=False, managed=False):
         fcntl.flock(lock, fcntl.LOCK_EX)
         db.row_factory = sqlite3.Row
         db.execute("BEGIN")
-        check_history(root / "current", db)
+        check_history(root / "current", db, purge=purge)
         objects = root / "objects"
         objects.mkdir(mode=0o700, exist_ok=True)
         generation = Path(tempfile.mkdtemp(dir=root, prefix="generation-"))
