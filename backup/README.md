@@ -795,8 +795,9 @@ services. Use a separate scratch directory for analysis.
 
 #### Remove a session permanently
 
-**Not deployed.** This is a staged candidate. Status, evidence and open work are
-in [plan 0018](../specs/plans/0018-session-lineage-and-guided-removal.md).
+Installed in production since December 28, 2026. No session has been removed
+there yet. Status, evidence and open work are in
+[plan 0018](../specs/plans/0018-session-lineage-and-guided-removal.md).
 
 An agent investigates and proposes a list, the owner approves that exact list,
 and fixed code deletes it. Agents follow the

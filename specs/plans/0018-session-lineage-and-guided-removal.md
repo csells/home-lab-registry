@@ -1,8 +1,8 @@
 # Session lineage and guided removal
 
-Status: active, 2026-12-27. Lineage and guided removal are written on a branch.
-Removal ran end to end on staging against isolated copies of real sessions.
-Nothing is deployed.
+Status: active, 2026-12-28. Lineage and guided removal are installed in production
+as release `4c9ab1c`. Removal ran end to end on staging against isolated copies
+of real sessions. No session has been removed in production.
 
 An adversarial review of the staged [thread purge](0017-thread-purge.md) failed
 it both ways: it deleted the only full copy of sessions it reported keeping,
@@ -38,9 +38,8 @@ A session ID quoted in a conversation never does.
   operator Mac has no recorder hooks today.
 - [ ] **Store links with the published archive**, so a reader can query them
   without walking the files.
-- [ ] **Stage it** against the real collector and receiver, including the
-  one-time resend of all BB threads: 4.4 GB before deduplication, plus the
-  copy of the BB database that every capture already makes.
+- [x] **Run it** with the production collector and receiver, including the one-time
+  resend of all BB threads. See [Production](#production).
 
 An inherited BB thread ID can be stale. A terminal server or daemon started
 inside a thread passes that ID on for as long as it runs. Treat a launch record
@@ -171,8 +170,27 @@ folders, copies gathered for an import, and dated session trees.
 | Stopped after forgetting and pruning, and refused once with copies already saved | The next run reused the saved copies. |
 | The real file list of the largest older backup (24,828 files, placeholder contents) | 94 files of one thread went and all 24,734 the library keeps stayed, though 20,599 paths name that thread. |
 
+### Production
+
+Release `4c9ab1c` replaced `f77cbe0` on December 28, 2026. The staging guest, its
+keys and its review route were then deleted.
+
+| Step | Result |
+| --- | --- |
+| First capture through the scheduled plan's hooks, started by hand | Committed in 20 minutes with nothing deferred or missing |
+| Resend of BB threads with their links | 577 of 586 archived threads carry the new fields |
+| Delivery to search | 44 minutes. Health, freshness and search clean |
+| Purge and history keys | Refuse any other command |
+| Opening a removal case | Found the thread's provider sessions. The case was closed and nothing was removed |
+
 ### Open
 
+- [ ] **First production removal.** Deletion has not run on the full archive or on
+  Google Drive.
+- [ ] **Time a backup removal.** The code reads every index checkpoint and every
+  older backup in full, about 400 GB, and holds the delivery lock while it does.
+  Measure that before the first use. Backups made before the session began could
+  be skipped if a safe rule for that can be shown.
 - [ ] **Unlisted files in older backups.** The manifest shows only files the
   library indexed. Other files, and backups it never indexed, have not been
   seen. If one has no clear owner, that backup is reported and kept.

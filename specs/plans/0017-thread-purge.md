@@ -1,10 +1,10 @@
 # Permanent thread purge
 
-Status: active, 2026-12-27. **Do not deploy or apply this candidate.** It passed
-its own tests on staging, then failed an adversarial review. Production still
-runs the release recorded in [plan 0013](0013-local-agent-archive.md) and has
-no purge support. [Plan 0018](0018-session-lineage-and-guided-removal.md) replaces its
-ownership guesses with recorded links and an approved list.
+Status: active, 2026-12-28. **Do not deploy the version described here.** It passed
+its own tests on staging, then failed an adversarial review.
+[Plan 0018](0018-session-lineage-and-guided-removal.md) replaced its ownership
+guesses with recorded links and an approved list, and that version is what
+production runs.
 
 ## Review findings
 

@@ -554,8 +554,9 @@ flags a daily attempt left unfinished before receipt creation. The
 incidents and groups newly active categories into one message. Controller checkpoint commands
 check the local writer's registry service before exposing a generation.
 
-Permanent removal of a session exists as a staged candidate and is not in
-production. An agent investigates with a [case tool](../../backup/removal_case.py),
+Permanent removal of a session has been installed in production since December
+28, 2026. No session has been removed there yet, so only its lookup has run against
+the full archive and its deletion is proven on staging alone. An agent investigates with a [case tool](../../backup/removal_case.py),
 the owner approves one exact list in BB, and fixed code deletes it. One set of
 [ownership rules](../../backup/exporters/purge_filter.py) serves the collector,
 the receiver, the backup controller and the source machine. The collector and
