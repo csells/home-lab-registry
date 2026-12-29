@@ -20,7 +20,7 @@ NATIVE_RULES = [
       for agent in ("codex", "claude-code")],
     ("t3-code", r"t3-code/threads/(?P<id>[^/]+)/(?P<member>[a-z0-9_]+\.jsonl|attachments/[^/]+)", None),
     ("codex", rf"(?:.*/)?(?:sessions/|archived_sessions/)(?:.*/)?rollout-(?P<date>\d{{4}}-\d{{2}}-\d{{2}})T[^/]*-(?P<id>{UUID})\.jsonl", "rollout.jsonl"),
-    ("codex", rf"codex-projection/(?P<id>{UUID})/(?P<member>projection\.jsonl|transcript\.md)", None),
+    ("codex", rf"codex-projection/(?P<id>{UUID})/(?P<member>streams/[0-9a-f]{{64}}-[0-9a-f]{{16}}-[0-9a-f]{{16}}\.jsonl|projection\.jsonl|transcript\.md|metadata\.json|prompts\.jsonl|session-index\.jsonl)", None),
     ("claude-code", rf"(?:.*/)?\.claude/(?:profiles/[^/]+/)?projects/[^/]+/(?P<id>{UUID})\.jsonl", "session.jsonl"),
     ("claude-code", rf"(?:.*/)?(?:\.claude|config)/projects/[^/]+/(?P<id>{UUID})/subagents/(?P<member>agent-[\w-]+\.jsonl)", None),
     ("claude-code", rf"(?:.*/)?config/projects/[^/]+/(?P<id>{UUID})\.jsonl", "session.jsonl"),
@@ -344,6 +344,7 @@ def member_start(path, agent, member, identity):
     """Return a UTC day only for evidence of the start of this transcript."""
     identity = re.sub(r"^[a-f0-9]{64}\.", "", identity)
     metadata = {
+        ("codex", "metadata.json"): ("thread", "created_at"),
         ("pi-worker", "launch.json"): (None, "started_at"),
         ("bb", "thread.json"): ("thread", "createdAt"),
         ("t3-code", "threads.jsonl"): (None, "created_at"),

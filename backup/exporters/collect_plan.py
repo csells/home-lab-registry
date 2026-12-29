@@ -5,6 +5,7 @@ import argparse
 from contextlib import contextmanager, redirect_stdout
 from datetime import datetime, timezone
 import fcntl
+import gzip
 import hashlib
 import json
 import os
@@ -392,7 +393,8 @@ def capture_stream(argv, incoming, checkpoint, reserve, name, timeout=3600):
 
 def verify_delta(manifest, previous, kind):
     """Every newly claimed revision must have bytes in this transfer."""
-    if "mac_conversations" not in manifest.get("coverage", {}) and "event_ledgers" not in manifest:
+    if not ({"mac_conversations", "codex_fingerprints"} & manifest.get("coverage", {}).keys()
+            or "event_ledgers" in manifest):
         return
     prior = json.loads(previous)["revisions"] if previous else {}
     files = {entry["path"] for entry in manifest["files"]}
@@ -402,7 +404,7 @@ def verify_delta(manifest, previous, kind):
             raise ValueError("Changed conversation revision lacks a payload")
 
 
-def collect_one(source: dict, incoming: Path, checkpoint: bytes | None, *, reserve=0) -> None:
+def collect_one(source: dict, incoming: Path, checkpoint: bytes | None, *, reserve=0) -> dict:
     name, kind, argv = (source[key] for key in ("id", "kind", "command"))
     if not re.fullmatch(r"[A-Za-z0-9_-]+", name):
         raise ValueError("Invalid configured backup source ID")
@@ -412,7 +414,14 @@ def collect_one(source: dict, incoming: Path, checkpoint: bytes | None, *, reser
     session_files.require_space(incoming, reserve)
     destination.mkdir()
     previous = (checkpoint or b'{"schema":1,"revisions":{}}') if source.get("incremental") else None
-    with capture_stream(argv, incoming, previous, reserve, name) as stream:
+    request = previous
+    delta = source.get("session_delta", False)
+    if delta:
+        if kind != "native" or not previous:
+            raise ValueError("Session delta requires an incremental native producer")
+        request = gzip.compress(json.dumps(dict(json.loads(previous), accept_session_delta=True),
+                                           separators=(",", ":")).encode(), compresslevel=3, mtime=0)
+    with capture_stream(argv, incoming, request, reserve, name) as stream:
         with tarfile.open(fileobj=stream, mode="r|", bufsize=128 * 1024) as archive:
             seen = set()
             for entry in archive:
@@ -431,12 +440,29 @@ def collect_one(source: dict, incoming: Path, checkpoint: bytes | None, *, reser
     # the two end blocks and would otherwise ignore concatenated data.
     if stream.total % 512 or stream.total < archive.offset + 1024 or stream.last_data > archive.offset:
         raise ValueError("Incomplete or trailing archive data")
+    path = destination / "manifest.json"
+    manifest = json.loads(path.read_bytes())
+    reads = None
+    if delta:
+        import session_delta
+        if "session_delta" not in manifest:
+            raise ValueError("Expected a session export delta")
+        reads = manifest["session_delta"].get("read_chars")
+        if reads is not None and (type(reads) is not int or reads < 0):
+            raise ValueError("Invalid producer read count")
+        manifest = session_delta.decode(manifest, json.loads(previous))
+        path.write_text(json.dumps(manifest, sort_keys=True, separators=(",", ":")) + "\n")
+    elif "session_delta" in manifest:
+        raise ValueError("Unrequested session export delta")
     with redirect_stdout(sys.stderr):
         if kind == "bb":
             bb_history.verify(destination)
         else:
             session_files.verify(destination, scratch=incoming, reserve=reserve)
-    verify_delta(json.loads((destination / "manifest.json").read_bytes()), previous, kind)
+    verify_delta(manifest, previous, kind)
+    return dict(read_chars=reads, transfer_bytes=stream.total, checkpoint_bytes=len(request or b""),
+                payload_bytes=sum((destination / item["path"]).stat().st_size for item in manifest["files"]),
+                files=len(manifest["files"]))
 
 
 def prepare(config: dict, staging: Path) -> None:
@@ -517,10 +543,20 @@ def prepare(config: dict, staging: Path) -> None:
             prior = {}
         with tempfile.TemporaryDirectory(prefix=".archive-incoming-", dir=staging) as directory:
             incoming = Path(directory)
+            measurements = {}
             for i, source in enumerate(sources, 1):
                 print(f"[{i}/{len(sources)}] collecting {source['id']}", file=sys.stderr, flush=True)
-                collect_one(source, incoming, checkpoints.get(source["id"]),
-                            reserve=reserve_bytes(config))
+                started = datetime.now(timezone.utc).isoformat()
+                measured = collect_one(source, incoming, checkpoints.get(source["id"]), reserve=reserve_bytes(config))
+                if source.get("session_delta"):
+                    measurements[source["id"]] = dict(measured, capture_started=started,
+                                                       received=datetime.now(timezone.utc).isoformat())
+                if source["kind"] == "native" and "codex_inventory" in json.loads(
+                        (incoming / source["id"] / "manifest.json").read_bytes()).get("coverage", {}):
+                    import fleet_inventory
+                    if not config.get("producer_inventory", {}).get("all_machines"):
+                        raise ValueError("Session exports require all-machine discovery")
+                    fleet_inventory.require_fleet(inventory, (s["id"] for s in sources))
                 if exclusions:
                     import purge_filter
                     folder = incoming / source["id"]
@@ -544,6 +580,8 @@ def prepare(config: dict, staging: Path) -> None:
                         for source in sources
                     },
                 }
+                if any(source.get("session_delta") for source in sources):
+                    receipt["transfer"] = measurements
                 if inventory is not None:
                     receipt["producer_inventory"] = inventory
                 if layout:

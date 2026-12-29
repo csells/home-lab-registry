@@ -111,6 +111,9 @@ def linked(result, offset, url=None, collection=None):
             link = url._replace(fragment="backups?" + query).geturl()
         hit = {"file": entry["file"]} if "file" in entry else {}
         hit.update(path=path, pin=pin, bytes=entry.get("bytes"), url=link)
+        for field in ("turn_id", "turn_offset", "turn_model", "turn_effort"):
+            if field in entry:
+                hit[field] = entry[field]
         hits.append(hit)
     reply = dict(total=result["total"], offset=offset)
     if "providers" in result:
@@ -133,6 +136,10 @@ def search_page(result, args):
     return result
 
 
+SESSION_FILTERS = ("machine", "model-provider", "model", "effort", "session-id", "parent-thread-id",
+                    "child-thread-id", "project-id", "agent-role", "turn-id", "turn-model", "turn-effort")
+
+
 def local(args):
     command, expiry = operator(getattr(args, "review", None))
     if args.op == "removal":
@@ -141,10 +148,24 @@ def local(args):
         # The installed case tool holds the rules. This client only finds it.
         return subprocess.call([str(command), "removal", *args.command])
     call = [str(command), *sys.argv[1:]]
+    if getattr(args, "review", None):
+        call = [str(command), args.op]
+        if args.op == "list":
+            call.extend([args.path, "--offset", str(args.offset)])
+        if args.op in ("preview", "read"):
+            call.extend([args.path, args.pin])
+            if args.op == "preview":
+                call.extend(["--chunk", str(args.chunk)])
     if args.op == "search":
         call = [str(command), "search", "--path", args.path, "--offset", str(args.offset)]
         if args.provider is not None:
             call.extend(["--provider", args.provider])
+        if args.history:
+            call.append("--history")
+        for option in SESSION_FILTERS:
+            value = getattr(args, option.replace("-", "_"))
+            if value is not None:
+                call.append("--" + option + "=" + value)
         call.extend(["--", args.query])
     if args.op == "inventory":
         script = Path(__file__).with_name("inventory.py").read_text()
@@ -176,7 +197,7 @@ def local(args):
             for hit in result["entries"]:
                 hit["dashboard"] = True
         try:
-            url, collection, _ = dashboard()
+            url, collection, _ = dashboard() if expiry is None else (None, None, None)
         except (ValueError, KeyError, OSError, subprocess.SubprocessError):
             print("Dashboard citation metadata unavailable. Use the path and pin.", file=sys.stderr)
             url = collection = None
@@ -195,13 +216,16 @@ def main():
     search = ops.add_parser("search", help="Search all retained machines and agents by default")
     search.add_argument("query")
     search.add_argument("--path", default="/")
+    for option in SESSION_FILTERS:
+        search.add_argument("--" + option)
+    search.add_argument("--history", action="store_true", help="Include retained Codex revisions by exact pin")
     search.add_argument("--provider", help="Restrict local matches to one provider across machines")
     search.add_argument("--offset", type=int, default=0)
     search.add_argument("--limit", type=int, help="Show at most this many hits from one page")
     read = ops.add_parser("read", help="Write the complete verified session to stdout")
     read.add_argument("path")
     read.add_argument("pin")
-    ops.add_parser("status", help="Local archive size, latest observation times and review expiry")
+    status = ops.add_parser("status", help="Local archive size, latest observation times and review expiry")
     removal = ops.add_parser("removal", help="Investigate and permanently remove one session with everything it left")
     removal.add_argument("--review", metavar="RECORD", help="Use the named staging service in the registry")
     removal.add_argument("command", nargs=argparse.REMAINDER, help="new, show, search, judge, place, review, apply or abandon")
@@ -221,7 +245,11 @@ def main():
     cite.add_argument("pin", nargs="?")
     shell = ops.add_parser("exec", help="Run a command as the archive reader in the current generation")
     shell.add_argument("command", nargs=argparse.REMAINDER)
+    for cmd in (search, status, listing, preview, read):
+        cmd.add_argument("--review", metavar="RECORD", help="Query the named disposable review archive")
     args = parser.parse_args()
+    if args.production and getattr(args, "review", None):
+        parser.error("Choose one archive environment.")
     if args.op == "search" and args.limit is not None and args.limit < 1:
         parser.error("Use a positive search limit.")
     if args.op == "cite":
@@ -231,6 +259,8 @@ def main():
             parser.error("Expected both path and pin, or --stdin.")
     if not args.production:
         return local(args)
+    if args.op == "search" and (args.history or any(getattr(args, k.replace("-", "_")) is not None for k in SESSION_FILTERS)):
+        parser.error("Use the local archive for session filters.")
     if args.op == "search" and args.provider is not None:
         parser.error("Use --path through the dashboard or omit --production for --provider.")
     if args.op not in ("search", "read"):

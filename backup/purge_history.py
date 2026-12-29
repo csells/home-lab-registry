@@ -1,5 +1,6 @@
 """Restricted controller operation for the dedicated encrypted conversation repository."""
-from contextlib import closing, contextmanager, ExitStack
+from contextlib import closing, contextmanager, ExitStack, nullcontext
+from datetime import UTC, datetime
 import fcntl
 import hashlib
 import json
@@ -12,13 +13,15 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import time
 
 from archive_index import HEX, REPO
-from exporters import purge_filter
+from exporters import purge_filter, purge_receipt
 from exporters.purge_filter import OTHER, TARGET, UNRESOLVED, session_token
 from exporters.session_tree import digest
+from index_maintenance import exchange
 import older_backups
-from purge_scan import Index, publish
+from purge_scan import Index, publish, publish_text
 from restore_drive import originals, replacement_ids
 from restore_local_archive import output_path
 import search_checkpoint
@@ -27,9 +30,9 @@ from thread_purge import excluded, exclusions, remapped
 FULL = "agent-session-local-archive.tar"
 
 
-def run(command, *args, cwd=None):
+def run(command, *args, cwd=None, env=None):
     return subprocess.check_output([*command, *args], cwd=cwd, stdin=subprocess.DEVNULL,
-                                   stderr=subprocess.DEVNULL)
+                                   stderr=subprocess.DEVNULL, env=env)
 
 
 def inventory(command):
@@ -89,7 +92,8 @@ def stored(command, sid):
     result = {}
     with subprocess.Popen([*command, "dump", "--archive", "tar", sid, "/"], stdout=subprocess.PIPE,
                           stderr=subprocess.DEVNULL) as proc:
-        with tarfile.open(fileobj=proc.stdout, mode="r|") as tar:
+        options = {"stream": True} if sys.version_info >= (3, 13) else {}
+        with tarfile.open(fileobj=proc.stdout, mode="r|", **options) as tar:
             for info in tar:
                 name = "/" + info.name.strip("/")
                 if info.isfile():
@@ -98,6 +102,8 @@ def stored(command, sid):
                     result[name] = "link:" + info.linkname
                 elif not info.isdir():
                     raise ValueError("Unexpected special file in a backup")
+                if not options:
+                    tar.members.clear()
         while proc.stdout.read(1024**2):
             pass
         if proc.wait():
@@ -130,14 +136,16 @@ class Refused(ValueError):
     """This backup cannot be separated. Nothing about it has changed."""
 
 
-def replace(command, snapshot, edit, scratch, known, keep=None):
+def replace(command, snapshot, edit, scratch, known, keep=None, staging=None, physical=None):
     """Save an edited copy of a backup and prove it before the original can go.
 
     EDIT changes a restored copy and says whether anything went. KEEP maps a
     path to the digests that must survive there.
     """
     sid = snapshot["id"]
-    with tempfile.TemporaryDirectory(dir=scratch) as directory:
+    # Keep the verified current tree until the final recovery check. Other
+    # restores can be released as soon as their encrypted copy is verified.
+    with (nullcontext(staging) if staging else tempfile.TemporaryDirectory(dir=scratch)) as directory:
         root = Path(directory).resolve()
         source = root / "source"
         run(command, "restore", sid, "--verify", "--target", str(source))
@@ -147,6 +155,12 @@ def replace(command, snapshot, edit, scratch, known, keep=None):
         if edit(source):
             raise ValueError("Excluded content survived filtering")
         expected = file_set(source)
+        if staging:
+            # Only exchange the committed generation or the exact result of
+            # an interrupted exchange. Never overwrite an uncommitted export.
+            local = {str(physical) + name: pin for name, pin in file_set(physical).items()}
+            if local != before and local != expected:
+                raise ValueError("Local capture differs from the committed generation")
         if not expected.keys() <= before.keys():
             raise ValueError("Filtering added files to a backup")
         if any(pin in (keep or {}).get(name, ()) and expected.get(name) != pin for name, pin in before.items()):
@@ -157,7 +171,12 @@ def replace(command, snapshot, edit, scratch, known, keep=None):
                 return candidate
         tags = dict.fromkeys([*(snapshot.get("tags") or []), origin])
         args = [arg for tag in tags for arg in ("--tag", tag)]
-        output = run(command, "backup", "--json", "--force", *args, ".", cwd=source)
+        if staging:
+            # Rewriting yesterday's capture must not reset the freshness clock.
+            stamp = datetime.fromisoformat(snapshot["time"]).astimezone(UTC)
+            args.extend(["--time", stamp.strftime("%Y-%m-%d %H:%M:%S")])
+        options = {"env": dict(os.environ, TZ="UTC")} if staging else {}
+        output = run(command, "backup", "--json", "--force", *args, ".", cwd=source, **options)
         replacement = next(row["snapshot_id"] for row in map(json.loads, output.splitlines())
                            if row.get("message_type") == "summary")
         if not HEX.fullmatch(replacement) or replacement == sid:
@@ -167,12 +186,12 @@ def replace(command, snapshot, edit, scratch, known, keep=None):
         return replacement
 
 
-def replace_capture(command, snapshot, physical, tokens, scratch, known, keep=None):
+def replace_capture(command, snapshot, physical, tokens, scratch, known, keep=None, staging=None):
     def edit(source):
         if any(p.is_symlink() for p in source.rglob("*")):
             raise ValueError("Unexpected symbolic link in capture")
         return filter_capture(source / physical.relative_to("/"), physical, tokens)
-    replacement = replace(command, snapshot, edit, scratch, known, keep)
+    replacement = replace(command, snapshot, edit, scratch, known, keep, staging, physical)
     if not replacement:
         raise ValueError("The selected capture holds nothing to remove")
     return replacement
@@ -399,14 +418,22 @@ def mentioned(command, sid, tokens):
     """Look for the thread's IDs in every byte of a snapshot. A file it cannot read counts too."""
     with subprocess.Popen([*command, "dump", "--archive", "tar", sid, "/"], stdout=subprocess.PIPE,
                           stderr=subprocess.DEVNULL) as proc:
-        with tarfile.open(fileobj=proc.stdout, mode="r|") as tar:
+        # SIGKILL can strand a restic read lock and block the following
+        # forget/prune. Once matched, drain the pipe without parsing more files.
+        found = False
+        options = {"stream": True} if sys.version_info >= (3, 13) else {}
+        with tarfile.open(fileobj=proc.stdout, mode="r|", **options) as tar:
             for info in tar:
                 if info.isfile() and older_backups.stream_mentions(info.name, tar.extractfile(info), tokens) is not False:
-                    proc.kill()
-                    return True
+                    found = True
+                    break
+                if not options:
+                    tar.members.clear()
+        while proc.stdout.read(1024 * 1024):
+            pass
         if proc.wait():
             raise ValueError("Snapshot read failed")
-    return False
+    return found
 
 
 class Sizes(dict):
@@ -480,6 +507,56 @@ def committed(config):
     return (Path(config["capture_root"]).parent / "committed-snapshot").read_text().strip()
 
 
+def delivered_baseline(physical, snapshot, applied):
+    """A second removal can edit the same delivered generation again."""
+    sid = snapshot["id"]
+    record = purge_receipt.receipt(physical.parent, sid)
+    if not record:
+        return None
+    if "purge-origin:" + record["original"] not in snapshot["tags"] or record["marker"] not in applied:
+        raise ValueError("Unverified baseline delivery")
+    return record
+
+
+def promote_baseline(physical, staged, old, new, delivery):
+    """Commit only after the filtered tree, recovery plan and delivery all agree."""
+    sid = new["id"]
+    if ("purge-origin:" + old["id"] not in new["tags"]
+            or int(datetime.fromisoformat(new["time"]).timestamp()) !=
+            int(datetime.fromisoformat(old["time"]).timestamp())):
+        raise ValueError("Replacement changed capture identity or age")
+    root = physical.parent
+    candidate = staged / "source" / physical.relative_to("/")
+    # Run the collector's own format and database checks on the exact tree
+    # already compared byte for byte with the encrypted replacement.
+    exporters = Path(__file__).resolve().parent / "exporters"
+    for name, spec in json.loads((candidate / "capture.json").read_bytes())["sources"].items():
+        if spec["kind"] == "bb":
+            run([sys.executable, "-B", exporters / "bb_history.py"], "--verify", candidate / name)
+        else:
+            run([sys.executable, "-B", exporters / "session_files.py"], "--verify", candidate / name,
+                "--scratch", staged)
+    # The collector reads the encrypted pointer, never a local tree as a
+    # checkpoint. A crash after exchange can therefore repeat this switch.
+    if (physical.is_symlink() or not physical.is_dir() or (root / "previous").exists()
+            or (root / "failed-attempt").exists() or (root / "active-attempt").exists()
+            or (root / "committed-snapshot").read_text().strip() != old["id"]):
+        raise ValueError("Capture changed before replacement")
+    publish(root / ("purge-delivery-" + sid), dict(delivery, replacement=sid))
+    exchange(physical, candidate)
+    publish_text(root / "committed-snapshot", sid + "\n")
+
+
+def reclaim_staging(root):
+    """The writer locks exclude a live switch. A killed one can leave a private restore."""
+    for path in root.glob(".purge-baseline-*"):
+        if not re.fullmatch(r"\.purge-baseline-[a-z0-9_]{8}", path.name):
+            continue
+        if path.is_symlink() or not path.is_dir() or path.stat().st_mode & 0o077 or path.stat().st_uid != os.geteuid():
+            raise ValueError("Unexpected baseline scratch ownership")
+        shutil.rmtree(path)
+
+
 def check_repository(config):
     command = config["restic_command"]
     physical = Path(config["capture_root"])
@@ -531,16 +608,22 @@ def process(config, scope, tokens, locks):
                 record(value)
             return value
 
-    # The committed baseline cannot be retired. Check only this capture and its
-    # verification marker before starting the historical repository walk.
+    # Never retire an undelivered capture. Once delivered, a raw capture
+    # can be rewritten in this pass, including the incremental checkpoint.
     requested = set(scope["tokens"])
     baseline = layout(command, current, before[current], physical, cache, requested)
+    delivery = None
     if baseline.get("capture") and capture(current) == TARGET:
         applied = set(json.loads(run(config["receiver"], "status")))
-        delivered = any(mid in applied and "archive-capture:" + current in (row.get("tags") or [])
-                        for mid, row in before.items())
-        return dict(encrypted_history="awaiting_clean_capture" if delivered else "awaiting_delivery",
-                    captures=1, blocked={}, baseline=current)
+        delivery = delivered_baseline(physical, before[current], applied)
+        if not delivery:
+            for mid in applied.intersection(before):
+                if ("archive-capture:" + current in (before[mid].get("tags") or [])
+                        and layout(command, mid, before[mid], physical, cache, requested).get("marker") == current):
+                    delivery = dict(original=current, marker=mid)
+                    break
+        if not delivery:
+            return dict(encrypted_history="awaiting_delivery", captures=1, blocked={}, baseline=current)
     contents = {}
     captures, checkpoints, markers, blocked = [], [], {}, {}
     older, derived, sources = [], [], {}
@@ -576,6 +659,8 @@ def process(config, scope, tokens, locks):
     # Dropping the marker of a capture that has not arrived would lose
     # everything else in it, and stop the deliveries that build on it.
     applied = set(json.loads(run(config["receiver"], "status")))
+    if delivery and delivery["marker"] not in applied:
+        return dict(encrypted_history="retry", blocked={})
     newest = max((before[mid]["time"] for mid in markers if mid in applied), default="")
     if any(sid in {*captures, *older} and mid not in applied and before[mid]["time"] > newest for mid, sid in markers.items()):
         return dict(encrypted_history="awaiting_delivery", captures=len(captures), blocked=blocked)
@@ -645,19 +730,13 @@ def process(config, scope, tokens, locks):
 
     if not unchanged() or inventory(command).keys() != before.keys() | {latest["snapshot"]}:
         return dict(encrypted_history="retry", blocked={})
+    reclaim_staging(physical.parent)
     replacements = {}
+    staged = None
     # Rewrite the newest generation first. An interrupted predecessor then
     # finds its finished copy instead of making a competing one.
     def newest_generation(items):
         return sorted(items, key=lambda s: -sum(t.startswith("purge-origin:") for t in before[s].get("tags") or []))
-    for sid in newest_generation(captures):
-        replacements[sid] = replace_capture(command, before[sid], physical, tokens, scratch, before, keep)
-        drop.add(sid)
-        verdict = capture(replacements[sid])
-        if verdict == TARGET:
-            raise ValueError("Replacement still holds excluded content")
-        if verdict == UNRESOLVED:
-            block("capture with an unsettled owner")
     rewritten = {}
     for sid in newest_generation(older):
         try:
@@ -672,6 +751,21 @@ def process(config, scope, tokens, locks):
             drop.add(sid)
         if unsettled:
             block("older backup with an unsettled owner")
+    # Leave the current restore on disk only for the final checks and switch.
+    for sid in sorted(newest_generation(captures), key=lambda s: s == current):
+        if sid == current:
+            if not delivery:
+                raise ValueError("Missing baseline delivery")
+            staged = Path(locks.enter_context(tempfile.TemporaryDirectory(
+                prefix=".purge-baseline-", dir=physical.parent)))
+        replacements[sid] = replace_capture(command, before[sid], physical, tokens, scratch, before, keep,
+                                            staged if sid == current else None)
+        drop.add(sid)
+        verdict = capture(replacements[sid])
+        if verdict == TARGET:
+            raise ValueError("Replacement still holds excluded content")
+        if verdict == UNRESOLVED:
+            block("capture with an unsettled owner")
     for sid, index in sources.items():
         # An early search index holds nothing but text from the backups it lists.
         if index.intersection(rewritten) or sid in index_hits:
@@ -681,8 +775,9 @@ def process(config, scope, tokens, locks):
                 block("older backup: a search index whose sources are gone")
     drop.update(mid for mid, sid in markers.items() if sid in {*captures, *rewritten})
     verified = inventory(command)
+    successor = replacements.get(current, current)
     if (verified.keys() != before.keys() | set(replacements.values()) | {latest["snapshot"]}
-            or drop & (set(replacements.values()) | {latest["snapshot"], current})):
+            or drop & (set(replacements.values()) | {latest["snapshot"], successor})):
         raise ValueError("Snapshot inventory changed during purge")
     contents.update({sid: files(command, sid) for sid in verified.keys() - contents.keys()})
     remaining = [info for sid, info in verified.items() if sid not in drop]
@@ -693,6 +788,10 @@ def process(config, scope, tokens, locks):
         raise ValueError(f"Forgetting these snapshots would strand {len(lost)} other files")
     if not unchanged():
         return dict(encrypted_history="retry", blocked={})
+    if successor != current:
+        promote_baseline(physical, staged, before[current], verified[successor], delivery)
+    if committed(config) != successor or successor in drop:
+        raise ValueError("Committed capture is not protected")
     if drop:
         run(command, "forget", *sorted(drop))
     run(command, "prune", "--max-unused", "0")
@@ -765,32 +864,46 @@ def drain(config):
         with exclusive(path.with_suffix(".lock")):
             jobs = json.loads(path.read_bytes())
             tokens = set(json.loads(Path(config["purge_policy"]).read_bytes()))
-        pending = {k: v for k, v in jobs.items() if v["result"]["encrypted_history"] not in ("purged", "partial")}
+        # Batch the first scan. A partial result is not proof about any
+        # individual member. Recheck those jobs independently on later ticks.
+        now = time.time()
+        pending = {k: v for k, v in jobs.items() if v["result"]["encrypted_history"] != "purged"
+                   and v.get("retry_after", 0) <= now}
         if not pending:
             return
-        current = committed(config)
-        if all(v["result"]["encrypted_history"] == "awaiting_clean_capture" and
-               v["result"].get("baseline") == current for v in pending.values()):
-            return
-        scopes = []
-        for key, job in pending.items():
-            if not HEX.fullmatch(key) or job["repository"] != config["repository_id"]:
-                raise ValueError("Invalid queue identity")
-            scopes.append(approved(config, key, job["digest"]))
-        scope = combine(scopes)
-        if not set(scope["tokens"]) <= tokens or not all(HEX.fullmatch(token) for token in tokens):
-            raise ValueError("Collector policy no longer covers queued exclusions")
+        fresh = {k: v for k, v in pending.items() if not v.get("isolated")
+                 and v["result"]["encrypted_history"] != "partial"}
+        batches = ([fresh] if fresh else []) + [{k: v} for k, v in pending.items() if k not in fresh]
         check_repository(config)
-        with ExitStack() as locks:
-            result = process(config, scope, tokens, locks)
-        with exclusive(path.with_suffix(".lock")):
-            latest = json.loads(path.read_bytes())
-            for key, job in pending.items():
-                if latest.get(key) != job:
-                    raise ValueError("Queue changed during purge")
-                latest[key]["result"] = result
-            publish(path, latest)
-        return result
+        results = []
+        for batch in batches:
+            scopes = []
+            for key, job in batch.items():
+                if not HEX.fullmatch(key) or job["repository"] != config["repository_id"]:
+                    raise ValueError("Invalid queue identity")
+                scopes.append(approved(config, key, job["digest"]))
+            scope = combine(scopes)
+            if not set(scope["tokens"]) <= tokens or not all(HEX.fullmatch(token) for token in tokens):
+                raise ValueError("Collector policy no longer covers queued exclusions")
+            with ExitStack() as locks:
+                result = process(config, scope, tokens, locks)
+            with exclusive(path.with_suffix(".lock")):
+                latest = json.loads(path.read_bytes())
+                for key, job in batch.items():
+                    if latest.get(key) != job:
+                        raise ValueError("Queue changed during purge")
+                    updated = latest[key]
+                    updated["result"] = result
+                    if result["encrypted_history"] == "partial":
+                        updated["isolated"] = True
+                        if len(batch) == 1:
+                            attempts = min(job.get("attempts", 0) + 1, 7)
+                            updated.update(attempts=attempts, retry_after=time.time() + 60 * 2 ** (attempts - 1))
+                    else:
+                        updated.pop("retry_after", None)
+                publish(path, latest)
+            results.append(result)
+        return next((r for r in results if r["encrypted_history"] != "purged"), results[-1])
 
 
 def main():

@@ -14,8 +14,12 @@ def pin(value):
 
 def publish(path, value):
     """An acknowledged queue entry must survive a controller restart."""
+    publish_text(path, json.dumps(value, sort_keys=True))
+
+
+def publish_text(path, text):
     with tempfile.NamedTemporaryFile(dir=path.parent, mode="w", delete=False) as out:
-        json.dump(value, out, sort_keys=True)
+        out.write(text)
         out.flush()
         os.fsync(out.fileno())
     os.replace(out.name, path)
@@ -29,13 +33,21 @@ def publish(path, value):
 class Probe:
     """Record every membership decision. Reuse only if every answer stays identical."""
 
+    # Legacy snapshots can contain millions of distinct event IDs. Once the
+    # index gets this large, reuse the verdict only for the exact same policy.
+    MAX_QUERIES = 65536
+
     def __init__(self, tokens):
         self.tokens = tokens
         self.queries = set()
         self.opaque = False
 
     def __contains__(self, token):
-        self.queries.add(token)
+        if not self.opaque:
+            self.queries.add(token)
+            if len(self.queries) >= self.MAX_QUERIES:
+                self.opaque = True
+                self.queries.clear()
         return token in self.tokens
 
     def __iter__(self):
@@ -50,7 +62,7 @@ class Probe:
 class Index:
     def __init__(self, config):
         # Bump the version for changes to any ownership predicate or archive layout.
-        namespace = pin([1, config["repository_id"], config["capture_root"]])
+        namespace = pin([2, config["repository_id"], config["capture_root"]])
         self.root = Path(config["purge_policy"]).parent / "history-index" / namespace
         self.root.mkdir(mode=0o700, parents=True, exist_ok=True)
         self.hits = self.scanned = 0

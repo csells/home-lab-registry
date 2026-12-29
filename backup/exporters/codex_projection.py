@@ -7,6 +7,7 @@ from collections import Counter
 from contextlib import closing
 import hashlib
 import json
+import marshal
 import os
 from pathlib import Path
 import re
@@ -49,7 +50,25 @@ def add_message(transcript, row):
     transcript.write(f"\n## {role}\n\n{text}\n")
 
 
-def export(db, output, previous=None):
+def fingerprint(db, thread, counts):
+    """Hash typed SQLite values before expanding JSON or writing transcripts.
+
+    Even an edit that preserves every timestamp, offset and row count must
+    invalidate the previous export. Only the digest leaves the producer.
+    """
+    digest = hashlib.sha256(b"codex-projection-v1")
+    cursor = db.cursor()
+    cursor.row_factory = None
+    for table, order in TABLE_ORDER.items():
+        cursor.execute(f"SELECT * FROM {table} WHERE thread_id = ? ORDER BY {order}", (thread,))
+        digest.update(marshal.dumps((table, tuple(col[0] for col in cursor.description)), 2))
+        for row in cursor:
+            digest.update(marshal.dumps(row, 2))
+            counts[table] += 1
+    return digest.hexdigest()
+
+
+def export(db, output, previous=None, *, prior_fingerprints=None):
     db.row_factory = sqlite3.Row
     db.execute("BEGIN")
     identities = set()
@@ -60,10 +79,19 @@ def export(db, output, previous=None):
     if not identities:
         raise ValueError("The captured Codex projection contains no conversations")
     files, revisions, counts = [], {}, Counter()
+    fingerprints = {}
     for number, thread in enumerate(sorted(identities), 1):
         if not re.fullmatch(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", thread):
             raise ValueError("Invalid Codex projection thread ID")
         folder = output / "codex-projection" / thread
+        if prior_fingerprints is not None:
+            key = (folder / "projection.jsonl").relative_to(output).as_posix()
+            sibling = (folder / "transcript.md").relative_to(output).as_posix()
+            fingerprints[key] = fingerprint(db, thread, counts)
+            if (prior_fingerprints.get(key) == fingerprints[key] and previous
+                    and key in previous and sibling in previous):
+                revisions.update({key: previous[key], sibling: previous[sibling]})
+                continue
         folder.mkdir(parents=True)
         with ((folder / "projection.jsonl").open("w", encoding="utf-8") as events,
               (folder / "transcript.md").open("w", encoding="utf-8") as transcript):
@@ -75,7 +103,8 @@ def export(db, output, previous=None):
                     events.write(json_line({"table": table, "row": dict(row)}))
                     if table == "thread_items":
                         add_message(transcript, row)
-                    counts[table] += 1
+                    if prior_fingerprints is None:
+                        counts[table] += 1
         entries = []
         for path in sorted(folder.iterdir()):
             with path.open("rb") as stream:
@@ -83,7 +112,13 @@ def export(db, output, previous=None):
             relative = path.relative_to(output).as_posix()
             entries.append({"path": relative, "bytes": path.stat().st_size, "sha256": digest})
             revisions[relative] = digest
-        if previous is not None and all(previous.get(item["path"]) == item["sha256"] for item in entries):
+        if prior_fingerprints is not None:
+            for entry in entries:
+                if previous and previous.get(entry["path"]) == entry["sha256"]:
+                    (output / entry["path"]).unlink()
+                else:
+                    files.append(entry)
+        elif previous is not None and all(previous.get(item["path"]) == item["sha256"] for item in entries):
             shutil.rmtree(folder)
         else:
             files.extend(entries)
@@ -91,9 +126,12 @@ def export(db, output, previous=None):
             print(f"[{number}/{len(identities)}] Codex conversations exported", file=sys.stderr, flush=True)
     if any(counts[table] != count for table, count in expected.items()):
         raise ValueError("Exported Codex history count differs from the captured database")
+    coverage = {"codex-projection": len(identities)}
+    if prior_fingerprints is not None:
+        coverage["codex_fingerprints"] = fingerprints
     return {"schema": 1, "files": files, "sqlite_databases": [],
             "revisions": revisions,
-            "coverage": {"codex-projection": len(identities)}, "projection_rows": expected}
+            "coverage": coverage, "projection_rows": expected}
 
 
 def main():

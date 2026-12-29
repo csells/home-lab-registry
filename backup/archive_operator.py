@@ -30,6 +30,10 @@ def main():
     search = ops.add_parser("search")
     search.add_argument("query")
     search.add_argument("--path", default="/")
+    for option in ("machine", "model-provider", "model", "effort", "session-id", "parent-thread-id",
+                    "child-thread-id", "project-id", "agent-role", "turn-id", "turn-model", "turn-effort"):
+        search.add_argument("--" + option)
+    search.add_argument("--history", action="store_true", help="Include retained Codex revisions by exact pin")
     search.add_argument("--provider")
     listing = ops.add_parser("list")
     listing.add_argument("path", nargs="?", default="/")

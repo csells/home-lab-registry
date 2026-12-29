@@ -16,6 +16,11 @@ import subprocess
 import sys
 import time
 
+if __package__:
+    from .purge_receipt import receipt
+else:
+    from purge_receipt import receipt
+
 MESSAGES = {
     "space": "The local archive is below its free-space reserve.",
     "scratch": "Search index maintenance needs more temporary space. The writer will retry automatically.",
@@ -68,6 +73,10 @@ def delivery_problems(config, staging, details=None):
         if (not re.fullmatch("[a-f0-9]{64}", snapshot) or type(grace) is not int or grace < 0
                 or not isinstance(problems, list) or not all(isinstance(p, str) for p in problems)):
             raise ValueError("Invalid archive delivery state")
+        # A purge changes the encrypted ID without publishing new observations.
+        # Only the receipt for this exact replacement can attest its delivery.
+        if record := receipt(staging, snapshot):
+            snapshot = record["original"]
         if report["snapshot"] != snapshot and time.time() - latest.stat().st_mtime >= grace:
             problems.append("index behind capture")
     except (KeyError, TypeError, ValueError, OSError, subprocess.SubprocessError) as error:

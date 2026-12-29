@@ -34,6 +34,14 @@ set -o pipefail  # bash or zsh
 python3 "$client" search 'allocator' --limit 10
 ```
 
+For the session-export candidate, pass `--review RECORD` to status, search,
+list, preview and read. Use the same registered review for every step.
+`--model` and `--effort` match session metadata. Use `--turn-model`,
+`--turn-effort` or `--turn-id` to match text within a recorded response item.
+Read the pinned member at `turn_offset` for the matching JSONL event. The
+offset is local to that member. The review covers a subset of Codex. Never
+infer absence elsewhere from a negative result in staging.
+
 Copy a hit's `file` directly into an ordinary command on the archive VM.
 Use the native format and the tools that fit the question.
 

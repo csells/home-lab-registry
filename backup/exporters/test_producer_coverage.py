@@ -161,6 +161,11 @@ class ProducerCoverageTests(unittest.TestCase):
                      "stage": {"status": "excluded-staging", "sources": ["two"]},
                      "new-producer": {"status": "unknown", "sources": []}}
         fleet_inventory.validate_sources(inventory, iter(["one"]))
+        with self.assertRaisesRegex(ValueError, "Unreconciled"):
+            fleet_inventory.require_fleet(inventory, ["one"])
+        with self.assertRaisesRegex(ValueError, "Ambiguous"):
+            fleet_inventory.require_fleet({"host": inventory["host"], "duplicate": inventory["host"]}, ["one", "two"])
+        fleet_inventory.require_fleet({"host": inventory["host"]}, ["one", "two"])
         with self.assertRaisesRegex(ValueError, "excluded"):
             fleet_inventory.validate_sources(inventory, iter(["two"]))
         self.assertIn("new-producer needs producer inventory reconciliation",

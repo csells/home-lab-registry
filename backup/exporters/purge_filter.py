@@ -164,12 +164,24 @@ def mentions(path, tokens):
 def mentions_in(stream, tokens):
     seen = set()
     tail = b""
+    found = False
     while block := stream.read(1024 * 1024):
+        if found:
+            continue  # Finish the stream, including compressed integrity checks.
         data = tail + block
-        seen.update(MENTION.findall(data))
+        for match in MENTION.finditer(data):
+            value = match[0]
+            if value in seen:
+                continue
+            if any(session_token(provider, value.decode()) in tokens for provider in ("bb", *PROVIDERS)):
+                found = True
+                break
+            # Rechecking a repeated identifier costs CPU, never correctness.
+            if len(seen) >= 32768:
+                seen.clear()
+            seen.add(value)
         tail = data[-256:]
-    return any(session_token(provider, value.decode()) in tokens
-               for value in seen for provider in ("bb", *PROVIDERS))
+    return found
 
 
 def classify(tokens, kind, name, member, checksum=None, path=None):
@@ -511,6 +523,12 @@ def filter_source(folder, physical, kind, tokens):
     else:
         if "deferred" in data:
             data["deferred"] = [name for name in data["deferred"] if not gone(name)]
+        if "codex_inventory" in coverage:
+            if __package__:
+                from .session_files import codex_inventory
+            else:
+                from session_files import codex_inventory
+            coverage["codex_inventory"] = codex_inventory(data["revisions"])
         if "codex-projection" in coverage:
             coverage["codex-projection"] = sum(Path(name).name == "projection.jsonl" and
                                                name.startswith("codex-projection/") for name in data["revisions"])

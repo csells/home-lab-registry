@@ -1,6 +1,7 @@
 """Keep Recoll postings for the newest retained transcript members."""
 import hashlib
 import itertools
+import json
 import os
 import re
 import resource
@@ -12,9 +13,10 @@ import time
 from contextlib import closing
 from pathlib import Path
 
-from archive_index import FOLDED, HEX, index_lock, search_paths, segments
+from archive_index import FOLDED, HEX, index_lock, search_paths, segments, session_key, published_locations
 from prompt_history import VIRTUAL, location
 import searchable_text
+import turn_index
 from exporters.session_tree import primary_stream
 
 TEXT_SUFFIXES = {".json", ".jsonl", ".ndjson", ".md", ".txt", ".log", ".yaml", ".yml"}
@@ -36,7 +38,7 @@ def supplemental_member(agent, identity, physical):
     """Return the named adjunct to a native transcript, independent of its layout."""
     parts = Path(physical).parts
     if agent == "codex" and len(parts) >= 3 and parts[-3:-1] == ("codex-projection", identity):
-        if parts[-1] in {"projection.jsonl", "transcript.md"}:
+        if parts[-1] in {"projection.jsonl", "transcript.md", "metadata.json", "prompts.jsonl", "session-index.jsonl"}:
             return parts[-1]
     if agent == "claude-code" and HEX.fullmatch(identity.partition(".")[0]) and "." in identity:
         identity = identity.partition(".")[2]
@@ -121,7 +123,7 @@ def select_latest(rows):
                 continue
         if rank[0] < bb_exports.get(session, rank[0]):
             continue
-        if searchable(row):
+        if searchable(row) or ("/codex-projection/" in row["member"] and turn_index.RANGE.fullmatch(row["path"])):
             yield row
 
 
@@ -129,7 +131,14 @@ def search_members(rows):
     """Index native session streams and the full output saved beside them."""
     primary = set()
     fallback = {}
+    # Each changed range replaces the previous suffix starting at its
+    # offset. Walk receipts newest first, retaining the verified prefix.
+    spans = {}
     for row in select_latest(rows):
+        if "/codex-projection/" in row["member"] and (match := turn_index.RANGE.fullmatch(row["path"])):
+            key, start, end = match.groups()
+            spans.setdefault(key, []).append((row["stamp"], row["snapshot"], int(start, 16), int(end, 16), row))
+            continue
         parts = row["path"].lstrip("/").split("/")
         if len(parts) < 4:
             yield row
@@ -144,6 +153,13 @@ def search_members(rows):
         elif tail[:1] == ["versions"]:
             tail = tail[2:]
         leaf = "/".join(tail)
+        if provider == "codex" and (leaf in {"metadata.json", "prompts.jsonl", "session-index.jsonl"}
+                                     or leaf == "projection.jsonl" and "codex-projection/" in row["member"]):
+            if leaf == "projection.jsonl":
+                primary.add(session)
+            # A title or prompt alone cannot replace a transcript.
+            yield row
+            continue
         if leaf in ("transcript.md", "projection.jsonl", "prompt-history.jsonl"):
             # A partial capture can be the only surviving record of a session.
             priority = {"projection.jsonl": 3, "transcript.md": 2, "prompt-history.jsonl": 1}
@@ -156,6 +172,17 @@ def search_members(rows):
             continue
         primary.add(session)
         yield row
+    for ranges in spans.values():
+        limit = None
+        retained = []
+        for _, _, start, end, row in sorted(ranges, key=lambda item: item[:4], reverse=True):
+            if limit is None or end <= limit:
+                if end - start != row["bytes"]:
+                    raise ValueError("Rollout range size differs from its pin")
+                if end > start:
+                    retained.append(row)
+                limit = start
+        yield from reversed(retained)
     for session, (_, row) in fallback.items():
         if session not in primary:
             yield row
@@ -322,6 +349,46 @@ def prepare_segments(confdir, base, active, wanted, added, survivors, flush_mb):
     return stats
 
 
+
+def publish_fields(db, heads, by_hash):
+    """Update metadata and inverse edges in the same transaction as the visible files."""
+    db.execute("""CREATE TABLE IF NOT EXISTS session_fields(
+        source TEXT, owner TEXT, field TEXT, value TEXT,
+        PRIMARY KEY(source,owner,field,value)) WITHOUT ROWID""")
+    db.execute("CREATE INDEX IF NOT EXISTS by_field ON session_fields(field,value,owner)")
+    db.execute("""CREATE TRIGGER IF NOT EXISTS remove_fields AFTER DELETE ON search_files
+                  BEGIN DELETE FROM session_fields WHERE source=OLD.path; END""")
+    db.execute("""CREATE TABLE IF NOT EXISTS turn_settings(
+        source TEXT, offset INTEGER, turn_id TEXT, model TEXT, effort TEXT,
+        PRIMARY KEY(source,offset)) WITHOUT ROWID""")
+    db.execute("CREATE INDEX IF NOT EXISTS by_turn ON turn_settings(turn_id,model,effort)")
+    db.execute("""CREATE TRIGGER IF NOT EXISTS remove_turns AFTER DELETE ON search_files
+                  BEGIN DELETE FROM turn_settings WHERE source=OLD.path; END""")
+    turn_index.publish(db, heads, by_hash)
+    for row in heads:
+        path = row["path"]
+        parts = path.strip("/").split("/")
+        if len(parts) != 6 or parts[1] != "codex" or parts[4:] != ["current", "metadata.json"]:
+            continue
+        if db.execute("SELECT 1 FROM session_fields WHERE source=? LIMIT 1", (path,)).fetchone():
+            continue
+        data = json.loads(Path(by_hash[row["hash"]]).read_bytes())
+        owner = session_key(path)
+        thread = data.get("thread", {})
+        if thread and thread["id"] != parts[3]:
+            raise ValueError("Session metadata has a different owner")
+        fields = [(path, owner, key, str(thread[key])) for key in
+                  ("model_provider", "model", "reasoning_effort", "project_id", "agent_role")
+                  if thread.get(key) is not None]
+        for edge in data.get("parents", []):
+            if edge["child_thread_id"] != parts[3]:
+                raise ValueError("Session edge has a different child")
+            parent = edge["parent_thread_id"]
+            fields.extend([(path, owner, "parent_thread_id", parent),
+                           (path, owner.rsplit("/", 1)[0] + "/" + parent, "child_thread_id", parts[3])])
+        db.executemany("INSERT OR IGNORE INTO session_fields VALUES(?,?,?,?)", fields)
+
+
 def publish_latest(database, confdir, mount, *, objects=None, segmented=None, flush_mb=None, rebuild=False):
     """Stage missing postings, switch the visible heads together, then prune obsolete postings.
 
@@ -339,7 +406,7 @@ def publish_latest(database, confdir, mount, *, objects=None, segmented=None, fl
         db.row_factory = sqlite3.Row
         rows = list(observations(db))
         if (confdir / "xapiandb" / FOLDED).exists():
-            expected = {r[0] for r in db.execute("SELECT DISTINCT local FROM search_files")}
+            expected = published_locations(db)
             if not expected or recoll_files(confdir) != expected:
                 raise ValueError("Interrupted consolidation differs from published locations")
             with index_lock(confdir, exclusive=True):
@@ -371,7 +438,17 @@ def publish_latest(database, confdir, mount, *, objects=None, segmented=None, fl
             if row["local"] in existing:
                 by_hash[row["hash"]] = row["local"]
         heads, added = list(search_members(rows)), set()
-        for row in heads:
+        # A revised title or transcript can remove terms from the current
+        # view. Keep each retained revision addressable by its original pin.
+        current = {(row["path"], row["hash"]) for row in heads}
+        historical = {}
+        for row in rows:
+            key = row["path"], row["hash"]
+            if (key not in current and searchable(row) and "/codex-projection/" in row["member"]
+                    and not row["member"].endswith("/transcript.md")):
+                historical[key] = row
+        indexed = [*heads, *historical.values()]
+        for row in indexed:
             checksum = row["hash"]
             if checksum not in by_hash:
                 by_hash[checksum] = index_input(mount, row, objects, fresh=fresh)
@@ -380,17 +457,18 @@ def publish_latest(database, confdir, mount, *, objects=None, segmented=None, fl
             raise ValueError("Refusing to empty a populated session index")
         active, repacked = {}, set()
         if segmented:
-            active, survivors = partition_segments(previous, {by_hash[row["hash"]] for row in heads})
+            active, survivors = partition_segments(previous, {by_hash[row["hash"]] for row in indexed})
             # A restore can move the archive. Resolve every survivor through its
             # receipt again instead of opening an old absolute URL from Recoll.
-            for row in heads:
+            for row in indexed:
                 pin = row["hash"]
                 if by_hash[pin] in survivors:
                     survivors.remove(by_hash[pin])
                     by_hash[pin] = index_input(mount, row, objects)
                     repacked.add(by_hash[pin])
         selected = [(r["path"], r["hash"], r["bytes"], by_hash[r["hash"]]) for r in heads]
-        wanted = {r[3] for r in selected}
+        revisions = [(r["path"], r["hash"], r["bytes"], by_hash[r["hash"]]) for r in historical.values()]
+        wanted = {r[3] for r in selected + revisions}
         added_bytes = sum(Path(path).stat().st_size for path in added)
         if segmented:
             if not base:
@@ -401,7 +479,13 @@ def publish_latest(database, confdir, mount, *, objects=None, segmented=None, fl
             actual = recoll_files(confdir)
             if wanted - actual:
                 raise ValueError("Recoll skipped a latest text member")
-        unchanged = (segmented and previous == active and not added and not repacked
+        unchanged = (segmented and db.execute("SELECT 1 FROM sqlite_master WHERE name='session_fields'").fetchone()
+                     and db.execute("SELECT 1 FROM sqlite_master WHERE name='search_versions'").fetchone()
+                     and db.execute("SELECT 1 FROM sqlite_master WHERE name='turn_settings'").fetchone()
+                     and db.execute("SELECT 1 FROM sqlite_master WHERE name='session_objects'").fetchone()
+                     and db.execute("SELECT count(*) FROM session_objects").fetchone()[0] == len(rows)
+                     and set(revisions) == set(map(tuple, db.execute("SELECT * FROM search_versions")))
+                     and previous == active and not added and not repacked
                      and set(selected) == {tuple(row) for row in db.execute(
                          "SELECT path,hash,bytes,local FROM search_files")})
         if not unchanged:
@@ -413,8 +497,20 @@ def publish_latest(database, confdir, mount, *, objects=None, segmented=None, fl
                 db.execute("DELETE FROM search_segments")
                 db.executemany("INSERT INTO search_segments VALUES(?,?)",
                                ((key, path) for key in sorted(active) for path in sorted(active[key])))
-            db.execute("DELETE FROM search_files")
-            db.executemany("INSERT INTO search_files VALUES(?,?,?,?)", selected)
+            db.execute("CREATE TEMP TABLE incoming(path TEXT PRIMARY KEY, hash TEXT, bytes INTEGER, local TEXT)")
+            db.executemany("INSERT INTO incoming VALUES(?,?,?,?)", selected)
+            db.execute("""DELETE FROM search_files WHERE NOT EXISTS (
+                SELECT 1 FROM incoming i WHERE i.path=search_files.path AND i.hash=search_files.hash
+                    AND i.local=search_files.local AND i.bytes=search_files.bytes)""")
+            db.execute("INSERT OR IGNORE INTO search_files SELECT * FROM incoming")
+            db.execute("""CREATE TABLE IF NOT EXISTS search_versions(
+                path TEXT, hash TEXT, bytes INTEGER, local TEXT, PRIMARY KEY(path,hash))""")
+            db.execute("CREATE INDEX IF NOT EXISTS version_location ON search_versions(local)")
+            db.execute("DELETE FROM search_versions")
+            db.executemany("INSERT INTO search_versions VALUES(?,?,?,?)", revisions)
+            from thread_purge import index_owners
+            index_owners(db, rows, by_hash)
+            publish_fields(db, heads, by_hash)
             db.executemany("UPDATE files SET local=? WHERE hash=? AND local<>?",
                            [(loc, h, loc) for h, loc in by_hash.items() if loc in added or loc in repacked])
             db.commit()
@@ -424,7 +520,7 @@ def publish_latest(database, confdir, mount, *, objects=None, segmented=None, fl
         pruning = edit_index(confdir, ["-e"], purge)
         if not segmented and recoll_files(confdir) != wanted:
             raise ValueError("Physical Recoll inventory differs from the latest text members")
-        return {"members": len(selected), "indexed_locations": len(wanted),
+        return {"members": len(selected), "revisions": len(revisions), "indexed_locations": len(wanted),
                 "added_locations": len(added), "added_bytes": added_bytes,
                 "purged_locations": len(purge), "segments": len(active),
                 "hidden_base_locations": len(base - wanted) if segmented else 0,

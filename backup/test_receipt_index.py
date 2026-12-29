@@ -294,8 +294,8 @@ class ReceiptIndexTests(unittest.TestCase):
                           member="/native/rollout.jsonl", bytes=100, stamp=stamp, snapshot=stamp)
             old = dict(rows[0], stamp="0", snapshot="0")
             self.assertCountEqual(select_latest([old, *rows, native]), [native, *rows])
-            self.assertEqual(list(search_members([old, *rows, native])), [native])
-            self.assertEqual(list(search_members([native, *rows])), [native])
+            self.assertCountEqual(search_members([old, *rows, native]), [rows[0], native])
+            self.assertCountEqual(search_members([native, *rows]), [native, rows[0]])
             self.assertEqual(list(search_members(rows)), [rows[0]])
 
     def test_native_transcript_supersedes_newer_prompt_projection(self):

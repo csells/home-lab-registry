@@ -10,6 +10,7 @@ from pathlib import Path
 
 from archive_index import HEX, REPO
 from browse import CONFIG, absolute, complete, restic
+from exporters.purge_receipt import receipt
 
 
 @contextmanager
@@ -38,7 +39,16 @@ def deliver(config):
     with source(config, "snapshots", "--json", "--tag", "archive-verified:" + REPO) as stream:
         markers = json.load(stream) or []
     if not markers:
-        raise ValueError("No verified Drive receipts")
+        # A purge can replace every capture, including the last one delivered.
+        # Require proof on both the receiver and the encrypted repository.
+        staging = Path(root).parent
+        current = (staging / "committed-snapshot").read_text().strip()
+        proof = receipt(staging, current)
+        if not proof or proof["marker"] not in known:
+            raise ValueError("No verified Drive receipts")
+        with source(config, "cat", "snapshot", current) as stream:
+            if "purge-origin:" + proof["original"] not in json.load(stream).get("tags", []):
+                raise ValueError("Missing delivered capture replacement")
     for entry in sorted(markers, key=lambda item: datetime.fromisoformat(item["time"])):
         mid = entry["id"]
         if datetime.fromisoformat(entry["time"]) <= since or mid in known:

@@ -140,9 +140,11 @@ removal apply CASE
 It checks everything again and refuses if anything differs from the approved
 list. Repeat the same command after an interruption. If the backups are
 `queued` or `retry`, physical erasure is pending. The controller timer continues
-the job. Use the same case to retrieve its result. If the backups are
-`awaiting delivery` or `awaiting clean capture`, check again after the next
-scheduled capture and delivery. A partial result lists unresolved backups.
+the job. Use the same case to retrieve its result. For `awaiting delivery`,
+check the existing delivery and receipt. The worker can replace a delivered
+raw capture without another backup. For `awaiting clean capture`, check
+the controller version and capture layout. Older workers and unsupported
+layouts need the next clean capture. A partial result lists unresolved backups.
 Keep each review separate even when the worker shares a pass across cases.
 
 Codex keeps deleted text in unused space in its databases. The tool rewrites them,

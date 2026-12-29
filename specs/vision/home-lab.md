@@ -46,6 +46,10 @@ with an owner and a next check rather than an unexplained permanent warning.
 
 ## Access, privacy and recovery
 
+The [agentic session backup vision](agentic-session-backup.md) covers incremental
+conversation capture across the lab, searchable metadata and owner-confirmed
+permanent removal.
+
 People can review work and operate the lab remotely through authenticated access. Configured shared sign-in handles human access, while scoped machine credentials support unattended agents and LAN administration. Recovery remains possible when a normal service, registry or host is unavailable.
 
 Stable network identity, verified endpoint resolution and known host identities prevent a DHCP change from becoming an unrelated project's access failure. Source, runtime secrets, user data, configuration backups and task evidence each have a deliberate home. Source control does not replace secret storage or encrypted recovery backups.

@@ -5,6 +5,7 @@ import argparse
 from contextlib import closing, contextmanager
 from dataclasses import dataclass
 from fnmatch import fnmatchcase
+import gzip
 import hashlib
 import json
 import os
@@ -327,7 +328,7 @@ def sqlite_source_copy(source: Path, scratch: Path | None = None, *, reserve=0):
 
 
 def capture(root: Path, output: Path, rules: dict, previous: dict | None = None, *,
-            prior_retention=None, retry=(), prior_mac=None) -> dict:
+            prior_retention=None, retry=(), prior_mac=None, prior_coverage=None) -> dict:
     mac = rules.get("mac_conversations", False)
     reserve = rules.get("minimum_free_bytes", 1024**3 if mac else 0)
     if mac and rules.get("goose_databases"):
@@ -389,6 +390,12 @@ def capture(root: Path, output: Path, rules: dict, previous: dict | None = None,
         required.difference_update({t3, *(Path(f"{t3}{suffix}") for suffix in ("-wal", "-shm", "-journal"))})
         if any(path.is_relative_to("t3-code/threads") for path in required):
             raise ValueError("T3 generated paths overlap native inputs")
+    sessions = None
+    if "codex_sessions" in rules:
+        import codex_sessions
+        if projection is not None:
+            raise ValueError("Choose either session-only or raw Codex history")
+        sessions = codex_sessions.select(root, rules, required, databases)
     groups = {
         db: {Path(f"{db}{suffix}") for suffix in ("-wal", "-journal")}
         for db in databases
@@ -414,6 +421,9 @@ def capture(root: Path, output: Path, rules: dict, previous: dict | None = None,
             # receiver may hold no posting for any other stream.
             force |= (scoped_identity(str(rel), "id") != "id"
                       or not str(rel).startswith((".codex/", ".claude/")))
+        if sessions and rel in normal and codex_sessions.rollout(
+                root, output, rel, manifest, previous, prior_coverage or {}, reserve, force, replay):
+            continue
         files, revisions, deferred = capture_group(root, output, {rel}, groups.get(rel, set()), previous, clone,
                                                   force=force, reserve=reserve)
         if deferred:
@@ -463,20 +473,30 @@ def capture(root: Path, output: Path, rules: dict, previous: dict | None = None,
         manifest.setdefault("conversation_folders", {}).update(folders)
         if not mac:
             manifest["coverage"][db.as_posix()] = count
+    if sessions:
+        prior = {name: pin for name, pin in prior_projection.items() if name not in replay}
+        projected = codex_sessions.capture(root, output, sessions, prior, prior_coverage or {}, reserve)
+        manifest["files"].extend(projected["files"])
+        manifest["revisions"].update(projected["revisions"])
+        coverage.update(projected["coverage"])
     if mac:
         active = {p["root"] for p in coverage["agent_profiles"] if p["status"] == "readable"}
         report["profiles"] = sorted(active)
         matchers = session_tree.matchers({}, "native")
         report["unclassified"] = []
         report["streams"] = []
-        report["members"] = sorted(name for name in manifest["revisions"] if name.startswith("goose/sessions/"))
+        report["members"] = sorted(name for name in manifest["revisions"] if name.startswith("goose/sessions/")
+                                   or name.startswith("codex-projection/") and "/streams/" in name)
         report["streams"].extend(name for name in report["members"] if name.endswith(".jsonl"))
+        classified = set()
+        if sessions:
+            report["members"].extend(sorted(projected["revisions"]))
+            classified.update(map(str, sessions[1]))
         changed = {entry["path"] for entry in manifest["files"]}
         # An unchanged legacy selector may have never been indexed. Include
         # all ordinary files, except the separately verified recorder spool.
         spool = rules.get("native_retention_spool")
         matched.update(path for path in normal if not spool or not path.is_relative_to(spool))
-        classified = set()
         # On a busy input capture_group returns the previous digest. It
         # proves neither delivery nor a census, especially during migration.
         # Drop any cached census until a retry actually sends the bytes.
@@ -585,6 +605,8 @@ def capture(root: Path, output: Path, rules: dict, previous: dict | None = None,
             manifest["coverage"]["codex-projection"] = sum(
                 Path(file).name == "projection.jsonl" for file in prior_projection
             )
+    if sessions:
+        coverage["codex_inventory"] = codex_inventory(manifest["revisions"])
     if manifest["deferred"]:
         print(f"Deferred {len(manifest['deferred'])} changing native inputs for retry", file=sys.stderr)
     return manifest
@@ -724,6 +746,11 @@ def require_space(directory, reserve, additional=0):
         raise ValueError("Archive write would breach the free-space reserve")
 
 
+def codex_inventory(pins):
+    return hashlib.sha256(json.dumps(sorted((name, pin) for name, pin in pins.items()
+                                           if name.startswith("codex-projection/"))).encode()).hexdigest()
+
+
 def verify(root: Path, *, scratch: Path | None = None, reserve=0) -> None:
     if (root / "manifest.json").is_symlink():
         raise ValueError("The manifest must be a regular file")
@@ -738,6 +765,18 @@ def verify(root: Path, *, scratch: Path | None = None, reserve=0) -> None:
         if "revisions" in manifest and manifest["revisions"].get(path.as_posix()) != entry["sha256"]:
             raise ValueError("Manifest revision differs from the file digest")
         entries[path] = entry
+    coverage = manifest.get("coverage", {})
+    if "codex_fingerprints" in coverage:
+        pins = manifest["revisions"]
+        if "codex_inventory" in coverage and codex_inventory(pins) != coverage["codex_inventory"]:
+            raise ValueError("Codex inventory differs from producer checkpoint")
+        fingerprints = coverage["codex_fingerprints"]
+        projections = {name for name in pins if name.startswith("codex-projection/")
+                       and name.endswith("/projection.jsonl")}
+        if (manifest["sqlite_databases"] or projections != fingerprints.keys()
+                or len(projections) != coverage["codex-projection"]
+                or any(str(Path(name).with_name("transcript.md")) not in pins for name in projections)):
+            raise ValueError("Inconsistent Codex session inventory")
     for entry, folder in manifest.get("conversation_folders", {}).items():
         if relative_path(entry) not in entries or relative_path(entry).parent != relative_path(folder):
             raise ValueError("Invalid indexed conversation folder")
@@ -854,17 +893,24 @@ def main() -> int:
     rules = json.loads(args.config.read_bytes()) if args.config else {
         "files": [str(path) for path in args.file], "sqlite": [str(path) for path in args.sqlite],
     }
+    delta = False
     previous = None
-    prior_retention = prior_mac = None
+    prior_retention = prior_mac = prior_coverage = None
     retry = set()
     if args.since is not None:
-        checkpoint = json.load(sys.stdin) if args.since == Path("-") else json.loads(args.since.read_bytes())
+        if args.since == Path("-") and "codex_sessions" in rules and sys.stdin.buffer.peek(2)[:2] == b"\x1f\x8b":
+            with gzip.GzipFile(fileobj=sys.stdin.buffer, mode="rb") as stream:
+                checkpoint = json.load(stream)
+        else:
+            checkpoint = json.load(sys.stdin) if args.since == Path("-") else json.loads(args.since.read_bytes())
         if checkpoint.get("schema") != 1 or not isinstance(checkpoint.get("revisions"), dict):
             raise ValueError("Expected a previous capture manifest with revision digests")
+        delta = checkpoint.pop("accept_session_delta", False) is True and "codex_sessions" in rules
         previous = checkpoint["revisions"]
         retry = set(checkpoint.get("deferred", []))
-        prior_mac = checkpoint.get("coverage", {}).get("mac_conversations")
-        prior_retention = checkpoint.get("coverage", {}).get("native_retention")
+        prior_coverage = checkpoint.get("coverage", {})
+        prior_mac = prior_coverage.get("mac_conversations")
+        prior_retention = prior_coverage.get("native_retention")
     root = args.root.resolve(strict=True)
     with tempfile.TemporaryDirectory() as directory:
         output = Path(directory).resolve()
@@ -872,8 +918,19 @@ def main() -> int:
         if rules.get("mac_conversations") and not reserve:
             raise ValueError("A positive producer reserve is required")
         require_space(output, reserve)
-        manifest = capture(root, output, rules, previous, prior_retention=prior_retention, retry=retry, prior_mac=prior_mac)
+        io_stats = Path("/proc/self/io")
+        def rchar():
+            if sys.platform != "linux" or not io_stats.exists():
+                return None
+            return int(io_stats.read_text().splitlines()[0].split()[1])
+        start = rchar() if delta else None
+        manifest = capture(root, output, rules, previous, prior_retention=prior_retention, retry=retry,
+                           prior_mac=prior_mac, prior_coverage=prior_coverage)
         require_space(output, reserve)
+        if delta:
+            import session_delta
+            manifest = session_delta.encode(manifest, checkpoint)
+            manifest["session_delta"]["read_chars"] = rchar() - start if start is not None else None
         (output / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
         with tarfile.open(fileobj=sys.stdout.buffer, mode="w|") as archive:
             for entry in manifest["files"]:

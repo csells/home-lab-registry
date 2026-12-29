@@ -150,11 +150,17 @@ def recorded_links(rows, objects):
     for _, path, member, pin, _ in rows:
         owner, leaf = identity(path), Path(member).name
         if (not owner or location(member) or leaf == "projection.jsonl" or owner[0].endswith("-view")
-                or leaf != "thread.json" and not leaf.endswith(".jsonl")):
+                or leaf not in ("thread.json", "metadata.json") and not leaf.endswith(".jsonl")):
             continue
-        if (pin, leaf) not in checked:
-            checked[pin, leaf] = session_links.links(object_file(objects, pin), leaf)
-            found += checked[pin, leaf]
+        if leaf == "metadata.json" and (owner[0] != "codex" or
+                Path(member).parts[-3:] != ("codex-projection", owner[1], leaf)):
+            continue
+        if (pin, leaf, owner) not in checked:
+            checked[pin, leaf, owner] = session_links.links(object_file(objects, pin), leaf)
+            if leaf == "metadata.json" and any(row["child"] != ":".join(owner)
+                                               for row in checked[pin, leaf, owner]):
+                raise ValueError("Codex lineage has the wrong owner")
+            found += checked[pin, leaf, owner]
     return found
 
 
@@ -188,9 +194,65 @@ def remapped(member, histories):
                                prompts["path"].lstrip("/")))
 
 
-def plan(db, library, root, sessions, kept=(), observations=()):
+def index_owners(db, rows, by_hash):
+    """Bind every retained observation to its session, including superseded pins."""
+    db.execute("""CREATE TABLE IF NOT EXISTS session_objects(
+        path TEXT, member TEXT, hash TEXT, snapshot TEXT, owner TEXT, links TEXT,
+        PRIMARY KEY(path,snapshot,member)) WITHOUT ROWID""")
+    db.execute("CREATE INDEX IF NOT EXISTS by_owner ON session_objects(owner,hash)")
+    db.execute("CREATE INDEX IF NOT EXISTS shared_object ON session_objects(hash,owner)")
+    db.execute("""CREATE TRIGGER IF NOT EXISTS remove_owner AFTER DELETE ON files BEGIN
+        DELETE FROM session_objects WHERE path=OLD.path AND snapshot=OLD.snapshot AND member=OLD.member;
+        END""")
+    db.execute("""CREATE TRIGGER IF NOT EXISTS invalidate_owner AFTER UPDATE OF path,member,hash,snapshot ON files BEGIN
+        DELETE FROM session_objects WHERE path=OLD.path AND snapshot=OLD.snapshot AND member=OLD.member;
+        END""")
+    # Retained exports can have more than one pin for a member. Cache evidence
+    # only for self-contained Codex exports with a verifiable owner.
+    for row in rows:
+        path, member, pin, sid = (row[k] for k in ("path", "member", "hash", "snapshot"))
+        if db.execute("SELECT 1 FROM session_objects WHERE path=? AND snapshot=? AND member=? AND hash=?",
+                      (path, sid, member, pin)).fetchone():
+            continue
+        owner = identity(path)
+        links = None
+        if owner and owner[0] == "codex" and f"/codex-projection/{owner[1]}/" in member:
+            leaf = Path(member).name
+            if leaf in ("projection.jsonl", "transcript.md"):
+                links = []
+            elif pin in by_hash and (leaf == "metadata.json" or leaf.endswith(".jsonl")):
+                source = Path(by_hash[pin])
+                if leaf.endswith(".jsonl") and declared_identity(source) not in (None, owner):
+                    raise ValueError("Exported stream disagrees with its session")
+                links = session_links.links(source, leaf)
+                if any(link["child"] != ":".join(owner) for link in links):
+                    raise ValueError("Exported relationship disagrees with its session")
+        db.execute("INSERT INTO session_objects VALUES(?,?,?,?,?,?)",
+                   (path, member, pin, sid, ":".join(owner) if owner else None,
+                    json.dumps(links, sort_keys=True) if links is not None else None))
+
+
+def indexed_scope(db, targets):
+    """Use precomputed evidence only when the entire library is covered."""
+    if not db.execute("SELECT 1 FROM sqlite_master WHERE name='session_objects'").fetchone():
+        return None
+    if db.execute("""SELECT 1 FROM files f LEFT JOIN session_objects s USING(path,member,hash,snapshot)
+                     WHERE s.links IS NULL OR s.owner IS NULL LIMIT 1""").fetchone():
+        return None
+    if db.execute("SELECT count(*) FROM files").fetchone()[0] != db.execute(
+            "SELECT count(*) FROM session_objects").fetchone()[0]:
+        return None
+    links = [link for raw, in db.execute("SELECT DISTINCT links FROM session_objects WHERE links<>'[]'")
+             for link in json.loads(raw)]
+    rows = []
+    for owner in sorted(targets):
+        rows.extend(db.execute("""SELECT f.rowid,s.path,s.member,s.hash,s.snapshot FROM session_objects s
+            JOIN files f USING(path,snapshot,member,hash) WHERE s.owner=?""", (":".join(owner),)))
+    return rows, links
+
+
+def plan(db, library, root, sessions, kept=(), observations=(), *, include_history=False):
     """Resolve an approved list to exact rows. Report whatever it leaves out, and add nothing."""
-    rows = list(db.execute("SELECT rowid,path,member,hash,snapshot FROM files ORDER BY path,member,snapshot"))
     objects = library / "objects"
     listed = {purge_filter.session(value) for value in sessions}
     spared = {purge_filter.session(value) for value in kept}
@@ -200,7 +262,12 @@ def plan(db, library, root, sessions, kept=(), observations=()):
     # A few old Pi files use the BB thread ID as their own.
     targets = listed | {("pi", name) for _, name in threads}
 
-    links = recorded_links(rows, objects)
+    indexed = indexed_scope(db, targets) if not observations else None
+    if indexed is None:
+        rows = list(db.execute("SELECT rowid,path,member,hash,snapshot FROM files ORDER BY path,member,snapshot"))
+        links = recorded_links(rows, objects)
+    else:
+        rows, links = indexed
     names = [":".join(target) for target in listed]
     fixed = [row for row in links if row["evidence"] != "launch-environment"]
     inseparable = session_links.below(fixed, *names) & {":".join(target) for target in spared}
@@ -209,8 +276,9 @@ def plan(db, library, root, sessions, kept=(), observations=()):
     related = session_links.below(links, *names, stop=[":".join(target) for target in spared])
     ran = provider_sessions(rows, objects, threads)
     known = targets | spared
+    extra = aliases(rows, objects, targets | ran) if indexed is None else set()
     missing = ({name for name in related if tuple(name.split(":", 1)) not in known}
-               | {":".join(target) for target in (ran | aliases(rows, objects, targets | ran)) - known})
+               | {":".join(target) for target in (ran | extra) - known})
     if missing:
         raise Incomplete(missing)
     recorded = recorded_sessions(rows, objects, threads)
@@ -236,7 +304,7 @@ def plan(db, library, root, sessions, kept=(), observations=()):
         raise ValueError("List a BB thread as a session and not by file")
     removed = owned + renderings + copies
     gone = {row[0] for row in removed}
-    if not removed:
+    if not removed and not include_history:
         raise LookupError("Nothing in the archive belongs to this list")
     staying = {}
     for row in rows:
@@ -251,6 +319,10 @@ def plan(db, library, root, sessions, kept=(), observations=()):
         if kept is not None:
             histories[pin] = hashlib.sha256(kept).hexdigest()
     survivors = {row[3] for row in rows if row[0] not in gone}
+    if indexed is not None:
+        survivors.update(pin for pin in {r[3] for r in removed}
+                         if any(tuple(owner.split(":", 1)) not in targets for owner, in db.execute(
+                             "SELECT owner FROM session_objects WHERE hash=?", (pin,))))
     if not any(path not in {row[1] for row in removed} for path, in db.execute("SELECT path FROM search_files")):
         raise ValueError("Cannot remove the final searchable session")
     tokens = sessions | {observation_token(row[2], row[3]) for row in removed} | {source_token(p) for p in histories}
@@ -329,6 +401,11 @@ def discard(db, job, mount):
                 db.execute("UPDATE files SET local=? WHERE rowid=?", (str(mount / sid / member.lstrip("/")), rowid))
         db.execute("""DELETE FROM search_files WHERE NOT EXISTS (SELECT 1 FROM files
                       WHERE files.path=search_files.path AND files.hash=search_files.hash)""")
+        if db.execute("SELECT 1 FROM sqlite_master WHERE name='search_versions'").fetchone():
+            db.execute("""DELETE FROM search_versions WHERE NOT EXISTS (SELECT 1 FROM files
+                          WHERE files.path=search_versions.path AND files.hash=search_versions.hash)""")
+        if db.execute("SELECT 1 FROM sqlite_master WHERE name='turn_terms'").fetchone():
+            db.execute("INSERT INTO turn_terms(turn_terms) VALUES('optimize')")
         after = list(db.execute(query))
         if Counter(after) != expected or any(excluded(tokens, *row[:3]) for row in after):
             raise ValueError("The purge would change an unrelated observation")
@@ -405,6 +482,8 @@ def stat_of(path):
 
 def require_removable(library, work, job):
     """Account for every hard link before the first change, so cleanup cannot stop halfway."""
+    if not job["pins"]:
+        return
     names = Counter()
     pins = {(info.st_dev, info.st_ino): info.st_nlink for pin in job["pins"]
             if (info := stat_of(library / "objects" / pin))}
@@ -472,6 +551,12 @@ def finish(work, library, db, job, config):
     from local_archive import publish
     from receive_search_receipt import save, require_populated_index
 
+    if not job["rows"] and not job["scope"]["histories"]:
+        # An approved live-only or history-only case still needs durable
+        # exclusions and a receiver-authenticated digest for encrypted review.
+        discard(db, job, work / "mount")
+        pending(work).unlink()
+        return summary(job, "purged")
     index_maintenance.cleanup(work / "config")
     rewrite_histories(library, job)
     discard(db, job, work / "mount")
@@ -531,7 +616,7 @@ def purge(config, request):
                     recover_exchange(work, library)
                 try:
                     job = plan(db, library, request["root"], request["sessions"], request.get("kept", ()),
-                               request.get("observations", ()))
+                               request.get("observations", ()), include_history=request.get("include_history") is True)
                 except Incomplete as gap:
                     if apply:
                         raise

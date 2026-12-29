@@ -1,8 +1,8 @@
 # Current home-lab architecture
 
-Reconciled 2026-12-28 UTC against main, platform release `68790f1c`
-and the production archive release `f77cbe0`. The archive reader and
-controller have their own deployment lifecycle.
+The platform release record covers `68790f1c`. The [archive](#agent-conversation-archive)
+has a separate release cycle. Its December 28, 2026 review distinguishes
+the installed services from the incremental export candidate.
 Use the registry for current inventory, access and operational evidence.
 
 The [vision](../vision/home-lab.md) describes intended outcomes. The
@@ -554,26 +554,45 @@ flags a daily attempt left unfinished before receipt creation. The
 incidents and groups newly active categories into one message. Controller checkpoint commands
 check the local writer's registry service before exposing a generation.
 
-Permanent removal of a session has been installed in production since December
-28, 2026. The first production removal reached the library. Recovery after
-encrypted cleanup has been verified on staging. An agent investigates with
-a [case tool](../../backup/removal_case.py),
-the owner approves one exact list in BB, and fixed code deletes it. One set of
-[ownership rules](../../backup/exporters/purge_filter.py) serves the collector,
-the receiver, the backup controller and the source machine. The collector and
-later checkpoints see only hashed session IDs. The
-[library step](../../backup/thread_purge.py) refuses a list that leaves out
-anything the archive records. The [backup step](../../backup/purge_history.py)
-installs exclusions and queues each verified digest. A
-[worker](../plans/0019-background-archive-removal.md) checks the current
-capture first and reuses verified scans of immutable snapshots. It takes
-the delivery and capture locks to revalidate the plan before writing
-replacements. It replaces affected captures and forgets the originals only after every other file
-resolves without them. Backups in earlier layouts go through the
-[same proof](../../backup/older_backups.py), file by file. The [source step](../../backup/purge_sources.py) handles
-provider files on the Mac. The tool reports `complete` only when nothing remains
-and nothing was left unsearched. [Plan 0018](../plans/0018-session-lineage-and-guided-removal.md#part-3-an-agent-investigates-a-fixed-tool-deletes)
-holds the evidence and limits.
+### Confirmed removal
+
+The [December 28 rollout](../research/2026-12-28-archive-qualification.md#lineage-and-guided-removal)
+introduced guided removal in `4c9ab1c`. The [rejected design](../plans/archive/0017-thread-purge.md)
+missed children and could erase a kept session's only full copy. A path
+can be reused and identical bytes can have more than one owner.
+
+[Recorded links](../../backup/exporters/session_links.py) distinguish children,
+forks and continuations. The [launch recorder](../../backup/exporters/retain_native.py)
+helps where installed. Inherited IDs can outlive a parent. The investigator
+reviews those leads and records uncertainty. The [case tool](../../backup/removal_case.py)
+checks the owner, review thread and exact list, rechecks the evidence before
+starting and journals completed steps. The [source](../../backup/purge_sources.py)
+and [library](../../backup/thread_purge.py) use reviewed identities. The
+[library checks](../../backup/test_purge_ownership.py) cover shared objects,
+aliases, forks and survival of unrelated files. The [case tests](../../backup/test_removal_case.py)
+exercise stale scope, refused commands and resumption. A case stays open
+while a location is unchecked or encrypted removal is unverified.
+
+The synchronous scan held both writer locks for hours. Release `947cdd1`
+moved [history work](../../backup/purge_history.py) to a queue after the
+library step. Submission verifies the receiver's digest and installs
+exclusions. Duplicate requests for the same approved scope return stored
+state. One worker owns the pass. It checks the current capture first,
+reuses verified scans and takes delivery then preparation locks to revalidate
+before replacement. A changed baseline can require another pass. A stored
+result can still describe the preceding pass while the worker is running.
+
+The [rollover release](../research/2026-12-28-archive-qualification.md#controller-releases)
+can replace an already delivered raw capture. An undelivered one waits.
+The worker checks the filtered tree and encrypted readback, preserves
+capture time and [delivery identity](../../backup/exporters/purge_receipt.py)
+and switches the incremental checkpoint before retiring the original.
+It checks that previously resolvable survivors remain recoverable, including
+[older layouts](../../backup/older_backups.py). The [batch and rollover drills](../../backup/qualify_thread_purge.py)
+exercise interruption and replay. Live large-snapshot cleanup remains
+unverified. The deployed worker exhausted memory during discovery.
+
+### Search and maintenance
 
 The [index writer](../../backup/latest_search.py) now builds
 separate Recoll indexes for changed inputs. One SQLite transaction switches
@@ -588,10 +607,10 @@ The [replay test](../../backup/test_segmented_index.py) checks that
 public pins through consolidation. A larger flush setting applies only
 to new segments in the installed staging writer. The [longer replay](../research/2026-12-12-local-archive.md#successive-updates-and-consolidation)
 measured repeated repacking and changes in top-ten order on subsets of
-real local captures. On permanent storage each daily update since cutover
+real local captures. On permanent storage the measured December 14–23 updates
 wrote 60 to 348 GB of index for 3 to 9 GB of input, and the index volume
 grew from 11.6 to 46.6 GiB used in eleven days
-([observations](../plans/0013-local-agent-archive.md#production-observations-through-december-25)).
+([observations](../research/2026-12-28-archive-qualification.md#production-observations-through-december-25)).
 Ranking at full size remains unverified.
 
 Since December 25 release `5863f6d` passes native files through a
@@ -602,8 +621,8 @@ segment before publishing it and adds an operator `--rebuild`. One rebuild
 took the index from 37.5 to 8.1 GB
 ([evidence](../research/2026-12-25-archive-index-growth.md#production)).
 
-Since December 28 release `f77cbe0` runs on all three parts of the pipeline:
-the Mac exporters, the backup controller and the search guest. The
+Release `f77cbe0` introduced Mac coverage checks across the exporters,
+controller and search guest on December 28. The
 [Mac scanner](../../backup/exporters/mac_conversations.py) finds agent profiles
 and Goose stores in custom locations, beside the fixed selection used before.
 A capture reports what it skipped, could not read, did not recognize or no
@@ -611,8 +630,10 @@ longer finds. Reviewed entries stay quiet, and each new gap sends its own
 alert. The [BB event ledger](../../backup/exporters/bb_event_ledger.py) compares
 only what BB never rewrites. The [receiver](../../backup/receive_search_receipt.py)
 matches an earlier import by machine, session, file name and digest.
-[Plan 0016](../plans/0016-mac-conversation-coverage.md) holds the rehearsal and
-production evidence.
+The [Mac rehearsal](../research/2026-12-28-archive-qualification.md#mac-coverage-rollout)
+checked a custom Goose store. The entire folder transferred again on a
+change. A source retirement also showed why both ends must agree on
+expected sources. [Plan 0016](../plans/0016-mac-conversation-coverage.md) tracks the remaining gaps.
 
 The Drive receiver and experimental direct writer publish the latest pins before
 [automatic maintenance](../../backup/index_maintenance.py).
@@ -701,7 +722,40 @@ exercise these checks.
 
 In the earlier CASS qualification on the permanent volume, both generations returned the historical search
 result. After the writer detached, readback verified the pinned catalogs and
-both versions of a changed transcript. The volume is offline. The archive uses Recoll/Xapian as its sole supported index for dashboard and agent searches. The qualification volume is independent of daily capture, search and recovery.
+both versions of a changed transcript. The volume is offline. Production uses Recoll/Xapian for dashboard and agent searches. The qualification volume is independent of daily capture, search and recovery.
+
+### Incremental session exports in staging
+
+The owner chose a [searchable session archive](../vision/agentic-session-backup.md)
+on December 28. The [first review](../research/2026-12-28-agentic-session-backup-review.md)
+found that shared databases dominated one capture and a consistent manifest
+could still omit a rename. The revised [Codex pilot](../research/2026-12-28-archive-qualification.md#session-archive-qualification-december-28)
+checks [native evidence](../../backup/codex_source_check.py) independently.
+The [qualifier](../../backup/qualify_codex_sessions.py) rejects mixed inputs.
+The following results apply only to the isolated pilot.
+
+- [Capture](../../backup/exporters/codex_sessions.py) reads the three enrolled
+  databases separately and splits shared histories by session. A changed
+  history can require scanning rows. Rollout appends reuse verified ranges.
+  Rewrites resend from the first changed boundary. The [collector](../../backup/exporters/collect_plan.py)
+  requires explicit fleet accounting for session exports. Optional [delta transport](../../backup/exporters/session_delta.py)
+  verifies both the supplied base and reconstructed manifest. An idle run
+  still sends a compressed checkpoint to the producer.
+- [Publication](../../backup/latest_search.py) adds selected historical Codex
+  revisions, session fields and inverse links to the locator. Recoll handles
+  documents. [SQLite FTS5](../../backup/turn_index.py) indexes current rollout
+  response items and carries turn context across contiguous ranges.
+  [Turn queries](../../backup/archive_index.py) bind text and settings to one
+  item and return an offset within its pinned range. A later context can
+  fill missing settings only if unique for that stream and turn.
+- The removal preview uses indexed ownership only with complete evidence.
+  Mixed libraries can still require opening unrelated files. The candidate
+  bounds [membership caching](../../backup/purge_scan.py) and drains matched
+  streams to finish verification. It rechecks partial batches separately
+  with capped retry delays. The [regressions](../../backup/test_session_exports.py)
+  cover replay, cold rebuild and survivor checks on isolated inputs.
+  Fleet coverage, browser parity and full encrypted erasure remain open
+  under [plan 0020](../plans/0020-incremental-conversation-exports.md).
 
 ## Configuration backup and recovery
 

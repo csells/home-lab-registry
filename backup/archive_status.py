@@ -17,6 +17,22 @@ def legacy_unknowns(head):
     return legacy
 
 
+def session_status(db):
+    """Report measured scope without exposing identities or inferring fleet completeness."""
+    tables = {t for t, in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    if "session_objects" not in tables:
+        return None
+    observations, sessions, unknown, unchecked = db.execute("""
+        SELECT count(*), count(DISTINCT owner), count(*)-count(owner), count(*)-count(links)
+        FROM session_objects""").fetchone()
+    report = dict(observations=observations, sessions=sessions, unassigned=unknown,
+                  uncached_evidence=unchecked, turns=None, events=None)
+    if "turn_events" in tables:
+        report["turns"], report["events"] = db.execute(
+            "SELECT count(DISTINCT turn_id),count(*) FROM turn_events").fetchone()
+    return report
+
+
 def status(work):
     def receipt(name):
         path = work / f"local-{name}.json"
@@ -52,11 +68,13 @@ def status(work):
             head = json.loads(path.read_bytes())
             delivery = dict(snapshot=head["snapshot"], stamp=head["stamp"],
                             unclassified=head["unclassified"], legacy_unclassified=legacy_unknowns(head),
+                            session_delivery=head.get("session_delivery"),
                             maintenance=head.get("maintenance", {}).get("state", "idle"))
         with closing(sqlite3.connect((work / "locations.db").as_uri() + "?mode=ro", uri=True)) as db:
+            db.execute("BEGIN")
             captured = receipt("capture")
             indexed = receipt("index")
-            return dict(indexed_files=db.execute("SELECT count(*) FROM search_files").fetchone()[0],
+            return dict(session_index=session_status(db), indexed_files=db.execute("SELECT count(*) FROM search_files").fetchone()[0],
                         observations=db.execute("SELECT count(*) FROM files").fetchone()[0],
                         logical_paths=db.execute("SELECT count(distinct path) FROM files").fetchone()[0],
                         last_observed=dict(db.execute("""SELECT CASE WHEN EXISTS(

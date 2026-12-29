@@ -10,6 +10,8 @@ def discover(policy):
         raise ValueError("Expected registry list command arguments")
     rows = json.loads(subprocess.check_output(argv, timeout=60))["services"]
     capabilities = set(policy["producer_capabilities"])
+    if policy.get("all_machines"):
+        capabilities.add("machine")
     mappings = policy["producers"]
     result = {}
     seen = set()
@@ -60,3 +62,16 @@ def problems(inventory, captured):
         if row["status"] == "enrolled" and set(row["sources"]) - set(captured):
             findings.append(f"{name} lacks an enrolled source capture")
     return findings
+
+
+def require_fleet(inventory, sources):
+    """Session-only receipts need independent, unambiguous producer coverage."""
+    if not inventory:
+        raise ValueError("Session exports require a registry producer inventory")
+    captured = set(sources)
+    validate_sources(inventory, captured)
+    if problems(inventory, captured):
+        raise ValueError("Unreconciled producer inventory")
+    assigned = [source for row in inventory.values() if row["status"] == "enrolled" for source in row["sources"]]
+    if len(assigned) != len(set(assigned)) or set(assigned) != captured:
+        raise ValueError("Ambiguous producer bindings")

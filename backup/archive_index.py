@@ -17,7 +17,7 @@ HEX = re.compile(r"[0-9a-f]{64}")
 
 
 def register(database, snapshot, manifest, stamp, members, mounted_snapshot, indexed_locations=None, proof="legacy"):
-    """Store file locations and receipt metadata only. Recoll owns all text indexing."""
+    """Register file locations and receipt metadata before publishing search postings."""
     from thread_purge import excluded, exclusions
     if not HEX.fullmatch(snapshot) or not HEX.fullmatch(manifest):
         raise ValueError("Expected full snapshot and manifest digests")
@@ -132,6 +132,124 @@ def search_paths(confdir, text, keys=()):
                     yield (unquote(url.path),)
 
 
+
+def published_locations(db):
+    locations = {r[0] for r in db.execute("SELECT DISTINCT local FROM search_files")}
+    if db.execute("SELECT 1 FROM sqlite_master WHERE name='search_versions'").fetchone():
+        locations.update(r[0] for r in db.execute("SELECT DISTINCT local FROM search_versions"))
+    return locations
+
+
+def session_key(path):
+    """Keep machine and profile identity. Dates and flat/folder layouts can change."""
+    parts = path.strip("/").split("/")
+    if len(parts) < 4:
+        return path
+    machine, provider, _, name, *tail = parts
+    return "/".join((machine, provider, name if tail else Path(name).stem))
+
+
+def conjunction(db, confdir, query, keys, prefix):
+    """Augment simple AND searches. Recoll still owns phrases, OR and field syntax."""
+    words = query.split()
+    if (not 2 <= len(words) <= 15 or any(not w.isalnum() or w.upper() in ("OR", "NOT", "NEAR")
+                                        for w in words) or "AND" in (words[0], words[-1])):
+        return
+    terms = list(dict.fromkeys(w for w in words if w != "AND"))
+    if not 2 <= len(terms) <= 8 or "AND AND" in " ".join(words):
+        return
+    db.execute("CREATE TEMP TABLE term_hits(term INTEGER, local TEXT, PRIMARY KEY(term,local)) WITHOUT ROWID")
+    for index, term in enumerate(terms):
+        db.executemany("INSERT OR IGNORE INTO term_hits VALUES(?,?)",
+                       ((index, local) for local, in search_paths(confdir, term, keys)))
+    # Use paths here. Same bytes at a second location must not inherit a hit.
+    db.execute("""
+        INSERT INTO session_matches(path)
+        WITH hits AS (
+            SELECT session_key(f.path) AS owner, f.path, t.term
+            FROM term_hits t JOIN search_files f USING(local)
+            WHERE substr(f.path,1,length(?))=?
+        ), eligible AS (
+            SELECT owner FROM hits GROUP BY owner HAVING count(DISTINCT term)=?
+            EXCEPT SELECT session_key(f.path) FROM matches JOIN search_files f USING(local)
+                   WHERE substr(f.path,1,length(?))=?
+        )
+        SELECT DISTINCT path FROM hits JOIN eligible USING(owner)
+    """, (prefix, prefix, len(terms), prefix, prefix))
+
+
+def restrict_sessions(db, req, where, args):
+    fields = ("machine", "model_provider", "model", "effort", "reasoning_effort",
+              "parent_thread_id", "child_thread_id", "project_id", "agent_role", "session_id")
+    for field in fields:
+        value = req.get(field)
+        if value is None:
+            continue
+        if not isinstance(value, str) or not 0 < len(value) <= 256 or "\x00" in value:
+            raise BrowseError("Invalid session filter")
+        if field == "machine":
+            where += " AND substr(f.path,2,instr(substr(f.path,2),'/')-1)=?"
+            args.append(value)
+        elif field == "session_id":
+            db.create_function("session_id", 1, lambda p: session_key(p).rsplit("/", 1)[-1], deterministic=True)
+            where += " AND session_id(f.path)=?"
+            args.append(value)
+        else:
+            if not db.execute("SELECT 1 FROM sqlite_master WHERE name='session_fields'").fetchone():
+                raise BrowseError("Publish the metadata index before using session filters")
+            where += " AND session_key(f.path) IN (SELECT owner FROM session_fields WHERE field=? AND value=?)"
+            args.extend(("reasoning_effort" if field == "effort" else field, value))
+    return where
+
+
+def turn_matches(db, req, query, args, where):
+    """Bind all turn predicates and text to the same indexed response item."""
+    if req.get("history") or not db.execute("SELECT 1 FROM sqlite_master WHERE name='turn_terms'").fetchone():
+        raise BrowseError("Turn filters require a current rollout event index")
+    extra = []
+    tests = []
+    for field, column in (("turn_id", "turn_id"), ("turn_model", "model"), ("turn_effort", "effort")):
+        value = req.get(field)
+        if value is not None:
+            if not isinstance(value, str) or not 0 < len(value) <= 256 or "\x00" in value:
+                raise BrowseError("Invalid turn filter")
+            tests.append(f"e.{column}=?")
+            extra.append(value)
+    if query != "mime:*":
+        # Do not pass arbitrary Recoll syntax to a different query language.
+        words = re.findall(r'"[^"]+"|[^\s"]+', query)
+        if (not words or "".join("".join(words).split()) != "".join(query.split())
+                or words[0] == "AND" or words[-1] == "AND" or "AND AND" in " ".join(words)
+                or any(w in ("OR", "NOT", "NEAR") or ":" in w or "*" in w for w in words)):
+            raise BrowseError("Turn search accepts words, quoted phrases and AND")
+        terms = [w.strip('"') for w in words if w != "AND"]
+        if not all(re.search(r"\w", w) for w in terms):
+            raise BrowseError("Empty turn search term")
+        tests.append("e.id IN (SELECT rowid FROM turn_terms WHERE turn_terms MATCH ?)")
+        extra.append(" AND ".join('"' + w + '"' for w in terms))
+    args.extend(extra)
+    # Some native messages precede their context record. Only use a unique
+    # setting for that turn in this stream, never a thread-level default.
+    return f"""WITH settings AS (
+                SELECT DISTINCT r.stream,t.turn_id,t.model,t.effort
+                FROM turn_settings t JOIN turn_ranges r USING(source)
+            ), unambiguous AS (
+                SELECT stream,turn_id,min(model) AS model,min(effort) AS effort FROM settings
+                GROUP BY stream,turn_id HAVING count(*)=1
+            ), resolved AS (
+                SELECT a.id,a.source,a.offset,a.turn_id,coalesce(a.model,u.model) AS model,
+                       coalesce(a.effort,u.effort) AS effort
+                FROM turn_events a JOIN turn_ranges r USING(source)
+                LEFT JOIN unambiguous u ON u.stream=r.stream AND u.turn_id=a.turn_id
+                  AND (a.model IS NULL OR a.model=u.model) AND (a.effort IS NULL OR a.effort=u.effort)
+            )
+            SELECT f.path, f.hash AS pin, f.bytes, 'file' AS kind,
+            substr(f.path,{len(args[0]) + 1}) AS name, e.turn_id, e.offset AS turn_offset,
+            e.model AS turn_model, e.effort AS turn_effort
+            FROM resolved e JOIN search_files f ON f.path=e.source
+            WHERE {where} AND {" AND ".join(tests)}"""
+
+
 def indexed(req, database, reader, confdir=None):
     path = absolute(req.get("path", "/"))
     with closing(
@@ -183,14 +301,35 @@ def indexed(req, database, reader, confdir=None):
             with index_lock(confdir):
                 db.execute("BEGIN")
                 db.execute("CREATE TEMP TABLE matches(ordinal INTEGER PRIMARY KEY, local TEXT UNIQUE)")
-                db.executemany(
-                    "INSERT OR IGNORE INTO matches(local) VALUES(?)", search_paths(confdir, query, segments(db))
-                )
-            # search_files has one row per path. Shared content may have several
-            # paths at the same rank, so break only those ties by path.
-            sql = f"""SELECT f.path, f.hash AS pin, f.bytes, 'file' AS kind,
-                substr(f.path,{len(prefix) + 1}) AS name FROM matches JOIN search_files f USING(local) WHERE {where}"""
-            order = "matches.ordinal, f.path"
+                keys = segments(db)
+                db.create_function("session_key", 1, session_key, deterministic=True)
+                where = restrict_sessions(db, req, where, args)
+                turns = any(req.get(k) is not None for k in ("turn_id", "turn_model", "turn_effort"))
+                if turns:
+                    sql = turn_matches(db, req, query, args, where)
+                    order = "f.path, e.offset"
+                else:
+                    db.executemany("INSERT OR IGNORE INTO matches(local) VALUES(?)", search_paths(confdir, query, keys))
+                    db.execute("CREATE TEMP TABLE session_matches(path TEXT PRIMARY KEY)")
+                    if not req.get("history"):
+                        conjunction(db, confdir, query, keys, prefix)
+            if not turns:
+                sql = f"""WITH ranked AS (
+                    SELECT f.path, matches.ordinal FROM matches JOIN search_files f USING(local)
+                    UNION ALL SELECT path, 9223372036854775807 FROM session_matches
+                ) SELECT f.path, f.hash AS pin, f.bytes, 'file' AS kind,
+                    substr(f.path,{len(prefix) + 1}) AS name FROM ranked JOIN search_files f USING(path) WHERE {where}"""
+                if req.get("history"):
+                    if req["history"] is not True or not db.execute(
+                            "SELECT 1 FROM sqlite_master WHERE name='search_versions'").fetchone():
+                        raise BrowseError("Historical index unavailable")
+                    # Preserve file-level conjunctions for each old revision. Never
+                    # combine a deleted word with text from a different revision.
+                    sql = f"""SELECT f.path, f.hash AS pin, f.bytes, 'file' AS kind,
+                        substr(f.path,{len(prefix) + 1}) AS name FROM (
+                            SELECT * FROM search_files UNION ALL SELECT * FROM search_versions
+                        ) f JOIN matches ranked USING(local) WHERE {where}"""
+                order = "ranked.ordinal, f.path, f.hash"
         elif req["op"] == "collection-list":
             sql = f"""WITH descendants AS (SELECT substr(f.path,{len(prefix) + 1}) AS tail,f.bytes,p.stamp,
                 f.snapshot FROM files f JOIN publications p USING(snapshot) WHERE {where}),

@@ -29,6 +29,7 @@ HERE = Path(__file__).resolve().parent
 sys.path[:0] = [str(HERE), str(HERE / "exporters")]
 
 import collect_plan
+import archive_alert
 import index_maintenance
 import latest_search
 import local_archive
@@ -332,9 +333,9 @@ else:
         return purge_history.erase(self.history, scope, key)
 
     def clean_capture(self, thread):
-        """The first erase installs the collector policy. The next scheduled run is then clean."""
-        waiting = self.erase(thread)
-        assert waiting["encrypted_history"] == "awaiting_clean_capture", waiting
+        """Exercise the scheduled collector racing ahead of the history worker."""
+        scope, key = self.scope(thread)
+        purge_history.install(self.history, scope, key)
         self.collect()
 
     def snapshots(self):
@@ -693,6 +694,10 @@ def part_batch(lab, report):
         request = dict(root="bb:" + thread, apply=scope["digest"])
         requests.append(request)
         assert purge_history.submit(history, request)["encrypted_history"] == "queued"
+        # A positive streaming scan must release its restic lock before
+        # subsequent repository operations require exclusive access.
+        assert purge_history.mentioned(lab.restic, purge_history.committed(history), set(scope["tokens"]))
+        assert not purge_history.run(lab.restic, "list", "locks").strip()
     try:
         purge_history.submit(history, dict(requests[0], apply=requests[1]["apply"]))
         raise AssertionError("The controller accepted another review's digest")
@@ -733,16 +738,9 @@ def part_batch(lab, report):
             inspected.append(sid)
             return original(command, sid)
 
-    start = time.monotonic()
-    with patch.object(purge_history, "files", track):
-        waiting = purge_history.drain(history)
-        assert waiting["encrypted_history"] == "awaiting_clean_capture", waiting["encrypted_history"]
-        assert purge_history.drain(history) is None
-    assert inspected == [purge_history.committed(history)]
-    report.update(preflight_seconds=round(time.monotonic() - start, 2), preflight_listings=len(inspected),
-                  snapshots_before=len(lab.snapshots()), survivors=sum(survivors.values()))
-    lab.collect()
-    lab.check_library(survivors)
+    current = purge_history.committed(history)
+    initial = {s["id"]: s for s in lab.snapshots()}
+    report.update(snapshots_before=len(initial), survivors=sum(survivors.values()))
     real = purge_history.replace_capture
     written = []
 
@@ -751,11 +749,13 @@ def part_batch(lab, report):
         raise Killed()
 
     try:
-        with patch.object(purge_history, "replace_capture", interrupt):
+        with patch.object(purge_history, "replace_capture", interrupt), patch.object(purge_history, "files", track):
             purge_history.drain(history)
-        raise AssertionError("No shared capture was rewritten")
+        raise AssertionError("Worker waited for another capture")
     except Killed:
         assert len(written) == 1
+    assert inspected[0] == current and purge_history.committed(history) == current
+    assert initial.keys() <= {s["id"] for s in lab.snapshots()}
     result = purge_history.drain(history)
     assert result["encrypted_history"] == "purged" and not result["unrecoverable"], result["encrypted_history"]
     assert result["reused"] and result["replaced"] == 2
@@ -765,7 +765,95 @@ def part_batch(lab, report):
     assert purge_history.drain(history) is None
     assert not lab.residue(ids), "Removed session still recoverable"
     lab.restore(result["recovery_checkpoint"])
+    check_rollover(lab, current, initial, survivors)
     report.update(replaced=result["replaced"], reused=result["reused"], restored=True, resumed=True)
+
+
+def check_rollover(lab, current, initial, survivors):
+    from datetime import datetime
+
+    replacement = purge_history.committed(lab.history)
+    snapshots = {s["id"]: s for s in lab.snapshots()}
+    assert current not in snapshots and replacement in snapshots
+    assert restore_drive.replacement_ids(snapshots.values())[current] == replacement
+    assert int(datetime.fromisoformat(initial[current]["time"]).timestamp()) == int(
+        datetime.fromisoformat(snapshots[replacement]["time"]).timestamp())
+    prefix = str(lab.current)
+    assert {prefix + k: v for k, v in purge_history.file_set(lab.current).items()} == purge_history.stored(
+        lab.restic, replacement)
+    with redirect_stdout(sys.stderr):
+        assert collect_plan.read_checkpoint(lab.collector, lab.staging).keys() == {"mac-native", "bb-current"}
+    feed = lab.root / "feed.json"
+    feed.write_text(json.dumps(lab.feed))
+    assert not archive_alert.delivery_problems(feed, lab.staging)
+    lab.check_library(survivors)
+    # Neither an unrelated receipt nor a missing one proves this generation.
+    proof = lab.staging / ("purge-delivery-" + replacement)
+    hidden = proof.with_suffix(".held")
+    proof.rename(hidden)
+    try:
+        assert "index" in archive_alert.delivery_problems(feed, lab.staging)
+        if not any("archive-verified:" + REPO in (s.get("tags") or []) for s in snapshots.values()):
+            try:
+                search_receipt_feed.deliver(lab.feed)
+                raise AssertionError("Missing verification went unnoticed")
+            except ValueError as exc:
+                assert "No verified Drive receipts" in str(exc)
+    finally:
+        hidden.rename(proof)
+    with redirect_stdout(sys.stderr):
+        search_receipt_feed.deliver(lab.feed)
+    lab.check_library(survivors)
+    lab.collect()
+    assert not archive_alert.delivery_problems(feed, lab.staging)
+    lab.check_library(survivors)
+
+
+def part_rollover(lab, report):
+    """Delay delivery, interrupt both sides of the pointer write, then purge again."""
+    lab.live(0)
+    original = lab.collect(deliver=False)
+    first, second = lab.roles["target"], lab.roles["second"]
+    purge_library(lab, first)
+    before = {s["id"] for s in lab.snapshots()}
+    assert lab.erase(first)["encrypted_history"] == "awaiting_delivery"
+    assert {s["id"] for s in lab.snapshots()} == before
+    with redirect_stdout(sys.stderr):
+        search_receipt_feed.deliver(lab.feed)
+    report["late_delivery"] = True
+    survivors = lab.rows()
+    assert any(sid == original for _, _, _, sid in survivors)
+    publish = purge_history.publish_text
+    for switched in (False, True):
+        def stop(path, text):
+            assert path == lab.staging / "committed-snapshot"
+            if switched:
+                publish(path, text)
+            raise Killed()
+        try:
+            with patch.object(purge_history, "publish_text", stop):
+                lab.erase(first)
+            raise AssertionError("Expected a baseline switch")
+        except Killed:
+            assert (purge_history.committed(lab.history) != original) == switched
+            assert before <= {s["id"] for s in lab.snapshots()}
+            assert collect_plan.read_checkpoint(lab.collector, lab.staging)
+    result = lab.erase(first)
+    assert result["encrypted_history"] == "purged" and not result["unrecoverable"]
+    lab.check_library(survivors)
+    report["switch_interruptions"] = 2
+    initial = {s["id"]: s for s in lab.snapshots()}
+    current = purge_history.committed(lab.history)
+    assert original not in initial and current in initial
+    gone, ids = lab.expected("second")
+    assert gone
+    purge_library(lab, second)
+    result = lab.erase(second)
+    assert result["encrypted_history"] == "purged" and not result["unrecoverable"]
+    assert not lab.residue(ids | lab.expected("target")[1])
+    lab.restore(result["recovery_checkpoint"])
+    check_rollover(lab, current, initial, survivors - gone)
+    report.update(repeated=True, restored=True)
 
 
 def main():
@@ -773,7 +861,7 @@ def main():
     parser.add_argument("--bb-source", type=Path, help=argparse.SUPPRESS)
     parser.add_argument("subset", type=Path, nargs="?")
     parser.add_argument("codex", type=Path, nargs="?")
-    parser.add_argument("--part", choices=["batch", "target", "later", "codex", "family", "prompts", "older", "edges"])
+    parser.add_argument("--part", choices=["batch", "rollover", "target", "later", "codex", "family", "prompts", "older", "edges"])
     args = parser.parse_args()
     if args.bb_source:
         return bb_source(args.bb_source)

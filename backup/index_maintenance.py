@@ -11,7 +11,7 @@ import subprocess
 import sys
 import tempfile
 
-from archive_index import FOLDED, extra_indexes, index_lock, segments
+from archive_index import FOLDED, published_locations, extra_indexes, index_lock, segments
 from latest_search import finish_fold, path_list, recoll_files, retire_segments, sync_directory
 
 
@@ -123,7 +123,7 @@ def consolidate(work, publication, reserve, reason):
         indexes = [original, *map(Path, extra_indexes(conf, active))]
         if original.resolve(strict=True) != original or (original / FOLDED).exists():
             raise ValueError("Unexpected maintenance source")
-        wanted = {r[0] for r in db.execute("SELECT DISTINCT local FROM search_files")}
+        wanted = published_locations(db)
         base = recoll_files(conf)
         obsolete = base - wanted
         if not wanted or len(obsolete) != publication["hidden_base_locations"]:

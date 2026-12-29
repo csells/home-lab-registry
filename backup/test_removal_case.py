@@ -117,8 +117,8 @@ class RemovalTests(unittest.TestCase):
             db.execute("INSERT INTO threads VALUES(?,'codex',?,?,?,?)", (name, status, parent, owner, int(time.time() * 1000)))
             db.execute("INSERT INTO events VALUES(NULL,?,'thread/identity','{}',?,1,0)", (name, session))
 
-    def say(self, text, thread=DESK, initiator="user", sender=None):
-        data = dict(initiator=initiator, senderThreadId=sender, input=[dict(type="text", text=text)])
+    def say(self, text, thread=DESK, initiator="user", sender=None, extra=()):
+        data = dict(initiator=initiator, senderThreadId=sender, input=[dict(type="text", text=text), *extra])
         with closing(self.db()) as db, db:
             db.execute("INSERT INTO events VALUES(NULL,?,'client/turn/requested',?,NULL,?,1)",
                        (thread, json.dumps(data), int(time.time() * 1000) + 1))
@@ -269,6 +269,7 @@ class RemovalTests(unittest.TestCase):
         self.say(code, sender=OTHER)
         self.say(code, thread=ROOT)
         self.say(code, thread=OTHER)
+        self.say(code, extra=[dict(type="text", text="cancel this request")])
         self.say("do not " + code)
         self.say(code + " and also the other thread")
         self.say("yes, go ahead")

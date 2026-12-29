@@ -73,9 +73,20 @@ def qualify(config):
     previous = checked((work / "mount" / parent / "capture/capture.json").read_bytes(), parent)
     if current.get("bootstrap") or set(previous["sources"]) != set(sources):
         raise ValueError("Need two consecutive fleet receipts after initial enrollment")
+    from exporters import fleet_inventory
+    policy = config["producer_inventory"]
+    if not policy.get("all_machines"):
+        raise ValueError("Fleet qualification requires all-machine discovery")
+    observed = fleet_inventory.discover(policy)
+    fleet_inventory.require_fleet(observed, sources)
     for receipt in (previous, current):
         if not receipt.get("producer_inventory"):
             raise ValueError("Missing producer inventory")
+        fleet_inventory.require_fleet(receipt["producer_inventory"], receipt["sources"])
+        def bindings(rows):
+            return {k: (r["status"], sorted(r["sources"])) for k, r in rows.items()}
+        if bindings(observed) != bindings(receipt["producer_inventory"]):
+            raise ValueError("Producer inventory changed during fleet qualification")
         for name, source in sources.items():
             entry = receipt["sources"][name]
             if (entry["kind"], entry["scope"]) != (source["kind"], source["scope"]):

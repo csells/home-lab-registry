@@ -90,7 +90,17 @@ def document_links(path, name):
         return
     if not isinstance(data, dict):
         return
-    if name == "thread.json":
+    if name == "metadata.json":
+        # Only provider-recorded spawn edges confer ownership. A mention,
+        # attached parent or copied thread does not authorize a cascade.
+        thread = data.get("thread", {})
+        if not isinstance(thread, dict) or not isinstance(data.get("parents"), list):
+            return
+        for edge in data["parents"]:
+            if isinstance(edge, dict) and edge.get("child_thread_id") == thread.get("id"):
+                yield from link(("codex", thread.get("id")), "started-by",
+                                ("codex", edge.get("parent_thread_id")), "codex-spawn-edge")
+    elif name == "thread.json":
         thread = data.get("thread", data)
         if isinstance(thread, dict):
             for field, relation, evidence in BB_FIELDS:
@@ -105,7 +115,7 @@ def links(path, name=None):
     name = Path(name or path).name
     if name == "hooks.jsonl":
         return list(journal_links(path))
-    if name in ("thread.json", "session.json"):
+    if name in ("thread.json", "session.json", "metadata.json"):
         return list(document_links(path, name))
     return list(native_links(path)) if name.endswith(".jsonl") else []
 
@@ -124,7 +134,11 @@ def scan(roots):
                     continue
                 files += 1
                 try:
-                    found.update(tuple(sorted(row.items())) for row in links(path))
+                    if name == "metadata.json" and (path.parent.parent.name != "codex-projection"
+                                                    or not re.fullmatch(session_tree.UUID, path.parent.name)):
+                        continue
+                    found.update(tuple(sorted(row.items())) for row in links(path)
+                                 if name != "metadata.json" or row["child"] == "codex:" + path.parent.name)
                 except OSError:
                     unreadable.append(str(path))
     rows = sorted((dict(row) for row in found), key=lambda row: sorted(row.items()))

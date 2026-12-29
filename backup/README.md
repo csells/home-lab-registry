@@ -438,7 +438,112 @@ checkpoint in effect. Configure failure and freshness monitoring through the
 backup controller, and check deferred native entries in the source manifests.
 See the [Backrest hook contract](https://garethgeorge.github.io/backrest/docs/hooks).
 
-### Codex projection folders
+### Session-only Codex export (staging)
+
+[Plan 0020](../specs/plans/0020-incremental-conversation-exports.md) uses the
+existing incremental native exporter and receipt. In a private staging policy
+replace `codex_projection_database` with the three enrolled source paths.
+Substitute the actual numeric versions for `N` in this example.
+
+```json
+{
+  "codex_sessions": {
+    "history": ".codex/thread_history_N.sqlite",
+    "state": ".codex/state_N.sqlite",
+    "goals": ".codex/goals_N.sqlite"
+  },
+  "file_globs": [".codex/history.jsonl", ".codex/session_index.jsonl",
+                 ".codex/sessions/**/rollout-*.jsonl", ".codex/archived_sessions/**/rollout-*.jsonl"]
+}
+```
+
+Retain any additional profile selectors. The exporter refuses incomplete
+default rollout and history enrollment. Configure the collector's private
+`producer_inventory` with `all_machines` set to true and an unfiltered registry
+list command. Bind each source to one active producer. Account for every
+remaining machine with an explicit disposition. A missing or ambiguous
+binding stops a session-only receipt.
+
+The two history selectors split prompts
+and session names by owner. Each conversation can have a transcript, structured
+history, metadata, prompts and session index. Metadata includes project context,
+title, timestamps, model provider, model, reasoning effort, parent links, goals
+and attachment records. The exporter
+does not follow external paths in attachments. A missing required store,
+unassigned prompt or extra raw database selector fails the export.
+
+Each database is read in its own SQLite snapshot. The last committed manifest
+supplies the file pins and per-conversation fingerprints. Stable history file
+and journal identities permit skipping the history read. A change to either
+requires a local scan of the history rows, including edits with unchanged
+timestamps. Only changed conversations are rendered and only changed members
+are sent. Without delta transport, even an idle response includes the full inventory. SQLite stores
+and journals stay on the producer. Use disk-backed `TMPDIR` with room for the
+expanded first export. Retry from the last verified checkpoint after failure.
+
+Native rollouts use ordered byte ranges under each session's `streams/`.
+The exporter reuses the previous ranges when the verified file identity and
+timestamps agree. On a change, it checks the old bytes before extending
+the range list. A missing, edited or incomplete range requires resending from
+that boundary. An append at a record boundary sends only the suffix. Measure
+the full manifest and prefix reads separately from new payload bytes.
+
+Set `session_delta: true` on an incremental native collector source only
+when both ends have [session_delta.py](exporters/session_delta.py) and the
+producer uses `codex_sessions`. The collector sends a compressed checkpoint.
+The producer returns changed pins, removals from the inventory and updated
+coverage. The collector validates the base and reconstructed manifest digests
+before running normal payload checks. A dropped inventory entry never authorizes
+deletion. Restore the previous collector setting to resume full manifest
+transfers. The full checkpoint is still required in the request direction.
+
+Install [turn_index.py](turn_index.py) with the writer. Both reader and writer
+need SQLite with FTS5 and support for contentless delete, tested on 3.46.1.
+Turn searches support words, quoted phrases, AND and `mime:*`. They return
+matching response items with offsets relative to the pinned range. A phrase
+must occur in one item. Session filters use current thread metadata. Turn
+filters use only observed context from the same turn and stream. Use history
+search separately for prior file pins. A full text hit can still be available
+when no native turn context exists.
+
+The private locator maps each retained session observation to its origin,
+member, snapshot and pin. An entirely covered Codex library can resolve
+ownership from this index. Mixed or incomplete evidence uses the original
+ownership checks. Neither a successful preview nor a local exclusion proves
+removal from encrypted storage. Keep the normal exact-list approval path.
+
+Use a new scope for the switch. In a disposable VM, extract a complete
+session-only export and its subsequent deltas to separate private directories
+on one filesystem. Verify each with `session_files.py --verify`. Then run
+
+```sh
+python3 backup/qualify_codex_sessions.py --work "$NEW_REVIEW_DIRECTORY" \
+  --machine "$MACHINE" --source "$FIRST_HOME" --source "$NEXT_HOME" \
+  --source "$NEXT_HOME" "$INITIAL" "$DELTA" "$REPEAT"
+```
+
+Use one frozen source home per export. The independent check compares native
+rows, aggregate files, rollout ranges and relationships against the received
+members. Only session exports enter the reader. The final qualification needs
+ten real conversations with terms split across metadata and messages.
+
+The local search operator accepts `--machine`, `--session-id`, `--model-provider`,
+`--model`, `--effort`, `--agent-role`, `--project-id`, `--parent-thread-id` and
+`--child-thread-id`. Provider folders use the existing `--provider` option.
+Two to eight plain words separated by spaces or AND can match across files of
+the same session. Phrases and advanced Recoll expressions retain file scope.
+`--turn-model`, `--turn-effort` and `--turn-id` must describe one recorded
+turn context. Text must match the same response item. The returned offset
+locates it in the pinned rollout range. Use `--history` for file-level searches including
+retained Codex export revisions. Open results by their exact pin. Metadata
+filters describe the current session. Turn filters require the current index.
+
+Preserve the old
+source policy, receipt, reader and index until the mixed-provider cutover has
+been verified. Existing encrypted history remains subject to its original
+removal process.
+
+### Legacy Codex projection folders
 
 Use a verified native capture that includes the Codex thread-history database
 and its journal. The exporter reads a private copy and writes a new directory
@@ -877,6 +982,13 @@ The controller reads a private `/etc/agent-conversation-archive/history.json`:
   recovery together with the adjacent private `history-queue.json`. Keep both
   when restoring. The queue contains hashed approvals and results. The adjacent
   `history-index` directory is disposable. Keep all three outside the repository.
+* Install [purge_receipt.py](exporters/purge_receipt.py) in the exporters
+  package for delivery, freshness checks and the worker. Update delivery and
+  freshness checks before enabling replacement of the committed capture.
+  Keep the collector's private `committed-snapshot` pointer and its matching
+  `purge-delivery-<snapshot>` file together during controller recovery. Reserve
+  space beside `current` for one restored capture and database verification.
+  The staging filesystem must support Linux directory exchange.
 * Set `index_checkpoints` to true in the scheduled checkpoint configuration and
   supply the same `repository_id`, `capture_root`, `scratch` and `purge_policy`.
   This indexes the verified locator during readback. Reserve scratch for the
@@ -905,12 +1017,15 @@ durably queues the approved digest. The Mac can then return `queued`. Each
 case has its own lock. Applications still serialize across cases. The worker
 rechecks each digest and coalesces the pending scopes into a single pass.
 Repeated requests return the saved status. A combined job reports any
-unresolved backup against all its cases. A partial result needs investigation.
+unresolved backup against all its cases. The staged worker rechecks each partial case separately on later timer runs
+with bounded retry delays. Check the installed version before relying on this behavior.
 
-The worker checks the committed capture first. It reports
-`awaiting_clean_capture` while that capture still holds the session and
-`awaiting_delivery` when delivery must finish first. The timer resumes the job
-after a restart or a new capture. The worker holds neither delivery nor prepare
+The worker checks the committed capture first. Once the search library has
+received that capture, the worker can replace it in the same pass as older
+captures. It reports `awaiting_delivery` if the receiver has yet to acknowledge
+the receipt. A legacy layout that cannot serve as a replacement incremental
+checkpoint still needs a new capture (`awaiting_clean_capture`). The timer
+resumes queued work after a restart. The worker holds neither delivery nor prepare
 locks during discovery. It takes both before rewriting and checks the committed
 capture, pending upload, inventory, exclusions, delivery receipts and checkpoint
 generation. A changed plan returns `retry` and the next pass starts from the
@@ -928,6 +1043,15 @@ Each affected capture
 is restored, filtered, saved, read back in full and compared. Before any snapshot is
 forgotten, every file that could be recovered before must still resolve in the
 snapshots that will remain. Otherwise the command stops with nothing forgotten.
+
+For the current raw capture the worker also checks the local tree against
+the original or its exact replacement, runs the collector's verification
+tools and preserves the capture time to the second. It records which receipt
+the library already applied, exchanges the local directories and atomically
+updates the incremental checkpoint before retiring the original. A crash on
+either side of that update leaves a usable encrypted checkpoint. The receiver
+keeps its original delivery ID. Rewriting a capture neither republishes
+observations nor resets the freshness clock.
 
 Backups from before the current capture layout go through the same steps. Their
 files sit under other folders, so the code does not rely on a list of layouts. For

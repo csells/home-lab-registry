@@ -1,6 +1,6 @@
 # Pool images for every test VM
 
-Status: active, reconciled 2026-12-24. Planned 2026-12-12 and reworked
+Status: active, reconciled 2026-12-28. Planned 2026-12-12 and reworked
 2026-12-13. Platform release
 `b1babbda` went to production on 2026-12-13. What it built (Debian and custom
 images, custom-image pools, the image contract and the

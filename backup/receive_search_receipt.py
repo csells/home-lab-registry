@@ -13,13 +13,13 @@ import sys
 import tarfile
 import tempfile
 from contextlib import closing
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
 
 from archive_status import legacy_unknowns
 from exporters.mac_conversations import accepted
 from exporters.session_tree import UNKNOWN_START, identify, matchers
-from archive_index import FOLDED, HEX, REPO, segments
+from archive_index import FOLDED, published_locations, HEX, REPO, segments
 import index_maintenance
 from local_archive import publish, retire_generations
 from browse import absolute
@@ -49,7 +49,7 @@ def require_populated_index(work):
         raise ValueError("The populated Xapian database is required")
     uri = (work / "locations.db").as_uri() + "?mode=ro"
     with closing(sqlite3.connect(uri, uri=True)) as db:
-        expected = {path for path, in db.execute("SELECT DISTINCT local FROM search_files")}
+        expected = published_locations(db)
         active = segments(db)
     # Interrupted imports may leave extra unpublished postings. The importer
     # reconciles those on retry, provided the current published set is intact.
@@ -114,8 +114,12 @@ def register_sources(work, destination, root, cap, sid, pin, stamp, profiles, ca
         if profile and profile["kind"] == description["kind"]:
             keep_layout = (proof == "local" or "event_pins" in manifest
                            or "mac_conversations" in manifest.get("coverage", {}))
+            layout = days if keep_layout else None
+            if "codex_fingerprints" in manifest.get("coverage", {}):
+                # Even a metadata-only first receipt needs its own member name.
+                layout = days if days is not None else {}
             mapped = [v for v in raw_members(profile, manifest, root / source, catalog, base,
-                                              local_days=days if keep_layout else None) if v is not None]
+                                              local_days=layout) if v is not None]
         elif proof == "local":
             raise ValueError("Local source profile changed during capture")
         # A verified transport alone cannot establish conversation coverage.
@@ -126,6 +130,11 @@ def register_sources(work, destination, root, cap, sid, pin, stamp, profiles, ca
         changed = {f["path"]: f["sha256"] for f in manifest["files"]}
         hashes = dict(manifest.get("revisions", {}))
         expected = set(mac.get("members", []))
+        if "codex_fingerprints" in manifest.get("coverage", {}):
+            projected = {name for name in hashes if name.startswith("codex-projection/")}
+            expected.update(projected)
+            expected_streams.update(name for name in projected
+                                    if "/streams/" in name or Path(name).name in {"metadata.json", "prompts.jsonl", "session-index.jsonl", "projection.jsonl"})
         if description["kind"] == "bb":
             expected_streams.update(path for path in changed if path.endswith("/events.json"))
             for thread in manifest.get("event_ledgers", {}):
@@ -396,6 +405,23 @@ def apply(config, stream):
                 gaps[source] = gaps.get(source, 0) + count
             evidence = dict(snapshot=sid, stamp=stamp, unclassified=gaps,
                             legacy_unclassified=legacy, publication=counts, claude_history=aggregates)
+            if cap.get("transfer"):
+                now = datetime.now(UTC)
+                progress = {}
+                for source, values in cap["transfer"].items():
+                    if source not in cap["sources"]:
+                        raise ValueError("Unexpected measured source")
+                    start = datetime.fromisoformat(values["capture_started"])
+                    received = datetime.fromisoformat(values["received"])
+                    if not start.tzinfo or not received.tzinfo or received < start:
+                        raise ValueError("Invalid source observation window")
+                    elapsed = (now - start).total_seconds()
+                    progress[source] = dict(capture_started=start.isoformat(), received=received.isoformat(),
+                                            searchable=now.isoformat(), elapsed_seconds=round(elapsed, 3),
+                                            within_15_minutes=0 <= elapsed <= 900 and not gaps.get(source),
+                                            **{k: values[k] for k in ("transfer_bytes", "checkpoint_bytes",
+                                                                      "payload_bytes", "read_chars", "files")})
+                evidence["session_delivery"] = progress
             receipts = p / "applied"
             receipts.mkdir(exist_ok=True)
             temp = Path(tmp) / "receipt.json"
@@ -408,6 +434,7 @@ def apply(config, stream):
                 head = dict(evidence, id=mid, unknown_members=unknown)
                 if prior and datetime.fromisoformat(prior["stamp"]) > datetime.fromisoformat(stamp):
                     head.update({k: prior[k] for k in ("snapshot", "id", "stamp", "unclassified")})
+                    head["session_delivery"] = prior.get("session_delivery")
                     head["unknown_members"] = prior.get("unknown_members", {})
                     head["claude_history"] = prior.get("claude_history", {})
                 save(pointer, head)

@@ -1,43 +1,26 @@
 # Background archive removal
 
-[Guided removal](0018-session-lineage-and-guided-removal.md) originally held
-the operator, delivery and capture locks during a full encrypted history scan.
-A dirty baseline could invalidate hours of work.
+Status: active, reconciled 2026-12-28. The queue and delivered-capture
+replacement are installed. The [production scan](../research/2026-12-28-archive-qualification.md#controller-releases)
+ran out of memory. A bounded scanner passed a component check in staging.
+Neither that check nor a queued result establishes erasure.
 
-The [controller](../../backup/README.md#how-the-archive-steps-behave) returns
-after the receiver has removed the approved observations and the controller
-has installed the exclusions and queued the work. A single worker checks the
-latest capture first, reuses verified scans and rewrites each shared backup
-once per batch. The complete flag still requires verification of the backups
-and every other place in the review.
+## Existing encrypted backups
 
-## Verification
+- [ ] Follow both approved removals to independent final results. Check
+  receiver receipts, the worker and its locks before interpreting a saved
+  result. Reconcile only through the original [case procedure](../../.bb/skills/agent-home-lab-search/references/removing-a-session.md).
+  A queue retry must preserve scope. Verify unrelated files and the recovery checkpoint.
+- [ ] Exercise a complete large legacy snapshot under the deployed memory
+  limit, including Restic, scratch space, interruptions and restart. Measure
+  cold and warm passes and confirm the scheduled checkpoint index is reused.
+- [ ] Run the [batch and rollover drills](../../backup/qualify_thread_purge.py)
+  with mixed outcomes. A blocked case must not prevent an independent success.
+  Verify retry after repair, history-only and never-captured cases. Check the
+  first applicable live replacement, delivery identity and next incremental run.
+- [ ] Verify monitoring distinguishes approved exclusions from genuine gaps
+  while reporting new omissions. Preserve the earlier layout checks from
+  [plan 0018](0018-session-lineage-and-guided-removal.md).
 
-Run [the batch drill](../../backup/qualify_thread_purge.py) with
-`--part batch SUBSET CODEX` on a disposable guest. Use real archive rows
-for two reviewed threads with two shared captures, a surviving thread, native
-files and an older layout. The drill rejects mismatched approvals and a second
-worker, acquires both writer locks during discovery, interrupts a replacement
-and restores the surviving library from the encrypted repository alone.
-
-On the disposable guest, two approvals shared two rewrites. The worker checked
-one of six snapshots in 4.21 seconds. The drill restored five files in one batch,
-reused 15 scan results after interruption and verified all 11 surviving
-observations. The full drill took 81 seconds.
-
-## Production
-
-Release `947cdd1` went live on December 28, 2026 for the Mac case tool,
-history controller and scheduled checkpoint index. The existing receiver
-protocol, delivery writer and capture hooks stayed in place. The operator
-read a case while a separate review ran. The controller verified the
-repository identity and receiver connection. The timer skipped its first
-run while the previous release still held the locks. The disposable guest,
-its disks, credentials and registry record were retired.
-
-## Open
-
-Verify the first scheduled checkpoint index and queued cleanup at full scale.
-Measure production-scale cold and warm scan time separately. The small
-repository verifies correctness and request counts. It cannot predict remote
-throughput or how much data the first unindexed pass must read.
+[Plan 0020](0020-incremental-conversation-exports.md) owns removal by session
+identity in the new archive. Existing backups remain covered independently.

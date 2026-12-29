@@ -91,7 +91,7 @@ class Case:
         return closing(sqlite3.connect((self.home / ".bb/bb.db").as_uri() + "?mode=ro", uri=True, timeout=30))
 
     def archive(self, apply=None, backups=False):
-        request = dict(root=self.data["root"], sessions=self.sessions(REMOVE), kept=self.sessions(KEEP, UNSURE),
+        request = dict(root=self.data["root"], include_history=True, sessions=self.sessions(REMOVE), kept=self.sessions(KEEP, UNSURE),
                        observations=[[row["path"], row["member"], row["pin"]] for row in self.data["archive"]
                                      if row["verdict"] == REMOVE], apply=apply)
         call = [sys.executable, "-B", self.operator, "purge", *(["--backups"] if backups else [])]
@@ -519,7 +519,10 @@ def approval(case):
             row = json.loads(raw)
             if row.get("initiator") != "user" or row.get("senderThreadId"):
                 continue
-            if any(isinstance(i, dict) and i.get("type") == "text" and pattern.fullmatch(i.get("text", "")) for i in row["input"]):
+            parts = row.get("input")
+            if (isinstance(parts, list) and len(parts) == 1 and isinstance(parts[0], dict)
+                    and parts[0].get("type") == "text" and isinstance(parts[0].get("text"), str)
+                    and pattern.fullmatch(parts[0]["text"])):
                 return event
     raise ValueError(f"No approval yet. The owner must send `approve removal {review['code']}` "
                      "as its own message in the BB thread that ran the review")
