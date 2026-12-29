@@ -1,0 +1,12 @@
+[Unit]
+Description=Verify and retire approved encrypted conversation history
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 -B /opt/agent-conversation-archive/purge_history.py --drain
+UMask=0077
+PrivateTmp=yes
+NoNewPrivileges=yes
+TimeoutStartSec=infinity

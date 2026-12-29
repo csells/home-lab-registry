@@ -39,14 +39,18 @@ def exclusions(db):
     return {row[0] for row in db.execute("SELECT token FROM thread_exclusions")}
 
 
+def exclusion_tokens(path, member, checksum):
+    """Every predicate that could exclude this observation, including virtual prompts."""
+    if owner := identity(path):
+        yield session_token(*owner)
+    yield observation_token(member, checksum)
+    if prompts := location(member):
+        yield source_token(prompts["source_pin"])
+
+
 def excluded(tokens, path, member, checksum):
     """Suppress a purged session, or the exact bytes and place that were reviewed."""
-    if not tokens:
-        return False
-    owner = identity(path)
-    prompts = location(member)
-    return (bool(owner) and session_token(*owner) in tokens or observation_token(member, checksum) in tokens
-            or bool(prompts) and source_token(prompts["source_pin"]) in tokens)
+    return bool(tokens) and any(t in tokens for t in exclusion_tokens(path, member, checksum))
 
 
 def pending(work):

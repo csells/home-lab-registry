@@ -1,5 +1,5 @@
 """Restricted controller operation for the dedicated encrypted conversation repository."""
-from contextlib import closing, ExitStack
+from contextlib import closing, contextmanager, ExitStack
 import fcntl
 import hashlib
 import json
@@ -18,7 +18,7 @@ from exporters import purge_filter
 from exporters.purge_filter import OTHER, TARGET, UNRESOLVED, session_token
 from exporters.session_tree import digest
 import older_backups
-from receive_search_receipt import save
+from purge_scan import Index, publish
 from restore_drive import originals, replacement_ids
 from restore_local_archive import output_path
 import search_checkpoint
@@ -58,6 +58,11 @@ def checkpoint_rows(command, sid, folder, generation):
         search_checkpoint.verify(proc.stdout, generation, restore={"locations.db": locator})
         if proc.wait():
             raise ValueError("Checkpoint read failed")
+    return read_locator(folder)
+
+
+def read_locator(folder):
+    locator = folder / "locations.db"
     with closing(sqlite3.connect(locator.as_uri() + "?mode=ro", uri=True)) as db:
         rows = set(db.execute("SELECT path,member,hash FROM files"))
         tokens = exclusions(db)
@@ -198,11 +203,17 @@ def inspect(command, sid, physical, tokens, scratch, seen):
     """Look for the thread in a capture's files, reports and shared stores."""
     result = OTHER
     receipt = json.loads(run(command, "dump", sid, str(physical / "capture.json")))
+    if receipt["archive"] != REPO or receipt["schema"] != 1 or receipt.get("session_catalog_sha256"):
+        raise ValueError("Invalid capture receipt")
+    pending, sizes = [], {}
     for source, spec in receipt["sources"].items():
         if not re.fullmatch("[a-zA-Z0-9_-]+", source):
             raise ValueError("Invalid capture source")
         directory = physical / source
-        data = json.loads(run(command, "dump", sid, str(directory / "manifest.json")))
+        raw = run(command, "dump", sid, str(directory / "manifest.json"))
+        if hashlib.sha256(raw).hexdigest() != spec["sha256"] or spec["kind"] not in ("native", "bb"):
+            raise ValueError("Invalid capture manifest")
+        data = json.loads(raw)
         members = {row["path"]: row["sha256"] for row in data["files"]}
         pinned = {k: v for k, v in data.get("revisions", {}).items() if isinstance(v, str)} | members
         # The filter already examined these and could not settle their owner.
@@ -230,21 +241,69 @@ def inspect(command, sid, physical, tokens, scratch, seen):
                     purge_filter.path_identity(name) or not name.endswith((".jsonl", ".md"))):
                 continue
             group = [name, *(name + s for s in ("-wal", "-journal") if name in databases and name + s in members)]
-            key = tuple(members[item] for item in group)
-            if key not in seen:
-                with tempfile.TemporaryDirectory(dir=scratch) as tmp:
-                    for item in group:
-                        local = Path(tmp).resolve() / item
-                        local.parent.mkdir(parents=True, exist_ok=True)
-                        with local.open("wb") as out:
-                            subprocess.run([*command, "dump", sid, str(directory / item)], stdout=out,
-                                           stdin=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
-                    seen[key] = holds_thread(Path(tmp).resolve() / name, name, name in databases, tokens)
-            if seen[key] == TARGET:
-                return TARGET
-            if seen[key] == UNRESOLVED:
-                result = UNRESOLVED
+            key = (str(directory), name, name in databases, tuple((item, members[item]) for item in group))
+            pending.append(key)
+        sizes.update({(str(directory), row["path"]): row["bytes"] for row in data["files"]})
+    # Check all cheap manifest claims before retrieving even one shared store.
+    for batch in batches(pending, sizes):
+        missing = [key for key in batch if key not in seen]
+        if len(batch) != len(missing) and hasattr(tokens, "opaque"):
+            # These verdicts were computed in a different snapshot's probe.
+            tokens.opaque = True
+        if missing:
+            read_batch(command, sid, scratch, missing, tokens, seen)
+        if any(seen[key] == TARGET for key in batch):
+            return TARGET
+        if any(seen[key] == UNRESOLVED for key in batch):
+            result = UNRESOLVED
     return result
+
+
+def batches(pending, sizes):
+    batch, total = [], 0
+    for key in pending:
+        directory, _, _, group = key
+        size = sum(sizes[directory, name] for name, _ in group)
+        if batch and (total + size > 256 * 1024**2 or len(batch) == 128):
+            yield batch
+            batch, total = [], 0
+        batch.append(key)
+        total += size
+    if batch:
+        yield batch
+
+
+@contextmanager
+def restore_batch(command, sid, scratch, batch):
+    """One verified restore per batch, keeping SQLite sidecars with their database."""
+    with tempfile.TemporaryDirectory(dir=scratch) as tmp:
+        root = Path(tmp).resolve() / "files"
+        paths = {}
+        for directory, _, _, group in batch:
+            for name, checksum in group:
+                member = directory + "/" + name
+                if (not name or Path(name).is_absolute() or ".." in Path(name).parts
+                        or str(Path(member)) != member or not HEX.fullmatch(checksum)):
+                    raise ValueError("Unsafe capture member")
+                paths[member] = checksum
+        args = []
+        for member in paths:
+            # Restic uses Go filepath.Match syntax. Pass argv directly, never a shell or list file.
+            literal = "".join(("\\" if ch in "*?[]\\" else "") + ch for ch in member)
+            args.extend(("--include", literal))
+        run(command, "restore", sid, "--verify", "--target", str(root), *args)
+        for member, checksum in paths.items():
+            local = root / member.lstrip("/")
+            if local.resolve(strict=True) != local or not local.is_file() or digest(local) != checksum:
+                raise ValueError("Capture readback differs from manifest")
+        yield root
+
+
+def read_batch(command, sid, scratch, batch, tokens, seen):
+    with restore_batch(command, sid, scratch, batch) as root:
+        for key in batch:
+            directory, name, database, _ = key
+            seen[key] = holds_thread(root / directory.lstrip("/") / name, name, database, tokens)
 
 
 def holds_thread(path, name, database, tokens):
@@ -350,6 +409,49 @@ def mentioned(command, sid, tokens):
     return False
 
 
+class Sizes(dict):
+    """Retain the exact path and length test for recovery without persisting private names."""
+
+    def __contains__(self, name):
+        return super().__contains__(hashlib.sha256(name.encode()).hexdigest())
+
+    def __getitem__(self, name):
+        return super().__getitem__(hashlib.sha256(name.encode()).hexdigest())
+
+
+def layout(command, sid, snapshot, physical, cache, tokens):
+    """List each immutable tree once. Tags are part of the snapshot's Restic ID."""
+    with cache.lookup(["layout", sid], tokens) as (value, probe, record):
+        if value is not None:
+            return value
+        paths = files(command, sid)
+        tags = snapshot.get("tags") or []
+        info = dict(sizes={hashlib.sha256(path.encode()).hexdigest(): n for path, n in paths.items()})
+        if paths.keys() == {"/archive-verified.json"} and "archive-verified:" + REPO in tags:
+            marker = json.loads(run(command, "dump", sid, "/archive-verified.json"))
+            if not HEX.fullmatch(marker["snapshot"]) or "archive-capture:" + marker["snapshot"] not in tags:
+                raise ValueError("Invalid capture marker")
+            info.update(marker=marker["snapshot"])
+        elif paths.keys() == {"/" + search_checkpoint.NAME}:
+            generation = next((v[17:] for v in tags if v.startswith("index-generation:")), "")
+            if HEX.fullmatch(generation):
+                info.update(checkpoint=generation)
+            else:
+                info.update(derived=None)
+        elif paths.keys() == {"/" + FULL}:
+            info.update(derived=next((v[17:] for v in tags if v.startswith("index-generation:")), ""))
+        elif index := older_backups.index_sources(paths, lambda name: run(command, "dump", sid, name)):
+            info.update(sources=sorted(index))
+        elif str(physical / "capture.json") in paths and str(physical / "session-catalog.json") not in paths:
+            if None in paths.values():
+                raise ValueError("Unsupported archive member")
+            info.update(capture=True)
+        else:
+            info.update(foreign=foreign(paths, probe))
+        record(info)
+        return info
+
+
 def resolves(needed, contents, snapshots):
     """The required originals that restore_drive can find in these snapshots."""
     moved = replacement_ids(snapshots)
@@ -358,25 +460,89 @@ def resolves(needed, contents, snapshots):
             if name in (held := present.get(moved.get(sid, sid), {})) and size in (None, held[name])}
 
 
+@contextmanager
+def exclusive(path, *, wait=True):
+    with path.open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | (0 if wait else fcntl.LOCK_NB))
+        yield
+
+
+@contextmanager
+def writers(config):
+    with ExitStack() as stack:
+        if "delivery_lock" in config:
+            stack.enter_context(exclusive(Path(config["delivery_lock"])))
+        stack.enter_context(exclusive(Path(config["capture_root"]).parent / "prepare.lock"))
+        yield
+
+
+def committed(config):
+    return (Path(config["capture_root"]).parent / "committed-snapshot").read_text().strip()
+
+
+def check_repository(config):
+    command = config["restic_command"]
+    physical = Path(config["capture_root"])
+    if (not physical.is_absolute() or physical.name != "current" or not HEX.fullmatch(config["repository_id"])
+            or json.loads(run(command, "cat", "config"))["id"] != config["repository_id"]):
+        raise ValueError("Wrong conversation repository")
+
+
+def install(config, scope, key):
+    if key not in scope["tokens"] or any(not HEX.fullmatch(token) for token in scope["tokens"]):
+        raise ValueError("Invalid receiver exclusions")
+    policy = Path(config["purge_policy"])
+    with exclusive(Path(config["capture_root"]).parent / "prepare.lock"):
+        tokens = set(json.loads(policy.read_bytes())) | set(scope["tokens"])
+        publish(policy, sorted(tokens))
+    return tokens
+
+
 def erase(config, scope, key):
+    check_repository(config)
+    tokens = install(config, scope, key)
+    with ExitStack() as locks:
+        return process(config, scope, tokens, locks)
+
+
+def process(config, scope, tokens, locks):
     command = config["restic_command"]
     physical = Path(config["capture_root"])
     scratch = Path(config["scratch"]).resolve(strict=True)
     policy = Path(config["purge_policy"])
-    if (not physical.is_absolute() or physical.name != "current" or not HEX.fullmatch(config["repository_id"])
-            or json.loads(run(command, "cat", "config"))["id"] != config["repository_id"]):
-        raise ValueError("Wrong conversation repository")
-    if key not in scope["tokens"] or any(not HEX.fullmatch(token) for token in scope["tokens"]):
-        raise ValueError("Invalid receiver exclusions")
-    # Earlier purges stay in force, so repeated rewrites converge.
-    tokens = set(json.loads(policy.read_bytes())) | set(scope["tokens"])
-    save(policy, sorted(tokens))
+    current = committed(config)
     before = inventory(command)
-    current = (physical.parent / "committed-snapshot").read_text().strip()
     if current not in before:
         raise ValueError("Missing committed capture")
-    contents = {sid: files(command, sid) for sid in before}
-    captures, checkpoints, markers, blocked, seen = [], [], {}, {}, {}
+    cache = Index(config)
+    seen = {}
+
+    def capture(sid):
+        with cache.lookup(["capture", sid], tokens) as (value, probe, record):
+            if value is None:
+                value = inspect(command, sid, physical, probe, scratch, seen)
+                record(value)
+            return value
+
+    def mentions(sid):
+        with cache.lookup(["legacy", sid], set(scope["tokens"])) as (value, probe, record):
+            if value is None:
+                value = mentioned(command, sid, probe)
+                record(value)
+            return value
+
+    # The committed baseline cannot be retired. Check only this capture and its
+    # verification marker before starting the historical repository walk.
+    requested = set(scope["tokens"])
+    baseline = layout(command, current, before[current], physical, cache, requested)
+    if baseline.get("capture") and capture(current) == TARGET:
+        applied = set(json.loads(run(config["receiver"], "status")))
+        delivered = any(mid in applied and "archive-capture:" + current in (row.get("tags") or [])
+                        for mid, row in before.items())
+        return dict(encrypted_history="awaiting_clean_capture" if delivered else "awaiting_delivery",
+                    captures=1, blocked={}, baseline=current)
+    contents = {}
+    captures, checkpoints, markers, blocked = [], [], {}, {}
     older, derived, sources = [], [], {}
     reviewed = set(scope["snapshots"])
 
@@ -384,37 +550,28 @@ def erase(config, scope, key):
         blocked[reason] = blocked.get(reason, 0) + 1
 
     for sid, snapshot in before.items():
-        paths = contents[sid]
-        tags = snapshot.get("tags") or []
-        if paths.keys() == {"/archive-verified.json"} and "archive-verified:" + REPO in tags:
-            marker = json.loads(run(command, "dump", sid, "/archive-verified.json"))
-            if "archive-capture:" + marker["snapshot"] not in tags:
-                raise ValueError("Invalid capture marker")
-            markers[sid] = marker["snapshot"]
-        elif paths.keys() == {"/" + search_checkpoint.NAME}:
-            generation = next((v[17:] for v in tags if v.startswith("index-generation:")), "")
-            if HEX.fullmatch(generation):
-                checkpoints.append((sid, generation))
-            else:
-                derived.append((sid, None))
-        elif paths.keys() == {"/" + FULL}:
-            derived.append((sid, next((v[17:] for v in tags if v.startswith("index-generation:")), "")))
-        elif index := older_backups.index_sources(paths, lambda name: run(command, "dump", sid, name)):
-            sources[sid] = index
-        elif str(physical / "capture.json") in paths and str(physical / "session-catalog.json") not in paths:
-            if None in paths.values():
-                raise ValueError("Unsupported archive member")
-            verdict = inspect(command, sid, physical, tokens, scratch, seen)
+        info = baseline if sid == current else layout(command, sid, snapshot, physical, cache, requested)
+        contents[sid] = Sizes(info["sizes"])
+        if "marker" in info:
+            markers[sid] = info["marker"]
+        elif "checkpoint" in info:
+            checkpoints.append((sid, info["checkpoint"]))
+        elif "derived" in info:
+            derived.append((sid, info["derived"]))
+        elif "sources" in info:
+            sources[sid] = set(info["sources"])
+        elif info.get("capture"):
+            verdict = capture(sid)
             if verdict == TARGET:
                 captures.append(sid)
             elif verdict == UNRESOLVED:
                 block("capture with an unsettled owner")
         # Only this thread. An earlier purge already dealt with its own.
-        elif sid in reviewed or foreign(paths, set(scope["tokens"])):
+        elif sid in reviewed or info["foreign"]:
             older.append(sid)
         elif not config.get("search_older_layouts"):
             block("older backup, not searched")
-        elif mentioned(command, sid, set(scope["tokens"])):
+        elif mentions(sid):
             older.append(sid)
     # Dropping the marker of a capture that has not arrived would lose
     # everything else in it, and stop the deliveries that build on it.
@@ -422,27 +579,37 @@ def erase(config, scope, key):
     newest = max((before[mid]["time"] for mid in markers if mid in applied), default="")
     if any(sid in {*captures, *older} and mid not in applied and before[mid]["time"] > newest for mid, sid in markers.items()):
         return dict(encrypted_history="awaiting_delivery", captures=len(captures), blocked=blocked)
-    # The next capture must start from a baseline without the thread.
-    if current in captures:
-        return dict(encrypted_history="awaiting_clean_capture", captures=len(captures), blocked=blocked)
-    latest = search_checkpoint.save(config)
+    if current in older:
+        return dict(encrypted_history="awaiting_clean_capture", captures=0, blocked=blocked, baseline=current)
     drop = set()
     with tempfile.TemporaryDirectory(dir=scratch) as directory:
         root = Path(directory).resolve()
-        retained, policy_tokens, needed = checkpoint_rows(command, latest["snapshot"], root, latest["generation"])
+        # Reuse the verified stream instead of downloading the latest checkpoint twice.
+        latest = search_checkpoint.save(config, restore={"locations.db": root / "locations.db"})
+        retained, policy_tokens, needed = read_locator(root)
         if not set(scope["tokens"]) <= policy_tokens or any(excluded(tokens, *row) for row in retained):
             raise ValueError("Checkpoint missing the completed purge")
+        cache.checkpoint(latest["snapshot"], retained)
         for sid, generation in checkpoints:
             if sid == latest["snapshot"]:
                 continue
-            old, prior, _ = checkpoint_rows(command, sid, root, generation)
-            if key in prior:
-                continue
-            if any(excluded(tokens, *row) for row in old):
-                kept = {(path, remapped(member, scope["histories"]), pin) for path, member, pin in old}
-                if any(row not in retained and not excluded(policy_tokens, *row) for row in kept):
-                    raise ValueError("New checkpoint lacks unrelated history")
-                drop.add(sid)
+            with cache.lookup(["checkpoint", sid], tokens) as (value, probe, record):
+                if value is False:
+                    continue
+                # A positive decision also depends on the exact verified successor.
+                proof = ["superseded", sid, latest["snapshot"], scope["histories"]]
+                with cache.lookup(proof, tokens) as (verified, check, retire):
+                    if verified is None:
+                        old, _, _ = checkpoint_rows(command, sid, root, generation)
+                        if not any(excluded(probe, *row) for row in old):
+                            record(False)
+                            continue
+                        kept = {(path, remapped(member, scope["histories"]), pin) for path, member, pin in old}
+                        if any(row not in retained and not excluded(policy_tokens, *row) for row in kept):
+                            raise ValueError("New checkpoint lacks unrelated history")
+                        check.opaque = True
+                        retire(True)
+                    drop.add(sid)
         keep, pins = {}, {pin for _, _, pin in retained}
         for _, member, pin in retained:
             keep.setdefault(member, set()).add(pin)
@@ -463,22 +630,39 @@ def erase(config, scope, key):
                 block("older backup: an export with files the library no longer has")
             elif holds:
                 drop.add(sid)
+    # Old search indexes can be large too. Only the rewrite result determines
+    # whether an index of a legacy backup should be dropped.
+    index_hits = {sid for sid, index in sources.items() if index.intersection(captures) or mentions(sid)}
+    # No delivery or capture lock during the scan. A changed baseline, receipt,
+    # policy or generation invalidates this plan, never the immutable scan cache.
+    locks.enter_context(writers(config))
+
+    def unchanged():
+        return (not (physical.parent / "active-attempt").exists() and current == committed(config)
+                and tokens == set(json.loads(policy.read_bytes()))
+                and applied == set(json.loads(run(config["receiver"], "status")))
+                and latest["generation"] == run(config["reader_command"], "checkpoint-state").decode().strip())
+
+    if not unchanged() or inventory(command).keys() != before.keys() | {latest["snapshot"]}:
+        return dict(encrypted_history="retry", blocked={})
     replacements = {}
     # Rewrite the newest generation first. An interrupted predecessor then
     # finds its finished copy instead of making a competing one.
     def newest_generation(items):
         return sorted(items, key=lambda s: -sum(t.startswith("purge-origin:") for t in before[s].get("tags") or []))
     for sid in newest_generation(captures):
-        known = inventory(command)
-        replacements[sid] = replace_capture(command, before[sid], physical, tokens, scratch, known, keep)
+        replacements[sid] = replace_capture(command, before[sid], physical, tokens, scratch, before, keep)
         drop.add(sid)
-        if inspect(command, replacements[sid], physical, tokens, scratch, seen) == UNRESOLVED:
+        verdict = capture(replacements[sid])
+        if verdict == TARGET:
+            raise ValueError("Replacement still holds excluded content")
+        if verdict == UNRESOLVED:
             block("capture with an unsettled owner")
     rewritten = {}
     for sid in newest_generation(older):
         try:
             replacement, removed, unsettled = replace_older(command, before[sid], sum(filter(None, contents[sid].values())),
-                                                            tokens, scratch, inventory(command), keep)
+                                                            tokens, scratch, before, keep)
         except Refused as reason:
             block(f"older backup: {reason}")
             continue
@@ -490,7 +674,7 @@ def erase(config, scope, key):
             block("older backup with an unsettled owner")
     for sid, index in sources.items():
         # An early search index holds nothing but text from the backups it lists.
-        if index & {*captures, *rewritten} or mentioned(command, sid, set(scope["tokens"])):
+        if index.intersection(rewritten) or sid in index_hits:
             if index <= before.keys() | replacement_ids(before.values()).keys():
                 drop.add(sid)
             else:
@@ -507,6 +691,8 @@ def erase(config, scope, key):
     reachable = resolves(needed, contents, remaining)
     if lost := resolves(needed, contents, list(verified.values())) - reachable:
         raise ValueError(f"Forgetting these snapshots would strand {len(lost)} other files")
+    if not unchanged():
+        return dict(encrypted_history="retry", blocked={})
     if drop:
         run(command, "forget", *sorted(drop))
     run(command, "prune", "--max-unused", "0")
@@ -517,23 +703,108 @@ def erase(config, scope, key):
     return dict(encrypted_history="partial" if blocked else "purged", blocked=blocked, replaced=len(replacements),
                 older_replaced=len(rewritten), older_files_removed=sum(rewritten.values()),
                 retired=len(drop), recoverable=len(reachable), unrecoverable=len(needed) - len(reachable),
-                recovery_checkpoint=latest["snapshot"])
+                recovery_checkpoint=latest["snapshot"], scanned=cache.scanned, reused=cache.hits)
+
+
+def approved(config, key, digest):
+    scope = json.loads(run(config["receiver"], "purge-scope-" + key))
+    if not HEX.fullmatch(digest) or digest != scope["digest"] or key not in scope["tokens"]:
+        raise ValueError("History requires a completed matching library purge")
+    return scope
+
+
+def queue_path(config):
+    return Path(config["purge_policy"]).with_name("history-queue.json")
+
+
+def submit(config, request):
+    """Acknowledge only durable exclusions and a separately authenticated job."""
+    key = session_token(*purge_filter.session(request["root"]))
+    scope = approved(config, key, request["apply"])
+    path = queue_path(config)
+    with exclusive(path.with_suffix(".lock")):
+        jobs = json.loads(path.read_bytes()) if path.exists() else {}
+        if key in jobs:
+            job = jobs[key]
+            if job["digest"] != scope["digest"] or job["repository"] != config["repository_id"]:
+                raise ValueError("Queued purge identity changed")
+            return job["result"]
+        check_repository(config)
+        install(config, scope, key)
+        result = dict(encrypted_history="queued", blocked={})
+        jobs[key] = dict(digest=scope["digest"], repository=config["repository_id"], result=result)
+        publish(path, jobs)
+        return result
+
+
+def combine(scopes):
+    """Combine only receiver-approved scopes. Resolve successive edits to a shared history."""
+    tokens, snapshots, histories = set(), set(), {}
+    for scope in scopes:
+        tokens.update(scope["tokens"])
+        snapshots.update(scope["snapshots"])
+        for old, new in scope["histories"].items():
+            if histories.setdefault(old, new) != new:
+                raise ValueError("Conflicting history revisions")
+    for old, new in histories.items():
+        seen = {old}
+        while new in histories:
+            if new in seen:
+                raise ValueError("Cyclic history revisions")
+            seen.add(new)
+            new = histories[new]
+        histories[old] = new
+    return dict(tokens=sorted(tokens), snapshots=sorted(snapshots), histories=histories)
+
+
+def drain(config):
+    path = queue_path(config)
+    if not path.exists():
+        return
+    with exclusive(path.with_suffix(".worker"), wait=False):
+        with exclusive(path.with_suffix(".lock")):
+            jobs = json.loads(path.read_bytes())
+            tokens = set(json.loads(Path(config["purge_policy"]).read_bytes()))
+        pending = {k: v for k, v in jobs.items() if v["result"]["encrypted_history"] not in ("purged", "partial")}
+        if not pending:
+            return
+        current = committed(config)
+        if all(v["result"]["encrypted_history"] == "awaiting_clean_capture" and
+               v["result"].get("baseline") == current for v in pending.values()):
+            return
+        scopes = []
+        for key, job in pending.items():
+            if not HEX.fullmatch(key) or job["repository"] != config["repository_id"]:
+                raise ValueError("Invalid queue identity")
+            scopes.append(approved(config, key, job["digest"]))
+        scope = combine(scopes)
+        if not set(scope["tokens"]) <= tokens or not all(HEX.fullmatch(token) for token in tokens):
+            raise ValueError("Collector policy no longer covers queued exclusions")
+        check_repository(config)
+        with ExitStack() as locks:
+            result = process(config, scope, tokens, locks)
+        with exclusive(path.with_suffix(".lock")):
+            latest = json.loads(path.read_bytes())
+            for key, job in pending.items():
+                if latest.get(key) != job:
+                    raise ValueError("Queue changed during purge")
+                latest[key]["result"] = result
+            publish(path, latest)
+        return result
 
 
 def main():
-    if os.environ.get("SSH_ORIGINAL_COMMAND") != "purge-history" or len(sys.argv) != 1:
+    local = (sys.argv[1:] == ["--drain"] and "SSH_ORIGINAL_COMMAND" not in os.environ and os.geteuid() == 0)
+    if not local and (os.environ.get("SSH_ORIGINAL_COMMAND") != "purge-history" or len(sys.argv) != 1):
         raise ValueError("Use the dedicated history operator")
     config = json.loads(Path("/etc/agent-conversation-archive/history.json").read_bytes())
-    request = json.loads(sys.stdin.buffer.read(16 * 1024**2))
-    key = session_token(*purge_filter.session(request["root"]))
-    with ExitStack() as locks:
-        for file in (Path(config["delivery_lock"]), Path(config["capture_root"]).parent / "prepare.lock"):
-            lock = locks.enter_context(file.open("r"))
-            fcntl.flock(lock, fcntl.LOCK_EX)
-        scope = json.loads(run(config["receiver"], "purge-scope-" + key))
-        if request["apply"] != scope["digest"]:
-            raise ValueError("History requires a completed matching library purge")
-        print(json.dumps(erase(config, scope, key)))
+    if local:
+        result = drain(config)
+        if result:
+            print(result["encrypted_history"])
+    else:
+        request = json.loads(sys.stdin.buffer.read(16 * 1024**2))
+        print(json.dumps(submit(config, request)))
 
 
 if __name__ == "__main__":

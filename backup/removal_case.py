@@ -772,8 +772,11 @@ def main():
         args.case = uuid.uuid4().hex[:12]
     case = Case(args)
     case.folder.mkdir(parents=True, exist_ok=True, mode=0o700)
-    with (case.folder / ".lock").open("a") as lock:
+    # Hold one case through its journal update. Only destructive operations
+    # serialize across cases. Reload after waiting so a stale plan cannot win.
+    with case.path.with_suffix(".lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
+        case = Case(args)
         if args.op == "new":
             session(args.root)
             case.data = dict(schema=1, root=args.root, sessions={}, files=[], archive=[], places={}, leads={})
@@ -786,7 +789,9 @@ def main():
         elif args.op == "show":
             answer = {path: case.data["leads"][path]["names"] for path in open_leads(case, case.data.get("handled", ()))} if args.leads else case.data
         elif args.op == "apply":
-            answer = apply(case)
+            with (case.folder / ".lock").open("a") as writer:
+                fcntl.flock(writer, fcntl.LOCK_EX)
+                answer = apply(case)
         elif "journal" in case.data:
             raise ValueError("This case is being removed. Only `apply` can continue")
         elif args.op == "abandon":

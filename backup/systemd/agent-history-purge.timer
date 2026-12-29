@@ -1,0 +1,10 @@
+[Unit]
+Description=Resume pending encrypted history work after captures and restarts
+
+[Timer]
+OnBootSec=1min
+OnUnitInactiveSec=1min
+AccuracySec=10s
+
+[Install]
+WantedBy=timers.target

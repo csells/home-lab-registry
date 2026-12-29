@@ -836,7 +836,13 @@ they know belongs with them. If the request leaves one out, the writer answers
   It accepts the verb `purge` and reads `/etc/agent-conversation-archive/receiver.json`.
 * **Controller.** Give the backup controller a second forced key for
   `/usr/bin/python3 -B /opt/agent-conversation-archive/purge_history.py` with
-  the same restrictions. Settings are below.
+  the same restrictions. Install [purge_scan.py](purge_scan.py) alongside it and
+  enable [the timer](systemd/agent-history-purge.timer) with
+  [its service](systemd/agent-history-purge.service). Only the local worker can
+  drain the queue. Keep one controller per repository. During an upgrade,
+  preserve the existing delivery and prepare lock files. If a synchronous job
+  is still running, leave its release in place and gate the worker on the
+  existing locks. Verify the old result before resuming its case.
 * **Operator Mac.** Install the updated [operator](archive_operator.py) and
   attest its digest in the registry. Beside it, in private mode 0600 files, put
   `operator.purge.json` and `operator.history.json`, each with `destination`,
@@ -868,7 +874,13 @@ The controller reads a private `/etc/agent-conversation-archive/history.json`:
 * Install the exporters folder with the collector. Set `purge_policy` in both
   configurations to the same private file outside the capture tree. Initialize
   it once with an empty JSON array. Include it in controller configuration
-  recovery. Keep the exclusions when restoring.
+  recovery together with the adjacent private `history-queue.json`. Keep both
+  when restoring. The queue contains hashed approvals and results. The adjacent
+  `history-index` directory is disposable. Keep all three outside the repository.
+* Set `index_checkpoints` to true in the scheduled checkpoint configuration and
+  supply the same `repository_id`, `capture_root`, `scratch` and `purge_policy`.
+  This indexes the verified locator during readback. Reserve scratch for the
+  locator database and private space for the index.
 * `search_older_layouts` reads every byte of each older snapshot for the IDs.
   Without it those that do not name the session in a path are reported as
   `not searched`.
@@ -888,10 +900,31 @@ delivery or checkpoint export. The locator keeps hashed exclusions, which travel
 in later checkpoints, so a late or replayed receipt cannot restore the session.
 For recovery use a checkpoint containing every purge.
 
-The first backup run installs the exclusions. It returns
-`awaiting_clean_capture` while the newest capture still holds the session, and
-`awaiting_delivery` while a capture that holds it has not reached the archive.
-Repeat it after the next scheduled capture and delivery. Each affected capture
+The controller checks the completed library purge, installs exclusions and
+durably queues the approved digest. The Mac can then return `queued`. Each
+case has its own lock. Applications still serialize across cases. The worker
+rechecks each digest and coalesces the pending scopes into a single pass.
+Repeated requests return the saved status. A combined job reports any
+unresolved backup against all its cases. A partial result needs investigation.
+
+The worker checks the committed capture first. It reports
+`awaiting_clean_capture` while that capture still holds the session and
+`awaiting_delivery` when delivery must finish first. The timer resumes the job
+after a restart or a new capture. The worker holds neither delivery nor prepare
+locks during discovery. It takes both before rewriting and checks the committed
+capture, pending upload, inventory, exclusions, delivery receipts and checkpoint
+generation. A changed plan returns `retry` and the next pass starts from the
+new state. A worker error leaves the queue pending. Inspect the service result
+and private journal before diagnosing a quiet job.
+
+The private index is keyed by repository, capture root, classifier version and
+immutable snapshot ID. It stores digests of paths, file sizes and answers to
+hashed ownership queries. Only identical answers allow reuse. Operations
+that enumerate the policy require the same whole policy. A missing or corrupt
+entry requires a fresh scan. Snapshot age alone never proves absence.
+For a new ownership predicate or layout, bump the index version.
+
+Each affected capture
 is restored, filtered, saved, read back in full and compared. Before any snapshot is
 forgotten, every file that could be recovered before must still resolve in the
 snapshots that will remain. Otherwise the command stops with nothing forgotten.

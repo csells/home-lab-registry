@@ -138,9 +138,12 @@ removal apply CASE
 ```
 
 It checks everything again and refuses if anything differs from the approved
-list. Repeat the same command after an interruption. If the backups are `awaiting
-delivery` or `awaiting clean capture`, run it again after the next scheduled
-capture has been delivered.
+list. Repeat the same command after an interruption. If the backups are
+`queued` or `retry`, physical erasure is pending. The controller timer continues
+the job. Use the same case to retrieve its result. If the backups are
+`awaiting delivery` or `awaiting clean capture`, check again after the next
+scheduled capture and delivery. A partial result lists unresolved backups.
+Keep each review separate even when the worker shares a pass across cases.
 
 Codex keeps deleted text in unused space in its databases. The tool rewrites them,
 but only while nothing has them open. If `left` says so, ask the user to close

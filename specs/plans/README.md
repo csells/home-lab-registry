@@ -17,6 +17,7 @@ the public repository and this index.
 | [0016 Mac conversation coverage](0016-mac-conversation-coverage.md) | Production captures every agent store on the operator Mac since December 28. Open: the next daily receipts and release of the held predecessor. |
 | [0017 Permanent thread purge](0017-thread-purge.md) | The first version failed an adversarial review in both directions and was not deployed. Plan 0018 replaced how it decides ownership. |
 | [0018 Session lineage and guided removal](0018-session-lineage-and-guided-removal.md) | Records which thread or session started each agent session, and removes a session through an investigating agent, an approved list and fixed code. In production since December 28. Removal has only deleted anything on staging. Open: the first production removal and how long its backup step takes, BB's own deletion, hook enrollment and agents without hooks. |
+| [0019 Background archive removal](0019-background-archive-removal.md) | Controller candidate and recovery drill in disposable staging. |
 
 ## Archived
 

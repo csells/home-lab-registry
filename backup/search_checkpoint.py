@@ -194,7 +194,16 @@ def verify(stream, expected, *, restore=None, archive=None, destination=None):
     return len(actual)
 
 
-def save(config, *, full=False):
+def save(config, *, full=False, restore=None):
+    if not full and restore is None and config.get("index_checkpoints"):
+        from purge_scan import Index
+
+        with tempfile.TemporaryDirectory(dir=config["scratch"]) as scratch:
+            locator = Path(scratch).resolve() / "locations.db"
+            result = save(config, restore={"locations.db": locator})
+            with closing(sqlite3.connect(locator.as_uri() + "?mode=ro", uri=True)) as db:
+                Index(config).checkpoint(result["snapshot"], db.execute("SELECT path,member,hash FROM files"))
+            return result
     restic, reader = config["restic_command"], config["reader_command"]
     if full:
         op, tag_name, filename = "archive", "agent-session-local-archive", "agent-session-local-archive.tar"
@@ -214,7 +223,7 @@ def save(config, *, full=False):
             snapshot = next(r["snapshot_id"] for r in map(json.loads, log) if r.get("message_type") == "summary")
     archive = {} if full else None
     with subprocess.Popen([*restic, "dump", snapshot, "/" + filename], stdout=subprocess.PIPE) as read:
-        count = verify(read.stdout, gen, archive=archive)
+        count = verify(read.stdout, gen, archive=archive, restore=restore)
         if read.wait():
             raise RuntimeError("Checkpoint repository read failed")
     result = dict(snapshot=snapshot, generation=gen, checked_members=count)

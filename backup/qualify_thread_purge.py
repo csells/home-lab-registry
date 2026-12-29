@@ -96,7 +96,10 @@ class Lab:
             self.collect()
 
     def configure(self):
-        (self.root / "rules.json").write_text(json.dumps(RULES))
+        rules = RULES.copy()
+        if not (self.home / rules["codex_projection_database"]).exists():
+            rules.pop("codex_projection_database")
+        (self.root / "rules.json").write_text(json.dumps(rules))
         (self.root / "policy").write_text("[]")
         python = [sys.executable, "-B"]
         scope = dict(scope="qualification", incremental=True)
@@ -277,8 +280,9 @@ else:
                     (folder / name).unlink(missing_ok=True)
                 row, name = rows[-generation]
                 self.place(row, folder / name)
-        pin, _ = self.data["history"]
-        self.place(dict(hash=pin), self.home / ".claude/history.jsonl")
+        if self.data.get("history"):
+            pin, _ = self.data["history"]
+            self.place(dict(hash=pin), self.home / ".claude/history.jsonl")
 
     def collect(self, deliver=True):
         """One scheduled run: capture, encrypt, verify, deliver, index."""
@@ -670,12 +674,106 @@ def verify_databases(lab, ids, counts):
     assert seen, "no database was inspected"
 
 
+def part_batch(lab, report):
+    """Two real reviews sharing captures, a cold restart and a fresh machine restore."""
+    history = lab.history
+    history["delivery_lock"] = str(lab.root / "delivery.lock")
+    history["index_checkpoints"] = True
+    requests, ids = [], set()
+    survivors = lab.rows()
+    search_checkpoint.save(history)
+    for role in ("target", "second"):
+        thread = lab.roles[role]
+        expected, mine = lab.expected(role)
+        assert expected
+        survivors -= expected
+        ids.update(mine)
+        purge_library(lab, thread)
+        scope, _ = lab.scope(thread)
+        request = dict(root="bb:" + thread, apply=scope["digest"])
+        requests.append(request)
+        assert purge_history.submit(history, request)["encrypted_history"] == "queued"
+    try:
+        purge_history.submit(history, dict(requests[0], apply=requests[1]["apply"]))
+        raise AssertionError("The controller accepted another review's digest")
+    except ValueError:
+        pass
+    with purge_history.exclusive(purge_history.queue_path(history).with_suffix(".worker")):
+        try:
+            purge_history.drain(history)
+            raise AssertionError("Two workers entered the same repository")
+        except BlockingIOError:
+            pass
+    # Verify a multi-directory restore against original manifest digests.
+    for snapshot in lab.snapshots():
+        sid = snapshot["id"]
+        paths = purge_history.files(lab.restic, sid)
+        group = []
+        for source in ("mac-native", "bb-current"):
+            directory = lab.current / source
+            manifest = str(directory / "manifest.json")
+            if manifest in paths:
+                data = json.loads(purge_history.run(lab.restic, "dump", sid, manifest))
+                group.extend((str(directory), r["path"], False, ((r["path"], r["sha256"]),))
+                             for r in data["files"] if lab.roles["keep"] in r["path"] or r["path"].endswith(".jsonl"))
+        if len({item[0] for item in group}) == 2:
+            with purge_history.restore_batch(lab.restic, sid, lab.root / "scratch", group) as root:
+                assert sum(path.is_file() for path in root.rglob("*")) == len(group)
+            report["batch_files"] = len(group)
+            break
+    assert "batch_files" in report
+    lab.check_library(survivors)
+    original = purge_history.files
+    inspected = []
+
+    def track(command, sid):
+        # Acquiring both nonblocking proves discovery is not holding the writers.
+        with purge_history.exclusive(Path(history["delivery_lock"]), wait=False), \
+                purge_history.exclusive(lab.staging / "prepare.lock", wait=False):
+            inspected.append(sid)
+            return original(command, sid)
+
+    start = time.monotonic()
+    with patch.object(purge_history, "files", track):
+        waiting = purge_history.drain(history)
+        assert waiting["encrypted_history"] == "awaiting_clean_capture", waiting["encrypted_history"]
+        assert purge_history.drain(history) is None
+    assert inspected == [purge_history.committed(history)]
+    report.update(preflight_seconds=round(time.monotonic() - start, 2), preflight_listings=len(inspected),
+                  snapshots_before=len(lab.snapshots()), survivors=sum(survivors.values()))
+    lab.collect()
+    lab.check_library(survivors)
+    real = purge_history.replace_capture
+    written = []
+
+    def interrupt(*args):
+        written.append(real(*args))
+        raise Killed()
+
+    try:
+        with patch.object(purge_history, "replace_capture", interrupt):
+            purge_history.drain(history)
+        raise AssertionError("No shared capture was rewritten")
+    except Killed:
+        assert len(written) == 1
+    result = purge_history.drain(history)
+    assert result["encrypted_history"] == "purged" and not result["unrecoverable"], result["encrypted_history"]
+    assert result["reused"] and result["replaced"] == 2
+    assert written[0] in {row["id"] for row in lab.snapshots()}
+    for request in requests:
+        assert purge_history.submit(history, request) == result
+    assert purge_history.drain(history) is None
+    assert not lab.residue(ids), "Removed session still recoverable"
+    lab.restore(result["recovery_checkpoint"])
+    report.update(replaced=result["replaced"], reused=result["reused"], restored=True, resumed=True)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--bb-source", type=Path, help=argparse.SUPPRESS)
     parser.add_argument("subset", type=Path, nargs="?")
     parser.add_argument("codex", type=Path, nargs="?")
-    parser.add_argument("--part", choices=["target", "later", "codex", "family", "prompts", "older", "edges"])
+    parser.add_argument("--part", choices=["batch", "target", "later", "codex", "family", "prompts", "older", "edges"])
     args = parser.parse_args()
     if args.bb_source:
         return bb_source(args.bb_source)
