@@ -555,15 +555,20 @@ incidents and groups newly active categories into one message. Controller checkp
 check the local writer's registry service before exposing a generation.
 
 Permanent removal of a session has been installed in production since December
-28, 2026. No session has been removed there yet, so only its lookup has run against
-the full archive and its deletion is proven on staging alone. An agent investigates with a [case tool](../../backup/removal_case.py),
+28, 2026. The first production removal reached the library. Recovery after
+encrypted cleanup has been verified on staging. An agent investigates with
+a [case tool](../../backup/removal_case.py),
 the owner approves one exact list in BB, and fixed code deletes it. One set of
 [ownership rules](../../backup/exporters/purge_filter.py) serves the collector,
 the receiver, the backup controller and the source machine. The collector and
 later checkpoints see only hashed session IDs. The
 [library step](../../backup/thread_purge.py) refuses a list that leaves out
 anything the archive records. The [backup step](../../backup/purge_history.py)
-replaces affected captures and forgets the originals only after every other file
+installs exclusions and queues each verified digest. A
+[worker](../plans/0019-background-archive-removal.md) checks the current
+capture first and reuses verified scans of immutable snapshots. It takes
+the delivery and capture locks to revalidate the plan before writing
+replacements. It replaces affected captures and forgets the originals only after every other file
 resolves without them. Backups in earlier layouts go through the
 [same proof](../../backup/older_backups.py), file by file. The [source step](../../backup/purge_sources.py) handles
 provider files on the Mac. The tool reports `complete` only when nothing remains

@@ -16,8 +16,8 @@ the public repository and this index.
 | [0014 Pool images for every test VM](0014-pool-recipes-for-every-test-vm.md) | Open: moving hand-made test guests into pools, the NVMe move, and plan 0015's remainder: sized Mac leases, image-import edge cases and a pinned compiler. |
 | [0016 Mac conversation coverage](0016-mac-conversation-coverage.md) | Production captures every agent store on the operator Mac since December 28. Open: the next daily receipts and release of the held predecessor. |
 | [0017 Permanent thread purge](0017-thread-purge.md) | The first version failed an adversarial review in both directions and was not deployed. Plan 0018 replaced how it decides ownership. |
-| [0018 Session lineage and guided removal](0018-session-lineage-and-guided-removal.md) | Records which thread or session started each agent session, and removes a session through an investigating agent, an approved list and fixed code. In production since December 28. Removal has only deleted anything on staging. Open: the first production removal and how long its backup step takes, BB's own deletion, hook enrollment and agents without hooks. |
-| [0019 Background archive removal](0019-background-archive-removal.md) | Controller candidate and recovery drill in disposable staging. |
+| [0018 Session lineage and guided removal](0018-session-lineage-and-guided-removal.md) | Records which thread or session started each agent session, and removes a session through an investigating agent, an approved list and fixed code. In production since December 28. The first production library removal succeeded. Encrypted history verification, BB deletion checks, hook enrollment and agents without hooks remain open. |
+| [0019 Background archive removal](0019-background-archive-removal.md) | Deployed December 28 after a successful restore drill. The first scheduled index and full-scale queued pass remain to be verified. |
 
 ## Archived
 

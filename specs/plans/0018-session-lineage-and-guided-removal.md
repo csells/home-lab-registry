@@ -2,7 +2,8 @@
 
 Status: active, 2026-12-28. Lineage and guided removal are installed in production
 as release `4c9ab1c`. Removal ran end to end on staging against isolated copies
-of real sessions. No session has been removed in production.
+of real sessions. The first production library removal succeeded. See
+[plan 0019](0019-background-archive-removal.md) for the controller upgrade.
 
 An adversarial review of the staged [thread purge](0017-thread-purge.md) failed
 it both ways: it deleted the only full copy of sessions it reported keeping,
@@ -185,12 +186,12 @@ keys and its review route were then deleted.
 
 ### Open
 
-- [ ] **First production removal.** Deletion has not run on the full archive or on
-  Google Drive.
-- [ ] **Time a backup removal.** The code reads every index checkpoint and every
-  older backup in full, about 400 GB, and holds the delivery lock while it does.
-  Measure that before the first use. Backups made before the session began could
-  be skipped if a safe rule for that can be shown.
+- [ ] **First production removal.** Verify the encrypted history result and
+  recovery checkpoint independently of the library result.
+- [ ] **Time a backup removal.** The original synchronous scan held both writer
+  locks for over seven hours. Measure the first queued pass and the cost of
+  subsequent passes with the new index. Snapshot age alone cannot establish
+  which sessions a backup holds.
 - [ ] **Unlisted files in older backups.** The manifest shows only files the
   library indexed. Other files, and backups it never indexed, have not been
   seen. If one has no clear owner, that backup is reported and kept.
