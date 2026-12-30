@@ -1,13 +1,46 @@
 """Regression checks for Codex projection deltas."""
 
-from contextlib import closing
+from contextlib import closing, redirect_stdout
+from io import StringIO
 import json
 from pathlib import Path
 import sqlite3
 import tempfile
 import unittest
+from unittest.mock import patch
 
+import bb_history
 import codex_projection
+
+
+class BBInventoryTests(unittest.TestCase):
+    def test_inventory_reads_committed_wal_without_creating_source_sidecars(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            live = root / "live"
+            live.mkdir()
+            source = root / "bb.db"
+            with closing(sqlite3.connect(live / "bb.db")) as writer:
+                writer.execute("PRAGMA journal_mode=WAL")
+                writer.execute("CREATE TABLE threads(id, project_id, deleted_at, created_at)")
+                writer.execute("INSERT INTO threads VALUES ('thread', 'project', NULL, 1)")
+                writer.commit()
+                for suffix in ("", "-wal"):
+                    (root / ("bb.db" + suffix)).write_bytes((live / ("bb.db" + suffix)).read_bytes())
+            before = {path.name: path.read_bytes() for path in root.iterdir() if path.is_file()}
+            def digest(private_db, thread):
+                self.assertNotEqual(private_db, source)
+                self.assertEqual(thread, "thread")
+                return (), (), (), "revision"
+
+            output = StringIO()
+            with (patch("sys.argv", ["bb_history.py", "--inventory"]),
+                  patch.object(bb_history, "bb_bytes", return_value=json.dumps({"dataDir": str(root)}).encode()),
+                  patch.object(bb_history, "thread_inventory", side_effect=digest),
+                  redirect_stdout(output)):
+                self.assertEqual(bb_history.main(), 0)
+            self.assertEqual(json.loads(output.getvalue())["revisions"], {"thread": "revision"})
+            self.assertEqual(before, {path.name: path.read_bytes() for path in root.iterdir() if path.is_file()})
 
 
 class CodexProjectionTests(unittest.TestCase):
