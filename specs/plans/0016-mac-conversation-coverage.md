@@ -16,7 +16,8 @@ on that path. Distinguish intentional removals from newly missing sources.
 Rehearse the controller rollback and release the held predecessor only
 after several good daily receipts.
 Check the same source inventory against [hourly collection](0020-incremental-conversation-exports.md#hourly-collection-on-the-archive-vm)
-separately. Its initial review sampled BB and native sessions.
+separately. Two operator-started production rounds matched the census for
+both enrolled sources. Scheduled evidence remains open.
 
 ## Acceptance criteria
 

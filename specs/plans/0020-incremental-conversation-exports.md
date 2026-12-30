@@ -1,6 +1,6 @@
 # 0020 Incremental conversation exports
 
-Status: active, reconciled 2026-12-29. The [hourly controller](../architecture/current.md#hourly-collection-on-the-archive-vm) passed a scoped review. Fleet coverage, continuity and off-host recovery remain open.
+Status: active, reconciled 2026-12-29. The [hourly controller](../architecture/current.md#hourly-collection-on-the-archive-vm) is live on the indexed archive VM. Fleet coverage, continuity and off-host recovery remain open.
 
 ## Hourly collection on the archive VM
 
@@ -8,18 +8,15 @@ Use a single persistent hourly timer on the indexed archive VM. Keep the
 workstation an ordinary producer. Verify independent encrypted recovery
 of incremental revisions through a restore on another machine.
 
-- [ ] Discover machines and service producers from the registry each round.
-  Invoke only enrolled exporters through pinned, restricted routes. Compare
-  full profile inventories with receipts. Keep the three accepted gaps visible
-  and fail scoped health on additional gaps. Replace workstation census
-  relays with independently authenticated checks from the archive VM.
-- [ ] Pull incremental changes into the local receiver. Preserve its checkpoints,
-  exclusions and writer lock. Continue past offline machines and retry next hour.
-  Observe consecutive hourly triggers and one catch-up after downtime. Require a final receipt before worker teardown.
-- [ ] At cutover drain the workstation sender first, preserve its configuration
-  and the receiver state, verify a single controller and two successful rounds.
-  For rollback drain the VM timer before restoring the old sender against the
-  latest checkpoints. Keep the same exclusions in both directions.
+- [ ] Replace workstation census relays with independently authenticated
+  checks from the archive VM. Keep the three accepted gaps visible and
+  fail scoped health on additional gaps.
+- [ ] Verify consecutive scheduled hourly triggers and one catch-up after
+  downtime. Check that unreachable machines recover on the next round.
+  Verify a final receipt before worker teardown.
+- [ ] Rehearse rollback under the [switch procedure](../../backup/README.md#hourly-session-collection-on-the-indexed-archive-vm).
+  Drain the VM timer before restoring the old sender against the latest
+  checkpoints. Keep the same exclusions in both directions.
 
 The [vision](../vision/agentic-session-backup.md) covers every agent on every
 eligible machine. Export conversations for durable browsing and search.

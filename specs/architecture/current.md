@@ -454,12 +454,12 @@ has been exercised.
 
 ## Agent conversation archive
 
-On December 29, 2026 the registry listed `8321c42` for incremental session
-search. A [login agent](../../backup/exporters/session_launch_agent.py)
-on the enrolled workstation requested collection every five minutes.
-The [hourly controller](#hourly-collection-on-the-archive-vm) passed a
-separate staging review. Search receipts alone cannot establish off-host
-recovery of new revisions.
+On December 29, 2026 the [hourly controller](#hourly-collection-on-the-archive-vm)
+in `abf673b` took over production collection on the indexed archive VM.
+The [workstation login agent](../../backup/exporters/session_launch_agent.py)
+from `8321c42` is disabled. The workstation still exports its sessions
+and relays some census requests. Search receipts alone cannot establish
+off-host recovery of new revisions.
 
 The separate daily capture retains changed source files in restic on Drive.
 The [cumulative collection](../plans/archive/0011-cumulative-agent-session-files.md)
@@ -936,6 +936,22 @@ ranges and prefixes plus 1,599,860 payload bytes reconstructed 495,407,067
 bytes. That figure excludes framing, source reads and indexing. The earlier
 [edit measurements](../research/2026-12-28-archive-qualification.md#bb-edits-inside-an-event-history)
 account for block inventory and test rejection of corrupt reuse.
+
+Production release `abf673b` disabled the former login agent and both
+upload sockets after the last sender finished. The first publication
+failed because the migrated index still referenced its earlier mount.
+The service inherited the old receiver's read-only alias in a private
+drop-in. All 46,699 distinct indexed locations were readable in its mount
+namespace. The receiver then finished the pending publication under lock.
+
+Two operator-started production rounds took 325 and 235 seconds. They
+matched the independent census for both sources, preserved all 58
+exclusions and reported no missing files, deferrals or source issues.
+Observation to search took 120 and 114 seconds for BB and 102 and 94
+seconds for native sessions. The final index held 34,422 current entries.
+The persistent hourly timer is enabled. Three unknown machines keep
+whole-fleet status incomplete. The [remaining checks](../plans/0020-incremental-conversation-exports.md#hourly-collection-on-the-archive-vm)
+include scheduled runs and recovery after downtime.
 
 ## Configuration backup and recovery
 

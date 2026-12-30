@@ -1700,6 +1700,17 @@ review routes, accounts and checkpoints separate.
    whole changed file. Compare `reused_prefix_bytes` with `payload_bytes`
    and `stored_bytes` to distinguish transfer savings from storage savings.
 
+**Existing index paths.** A migrated index can still name an earlier
+mount. Before switching, check distinct local paths in both `search_files`
+and `search_versions` as the writer inside the new unit's mount namespace.
+Carry over any verified read-only alias from the receiver in a private
+systemd drop-in. Bind only the archive's mount to its recorded prior path.
+Keep the library and work tree under one writable parent so hard links
+still work. Keep producer keys and registry settings read-only. Check that
+every indexed path opens and a changed export publishes successfully.
+A failed acknowledgement can leave `fleet-pending`. Let the receiver finish
+it under its writer lock before accepting the next checkpoint.
+
 **Switch and rollback.** Keep the legacy [upload units](session_receiver_units.py)
 and [Mac sender](exporters/session_launch_agent.py) available for rollback.
 Save their configuration and verified recovery material independently.
