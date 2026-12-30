@@ -1,6 +1,6 @@
 # Session lineage and guided removal
 
-Status: active, reconciled 2026-12-28. Release `4c9ab1c` introduced
+Status: active, reconciled 2026-12-29. Release `4c9ab1c` introduced
 [guided removal](../research/2026-12-28-archive-qualification.md#lineage-and-guided-removal).
 The [background worker](0019-background-archive-removal.md) handles encrypted
 history separately. A successful library removal leaves those checks open.
@@ -17,8 +17,11 @@ long-lived process can pass stale context to an unrelated session.
   sessions as "starter unknown".
 - [ ] **Enroll the recorder** on each machine that runs Claude or Codex.
   Confirm delivery and distinguish an unknown starter from a root.
-- [ ] **Store links for every provider with the published archive**, so a reader can query them
-  without walking the files. The staged Codex lookup covers only a subset.
+- [ ] **Verify link coverage for every provider.** The [owner index](../../backup/thread_purge.py)
+  stores links alongside session members and the [reader](../../backup/session_context.py)
+  queries them without walking files. [Family navigation](../research/2026-12-28-archive-qualification.md#live-collection-on-independent-storage)
+  worked in staging. Compare the published links with native and recorded
+  launch evidence for each provider.
 
 ## Carried from archived plans
 
@@ -51,8 +54,9 @@ covers isolated copies and older layouts.
   seen. If one has no clear owner, that backup is reported and kept.
 - [ ] **BB's own deletion.** Staging used a stand-in for `bb thread delete`. BB
   also leaves deleted text in unused space in its database until it reuses it.
-- [ ] **Google Drive and production scale.** Staging uses a local repository and
-  a subset of the archive. The largest older backup holds about 13 GB of indexed
+- [ ] **Google Drive and production scale.** The [full-size family drill](../research/2026-12-28-archive-qualification.md#full-size-family-removal)
+  covered a disposable session library. Verify older encrypted backups on
+  Drive separately. The largest older backup holds about 13 GB of indexed
   files, and rewriting it needs that much scratch space.
 - [ ] **More agent trials**, scoring both misses and wrongful claims. One trial
   shows the procedure can be followed, not how often agents get it right. It did

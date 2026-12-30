@@ -1,5 +1,5 @@
 [Unit]
-Description=Reconcile producers and send incremental conversation exports
+Description=Pull and index enrolled session changes on the archive VM
 After=network-online.target
 Wants=network-online.target
 
@@ -10,4 +10,4 @@ UMask=0077
 PrivateTmp=yes
 NoNewPrivileges=yes
 WorkingDirectory=/opt/agent-conversation-archive
-ExecStart=/usr/bin/python3 -B exporters/fleet_sender.py /etc/agent-conversation-archive/fleet.json
+ExecStart=/usr/bin/python3 -E -s -B exporters/fleet_sender.py /etc/agent-conversation-archive/fleet.json --hourly

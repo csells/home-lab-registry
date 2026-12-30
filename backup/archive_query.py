@@ -16,10 +16,17 @@ from archive_index import indexed
 from archive_status import mark_dashboard, status
 
 
-def query(work, request):
+def query(work, request, *, fleet_config=None):
     op = request["op"]
     if op == "collection-status":
-        return status(work)
+        result = status(work)
+        if fleet_config:
+            from archive_operator import fleet_status
+            try:
+                result["fleet"] = fleet_status(Path(fleet_config), work=work)
+            except (ValueError, TypeError, KeyError, OSError):
+                result["fleet"] = dict(state="unavailable", ready=False, reachable_fresh=False)
+        return result
     if op not in ("collection-list", "collection-search"):
         raise ValueError("Unsupported archive query")
     result = indexed(request, work / "locations.db", None, work / "config")
@@ -40,8 +47,9 @@ if __name__ == "__main__":
         if len(raw) > 16384 or len(sys.argv) != 1:
             raise ValueError("Invalid query")
         config = Path("/etc/agent-conversation-archive/query.json")
-        work = Path(json.loads(config.read_bytes())["work"])
-        print(json.dumps(query(work, json.loads(raw))))
+        settings = json.loads(config.read_bytes())
+        work = Path(settings["work"])
+        print(json.dumps(query(work, json.loads(raw), fleet_config=settings.get("fleet_config"))))
     except Exception:
         # Do not disclose private paths, configuration or backend diagnostics.
         os.write(error, b"Archive query failed.\n")

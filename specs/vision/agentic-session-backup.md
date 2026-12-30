@@ -27,7 +27,12 @@ last change searchable. Distinguish an idle source from an unreachable,
 unsupported or unexamined one. Surface gaps with a reason and a way to resolve
 them. A successful scheduled job alone cannot establish coverage.
 
-## Capture changes as they happen
+## Collect changes hourly
+
+The indexed archive VM schedules collection for the whole lab. Each machine
+exports its own session changes when contacted. If a machine is offline, show
+the gap and catch up at the next reachable round. Temporary workers need a
+final collection before they disappear.
 
 After initial enrollment, export new sessions, appended turns, corrections,
 metadata changes and new attachments. Reuse unchanged content. A rename should

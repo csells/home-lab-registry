@@ -1,8 +1,10 @@
 # Mac conversation coverage
 
-Status: active, reconciled 2026-12-28. Release `f77cbe0` added discovery
+Status: active, reconciled 2026-12-29. Release `f77cbe0` added discovery
 of custom stores. The [rollout](../research/2026-12-28-archive-qualification.md#mac-coverage-rollout)
-verified two captures and the custom Goose store. Later changes to the
+verified two captures and all 3,921 files in the custom Goose store.
+The [interrupted upload drill](../research/2026-12-28-archive-qualification.md#interrupted-upload-and-turn-coverage)
+also verified recovery of 32 Goose sessions in isolation. Later changes to the
 controller and reader are in [the architecture](../architecture/current.md#agent-conversation-archive).
 
 ## Remaining checks
@@ -13,6 +15,8 @@ pinned readback. Check the [original acceptance criteria](#acceptance-criteria)
 on that path. Distinguish intentional removals from newly missing sources.
 Rehearse the controller rollback and release the held predecessor only
 after several good daily receipts.
+Check the same source inventory against [hourly collection](0020-incremental-conversation-exports.md#hourly-collection-on-the-archive-vm)
+separately. Its initial review sampled BB and native sessions.
 
 ## Acceptance criteria
 
@@ -27,7 +31,8 @@ after several good daily receipts.
 
 ## Known limits
 
-Recheck these limits against [the session export design](0020-incremental-conversation-exports.md).
+These observations describe the [December rollout](../research/2026-12-28-archive-qualification.md#production-results).
+Recheck them against [the session export design](0020-incremental-conversation-exports.md).
 Keep each visible until the relevant source and receiver have been verified.
 
 - Codex prompt history (`.codex/history.jsonl`) is archived but not searchable.

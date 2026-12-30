@@ -1,8 +1,8 @@
 [Unit]
-Description=Check for session changes every five minutes and catch up after downtime
+Description=Collect session changes hourly and catch up after downtime
 
 [Timer]
-OnCalendar=*-*-* *:00/5:00
+OnCalendar=hourly
 AccuracySec=10s
 Persistent=true
 

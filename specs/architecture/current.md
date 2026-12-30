@@ -1,8 +1,7 @@
 # Current home-lab architecture
 
 The platform release record covers `68790f1c`. The [archive](#agent-conversation-archive)
-has a separate release cycle. Its December 28, 2026 review distinguishes
-the installed services from the incremental export candidate.
+has a separate release cycle.
 Use the registry for current inventory, access and operational evidence.
 
 The [vision](../vision/home-lab.md) describes intended outcomes. The
@@ -455,7 +454,14 @@ has been exercised.
 
 ## Agent conversation archive
 
-Daily production captures retain changed source files in restic on Drive.
+On December 29, 2026 the registry listed `8321c42` for incremental session
+search. A [login agent](../../backup/exporters/session_launch_agent.py)
+on the enrolled workstation requested collection every five minutes.
+The [hourly controller](#hourly-collection-on-the-archive-vm) passed a
+separate staging review. Search receipts alone cannot establish off-host
+recovery of new revisions.
+
+The separate daily capture retains changed source files in restic on Drive.
 The [cumulative collection](../plans/archive/0011-cumulative-agent-session-files.md)
 keeps ordinary files and prior revisions outside the coding agents. The
 [tree builder](../../backup/exporters/session_tree.py) uses the UTC transcript
@@ -705,9 +711,10 @@ Existing snapshot-history URLs still open individual restic captures and receipt
 Other backup plans open their snapshot lists. Production captures on December 8 and 9 passed independent
 Drive manifest and freshness checks.
 
-The [collector](../../backup/exporters/collect_plan.py) can validate
-source bindings, which production does not configure, against the [producer inventory](../../backup/exporters/fleet_inventory.py)
-before running exporters. Separately owned staging guests have inventory-only
+The [daily collector](../../backup/exporters/collect_plan.py) can validate
+source bindings against the [producer inventory](../../backup/exporters/fleet_inventory.py)
+before running exporters. The Drive capture ran without those bindings.
+Separately owned staging guests have inventory-only
 coverage in the verification report. The [T3 exporter](../../backup/exporters/t3_sessions.py)
 retains scoped projection rows and linked files. Drive readback verified the
 historical backfill. The staging timer rejected its retired source binding on December 10, before capture. The
@@ -754,8 +761,8 @@ The following results apply only to the isolated pilot.
   streams to finish verification. It rechecks partial batches separately
   with capped retry delays. The [regressions](../../backup/test_session_exports.py)
   cover replay, cold rebuild and survivor checks on isolated inputs.
-  Fleet coverage, browser parity and full encrypted erasure remain open
-  under [plan 0020](../plans/0020-incremental-conversation-exports.md).
+  Fleet coverage and full encrypted erasure remain open under
+  [plan 0020](../plans/0020-incremental-conversation-exports.md).
 
 The [mixed-provider review](../research/2026-12-28-archive-qualification.md#mixed-provider-review)
 exercises a separate [qualifier](../../backup/qualify_session_members.py).
@@ -769,8 +776,10 @@ on Pi and Claude Code use the recorded assistant message and its byte offset.
 The ownership index records BB provider claims separately from parent
 relationships. Ambiguous aliases still require full review.
 
-In the [replacement review](../research/2026-12-28-archive-qualification.md#private-replacement),
-an [importer](../../backup/session_seed.py) streams published session members
+The [replacement review](../research/2026-12-28-archive-qualification.md#private-replacement)
+measured historical import against the published generation only. It
+tested changes from seven providers separately.
+An [importer](../../backup/session_seed.py) streams published session members
 once per digest. A [builder](../../backup/prepare_session_archive.py) preserves
 the original observation and pin, verifies complete text postings in batches
 and applies the controller's exclusion set before adoption. The locator
@@ -785,7 +794,7 @@ producer checkpoints and physical postings. An offline copy keeps the
 case open. Encrypted history has a separate completion check per declared
 encrypted replica.
 
-The staging [collector](../../backup/exporters/fleet_sender.py) reads live
+The incremental [collector](../../backup/exporters/fleet_sender.py) reads live
 registry dispositions and compares each enrolled host's profile membership
 with its exports. Empty homes are rechecked. A stale observation, missing
 producer or unverified receipt keeps fleet health incomplete. Each
@@ -793,9 +802,7 @@ producer or unverified receipt keeps fleet health incomplete. Each
 format and selector scope before releasing a checkpoint. Publication and
 erasure take the same writer lock. Pending publication resumes from its
 private spool. Erasure scrubs the affected checkpoint and verifies the
-remaining postings and exclusions before issuing a receipt. The
-[staging procedure](../../backup/README.md#incremental-session-collection-in-private-staging)
-describes the scheduled sender and private transport.
+remaining postings and exclusions before issuing a receipt.
 
 The [merger](../../backup/merge_session_archive.py) builds a new namespace
 from frozen inputs. It preserves the source proof and each observation,
@@ -860,6 +867,75 @@ It verifies the common history and exclusions and preserves receipt times.
 If an intermediate publication is missing, rebuild a separate rollback
 copy from the active inventory. The [full-size rehearsal](../research/2026-12-28-archive-qualification.md#full-size-rollback-with-fresh-changes)
 verified both reader selections after replay.
+
+#### What the December 29 staging trials verified
+
+- The [combined rehearsal](../research/2026-12-28-archive-qualification.md#combined-rehearsal)
+  rejected a substitution with an unchanged member count. Removing a BB
+  family with and without its native mirror preserved unrelated pins
+  after a rebuild. An [interrupted removal](../research/2026-12-28-archive-qualification.md#removal-with-a-cold-verification-cache)
+  resumed after browse withdrawal with a cold cache, rejected altered
+  review evidence and read no unrelated conversation payload.
+- The [independent copy](../research/2026-12-28-archive-qualification.md#independent-copy-after-live-changes)
+  retained both checkpoints. The [full-size removal drill](../research/2026-12-28-archive-qualification.md#full-size-family-removal)
+  verified surviving pins, links, exclusions and postings on a disposable
+  snapshot. The independent audit rehashed 46,167 surviving objects.
+  After pool exhaustion the original inventory and reader passed verification.
+  A read-only scrub found no errors. The host had 49.22 GiB free after trim.
+  Guest free space alone cannot establish physical headroom.
+- The [cold rebuild](../research/2026-12-28-archive-qualification.md#independent-index-build)
+  passed an independent audit. The [reader round trip](../research/2026-12-28-archive-qualification.md#private-reader-round-trip)
+  preserved pins and metadata. [Browser and agent trials](../research/2026-12-28-archive-qualification.md#live-collection-on-independent-storage)
+  checked historical and attachment
+  text, settings changes, negative queries, non-text counts and missing
+  settings. Cross-machine Goose copies grouped together while divergent
+  sessions stayed separate. The checks also covered [working directories and both fork directions](../research/2026-12-28-archive-qualification.md#working-directories-and-native-forks)
+  and [tool calls without text](../research/2026-12-28-archive-qualification.md#assistant-messages-containing-only-tool-calls).
+- [Scheduled trials](../research/2026-12-28-archive-qualification.md#scheduled-handoff-to-the-combined-archive)
+  measured latency across a receiver reboot and rejected changed receipt
+  evidence. An [interrupted SSH transfer](../research/2026-12-28-archive-qualification.md#interrupted-upload-and-turn-coverage)
+  recovered at the checkpoint. Losing an acknowledgement caused no duplicate
+  payload or observations. The [corrected census](../research/2026-12-28-archive-qualification.md#reachable-fleet-after-the-census-correction)
+  matched eight profile groups. Native retry skipped the completed BB export.
+- The [live comparison](../research/2026-12-28-archive-qualification.md#shorter-bb-reads-and-renewed-replica-checks)
+  matched 31 changes on both readers and verified 21 against native sources.
+  Independent profile reads distinguished later appends and new files from
+  captured bytes. The audit rejected omissions, swapped pins and changed
+  earlier rows in the comparison stream. It cannot detect undiscovered
+  profiles or database records omitted before export.
+
+#### Hourly collection on the archive VM
+
+The [persistent timer](../../backup/systemd/session-fleet.timer) starts
+[one service](../../backup/systemd/session-fleet.service) on the indexed VM.
+The controller locks the round, reads the registry, calls enrolled exporters
+over restricted SSH routes and runs the receiver locally. One unreachable
+source leaves the others eligible for collection. The [query helper](../../backup/archive_query.py)
+checks that collection and search use the same library. The [health checks](../../backup/test_hourly_collection.py)
+allow 15 minutes from observation to search and expire hourly evidence
+75 minutes after observation. Only the scoped check permits explicitly
+accepted gaps. The [operator procedure](../../backup/README.md#hourly-session-collection-on-the-indexed-archive-vm)
+covers switching schedules and rollback.
+
+The December 29 private VM review used direct read-only registry access.
+The workstation still relayed other hosts' inventories. One live BB thread
+and two native sessions joined a seed of 12 members with existing exclusions.
+The initial round took 28 seconds. Interrupting the BB connection failed
+scoped health while native export sent zero payload and search stayed
+available. A timer retry restored scoped health in 32 seconds. The lock
+excluded another writer. Seven further rounds passed scoped health with
+zero native payload. The [search client](../../.bb/skills/agent-home-lab-search/SKILL.md)
+returned 23 current results and 41 including history. The reader verified
+pinned content. Three outstanding gaps kept whole-fleet health false.
+Accelerated triggers exercised the service. Natural hourly intervals and
+catch-up after downtime require separate observation.
+
+Six guest checks passed, including [revision replay](../../backup/test_session_edits.py)
+on ten adjacent BB revision pairs with two interior edits. Verified local
+ranges and prefixes plus 1,599,860 payload bytes reconstructed 495,407,067
+bytes. That figure excludes framing, source reads and indexing. The earlier
+[edit measurements](../research/2026-12-28-archive-qualification.md#bb-edits-inside-an-event-history)
+account for block inventory and test rejection of corrupt reuse.
 
 ## Configuration backup and recovery
 

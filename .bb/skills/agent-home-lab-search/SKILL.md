@@ -34,13 +34,24 @@ set -o pipefail  # bash or zsh
 python3 "$client" search 'allocator' --limit 10
 ```
 
-For the session-export candidate, pass `--review RECORD` to status, search,
-list, preview and read. Use the same registered review for every step.
+Production uses the incremental session archive by default. Search current
+files first. Include retained revisions when checking what changed or
+whether a phrase ever appeared.
+
+```sh
+python3 "$client" search 'allocator' --history --limit 10
+```
+
+Read each result with its exact path and pin.
 `--model` and `--effort` match session metadata. Use `--turn-model`,
 `--turn-effort` or `--turn-id` to match text within a recorded response item.
 Read the pinned member at `turn_offset` for the matching JSONL event. The
-offset is local to that member. The review covers a subset of Codex. Never
-infer absence elsewhere from a negative result in staging.
+offset is local to that member. Check turn coverage before drawing conclusions
+from a missing match.
+
+Use `--review RECORD` only for an explicitly requested, active staging
+archive. Use the same registered review for every step. Never infer absence
+in production from a negative result in staging.
 
 Copy a hit's `file` directly into an ordinary command on the archive VM.
 Use the native format and the tools that fit the question.
@@ -105,10 +116,11 @@ works across many files in one call.
 
 Quote a phrase inside the query to match consecutive indexed words. For `--path`, copy a
 folder prefix from an actual result, starting with `/`. Advance `--offset`
-by the number of entries returned. Everything readable is indexed, including
-tool output, field names, identifiers, numbers and whole digests. Encoded
-images, ciphertext, PDFs and older revisions are not. To confirm that a phrase
-is absent, also run `exec rg -ilF -- 'text' agent-sessions history`. Native
+by the number of entries returned. Search covers indexed text, including
+tool output, field names, identifiers, numbers and whole digests. Use
+`--history` for older indexed revisions. Check binary attachments separately.
+Before reporting a phrase absent, search an interior fragment and also run
+`exec rg -ilF -- 'text' agent-sessions history`. Native
 files keep JSON escapes, so use a fragment without line breaks or quotes there.
 Verify the pinned record before concluding a phrase was present or absent.
 
@@ -159,15 +171,19 @@ For counts, trends, broad surveys or absence claims, start with the [producer ce
 
 ## Scope and access
 
-Check `status` for the last applied snapshot and any pending update. For Drive delivery,
-`delivery.stamp` identifies the last applied receipt. Check `pending` and
-`writer_busy` for updates. When `capture` is null there is no separate
-local capture to compare. Use the delivery timestamp or, for an import without receipts, the imported observation time.
-Otherwise check `writer_busy`, `pending`, `index_matches_capture` and
-`capture.sources` for freshness, deferrals and missing attachments.
-Counts describe changes in that capture. The `backup` and `verified_restore` fields belong to the direct capture experiment. Check the controller for Drive protection. Production collection excludes
-staging and Warp and has known gaps. For current equipment or service
-health, use the home-lab registry skill.
+Check `status` for `writer_busy`, `pending` and `fleet`. During a collection
+round the sender may still be gathering receipts. Check `fleet.state` and
+`fleet.finished` before interpreting the result. Report `fleet.reachable_fresh`
+for the enrolled sources and `fleet.ready` for the whole fleet. Include
+coverage gaps even when accepted. If sender evidence is unavailable, report
+freshness as unknown. On hourly controllers, allow up to 75 minutes
+for the age of the observation and 15 minutes from observation to search.
+Use the controller's reported status for its own schedule. Check the review
+scope before interpreting a successful test against a subset of sources.
+
+Searchable updates alone do not establish off-host protection. Check the
+central backup controller and restore evidence separately. Use the home-lab
+skill for current equipment and service health.
 
 The client checks the installed operator against the digest in the live registry. It finds the home-lab registry client in the normal BB, Codex or Claude skill locations, or via `HOME_LAB_REGISTRY_CLIENT`. Run through the authorized Mac operator route if working elsewhere. The client never silently switches sources. An expired lease, failed read, zero matches, empty session and uninspected session have different implications. Ripgrep exits 1 for no matches.
 

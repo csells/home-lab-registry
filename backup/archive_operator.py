@@ -13,11 +13,15 @@ import sys
 import tempfile
 
 
-def fleet_status(config):
+def fleet_status(config, *, work=None):
     """Summarize the local sender without disclosing its commands, paths or checkpoints."""
     if config.is_symlink() or config.stat().st_uid != os.getuid() or config.stat().st_mode & 0o077:
         raise ValueError("Use a private sender configuration")
     policy = json.loads(config.read_bytes())
+    if work is not None:
+        from exporters import fleet_inventory
+        if fleet_inventory.receiver_work(policy) != work.resolve(strict=True):
+            raise ValueError("Fleet status belongs to another archive")
     file = Path(policy["state"]) / "fleet-health.json"
     if not file.exists():
         return dict(state="unobserved", ready=False, reachable_fresh=False)
@@ -34,15 +38,25 @@ def summarize_fleet(policy, report):
         state = "failed"
     receipts = report.get("receipts", {})
     current = datetime.now(UTC)
-    fresh = bool(receipts) and set(receipts) == {s["id"] for s in policy["sources"]} and all(
-        0 <= (current - datetime.fromisoformat(row["observed"])).total_seconds() <= 900
-        for row in receipts.values())
+    hourly = "local_receiver" in policy
+    if hourly:
+        # Installed alongside the VM controller. Revalidate census, scope,
+        # indexing latency and observation age against the live policy.
+        from exporters import fleet_inventory
+        fresh = bool(receipts) and all(
+            fleet_inventory.fresh(row, hourly=True, current=current) for row in receipts.values())
+        if state == "finished" and fresh and not fleet_inventory.accepted_coverage(policy, report):
+            state = "incomplete"
+    else:
+        fresh = bool(receipts) and set(receipts) == {s["id"] for s in policy["sources"]} and all(
+            0 <= (current - datetime.fromisoformat(row["observed"])).total_seconds() <= 900
+            for row in receipts.values())
     if state == "finished" and not fresh:
         state = "stale"
     scoped = state == "finished" and report.get("reachable_fresh") is True
     return dict(state=state, started=report.get("started"), finished=finished,
-                ready=scoped and report["ready"] is True, reachable_fresh=scoped,
-                gaps=report.get("gaps"), accepted_gaps=policy.get("accepted_gaps", []),
+                ready=scoped and report["ready"] is True and not report.get("gaps"), reachable_fresh=scoped,
+                gaps=report.get("gaps", []), accepted_gaps=policy.get("accepted_gaps", []),
                 failures=report.get("failures", {}), last_change=report.get("last_change", {}),
                 last_success=report.get("last_success", {}),
                 retained_only=sum(row.get("retained_only", 0) for row in receipts.values()))
@@ -141,7 +155,7 @@ trap 'rm -rf -- "$scratch"' EXIT
             result = json.load(out)
             if "error" in result:
                 raise ValueError(result["error"])
-            if args.op == "status":
+            if args.op == "status" and "fleet" not in result:
                 config = json.loads(Path(__file__).with_suffix(".json").read_bytes()).get("fleet_config")
                 if config:
                     try:

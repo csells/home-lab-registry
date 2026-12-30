@@ -14,8 +14,15 @@ import tempfile
 
 import collect_plan
 import fleet_inventory
+from fleet_inventory import accepted_coverage, fresh, measure_profiles, producer_bindings
 import fleet_wire
 import session_files
+
+
+def local_route(source, receiver):
+    """Keep the binding handshake and the existing single-writer protocol."""
+    script = Path(__file__).resolve().parents[1] / "session_fleet.py"
+    return dict(source, receiver=[sys.executable, "-E", "-s", "-B", str(script), receiver, source["id"]])
 
 
 def relay(source, scratch, *, diagnostic=None):
@@ -97,36 +104,6 @@ def census(policy, inventory):
     return reports
 
 
-def producer_bindings(policy, inventory):
-    """A service may use a host census only when both registry records agree."""
-    result = {}
-    for name, row in inventory.items():
-        spec = policy["producers"].get(name, {})
-        owner = spec.get("census_owner", name)
-        if owner != name:
-            if (owner not in inventory or inventory[owner]["status"] != "enrolled"
-                    or not row.get("host") or row["host"] != inventory[owner].get("host")):
-                raise ValueError("Unverified shared census")
-        result[name] = owner
-    return result
-
-
-def measure_profiles(sources, receipts, inventory, owners):
-    measured = {}
-    for source in sources:
-        name, machine = source["id"], source["producer"]
-        if name not in receipts:
-            continue
-        if name not in inventory[machine]["sources"]:
-            raise ValueError("Wrong producer for receipt")
-        group = measured.setdefault(owners[machine], dict(profiles=Counter(), stamps=[]))
-        group["profiles"].update(receipts[name]["profiles"])
-        group["stamps"].extend(receipts[name]["stamps"])
-    for group in measured.values():
-        group["stamps"].sort()
-    return measured
-
-
 def collect(config, folder, progress, *, resume=None):
     policy = config["producer_inventory"]
     if not policy.get("all_machines"):
@@ -163,7 +140,8 @@ def collect(config, folder, progress, *, resume=None):
                 raise ValueError("Ambiguous producer binding")
             fleet_inventory.validate_sources(inventory, [name])
             signal.alarm(deadline)
-            result = relay(source, folder, diagnostic=diagnostic)
+            route = local_route(source, config["local_receiver"]) if "local_receiver" in config else source
+            result = relay(route, folder, diagnostic=diagnostic)
             receipts[name] = result
             if result["missing"] or result["deferred"] or result["issues"]:
                 failures[name] = "incomplete"
@@ -185,62 +163,23 @@ def collect(config, folder, progress, *, resume=None):
         save(folder, progress)
     gaps = fleet_inventory.problems(inventory, healthy)
     measured = measure_profiles(sources, receipts, inventory, owners)
+    # Membership can change between census and export. Recheck only the
+    # affected owners once, without repeating any successful upload.
+    changed = {n: inventory[n] for n in measured if n in reports and measured[n] != reports[n]}
+    if changed:
+        reports.update(census(policy, changed))
     for machine, row in inventory.items():
         owner = owners[machine]
         if row["status"] == "enrolled" and (owner not in reports or measured.get(owner) != reports[owner]):
             gaps.append(f"{machine} needs an independent matching profile census")
     ready = False
-    if any(not fresh(r) for r in receipts.values()):
+    if any(not fresh(r, hourly="local_receiver" in config) for r in receipts.values()):
         gaps.append("Source receipts exceeded the freshness interval")
     if healthy and not gaps and not failures:
         fleet_inventory.require_fleet(inventory, healthy)
         ready = True
     return dict(progress, finished=now(), ready=ready, inventory=inventory, census=reports, receipts=receipts,
                 failures=failures, gaps=gaps)
-
-
-def fresh(receipt):
-    try:
-        observed, received, searchable = (datetime.fromisoformat(receipt[k])
-                                          for k in ("observed", "received", "searchable"))
-        current = datetime.now(UTC)
-        return observed <= received <= searchable <= current and (current - observed).total_seconds() <= 900
-    except (KeyError, ValueError, TypeError):
-        return False
-
-
-def accepted_coverage(config, report):
-    """Separate the reachable cohort from whole-fleet readiness. Never hide the gaps."""
-    accepted = config.get("accepted_gaps", [])
-    if not isinstance(accepted, list) or any(not isinstance(name, str) for name in accepted):
-        raise ValueError("Expected named registry records")
-    inventory = report["inventory"]
-    unknown = {name for name, row in inventory.items() if row["status"] == "unknown"}
-    if unknown - set(accepted) or any(inventory[name]["sources"] for name in unknown):
-        return False
-    if sorted(report["gaps"]) != sorted(f"{name} needs producer inventory reconciliation" for name in unknown):
-        return False
-    receipts = report["receipts"]
-    sources = config["sources"]
-    if (not receipts or report["failures"] or len(sources) != len(receipts)
-            or set(receipts) != {s["id"] for s in sources}
-            or not all(fresh(r) and all(r[field] == 0 for field in ("missing", "deferred", "issues"))
-                       for r in receipts.values())):
-        return False
-    fleet_inventory.require_fleet({n: row for n, row in inventory.items() if n not in unknown}, receipts)
-    # Reconstruct the comparison when reading saved evidence too. A success
-    # flag from an earlier collection cannot certify a different inventory.
-    owners = producer_bindings(config["producer_inventory"], inventory)
-    measured = measure_profiles(sources, receipts, inventory, owners)
-    for machine, row in inventory.items():
-        if row["status"] == "inspected-empty":
-            if report["census"].get(machine) != dict(profiles={}, stamps=[]):
-                return False
-        elif row["status"] == "enrolled":
-            owner = owners[machine]
-            if owner not in measured or measured[owner] != report["census"].get(owner):
-                return False
-    return True
 
 
 def save(folder, report):
@@ -256,7 +195,9 @@ def save(folder, report):
         os.close(descriptor)
 
 
-def run(config, check=False, worker_source=None, reachable=False, resume_failed=False):
+def run(config, check=False, worker_source=None, reachable=False, resume_failed=False, hourly=False):
+    if hourly or "local_receiver" in config:
+        fleet_inventory.receiver_work(config)
     folder = Path(config["state"]).resolve(strict=True)
     revision = hashlib.sha256(json.dumps(config, sort_keys=True).encode()).hexdigest()
     health = folder / "fleet-health.json"
@@ -299,13 +240,14 @@ def run(config, check=False, worker_source=None, reachable=False, resume_failed=
         print(json.dumps(dict(ready=report["ready"], received=len(report["receipts"]),
                               failures=len(report["failures"]), gaps=len(report["gaps"]),
                               reachable_fresh=report["reachable_fresh"])))
-        return report["ready"]
+        return report["reachable_fresh"] if hourly else report["ready"]
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("config", type=Path)
     checks = parser.add_mutually_exclusive_group()
+    checks.add_argument("--hourly", action="store_true", help="Pull on the archive VM and enforce the enrolled cohort")
     checks.add_argument("--check", action="store_true")
     checks.add_argument("--check-reachable", action="store_true", help="Recheck only the explicitly accepted cohort")
     checks.add_argument("--check-worker", metavar="SOURCE", help="Compare sealed journals before teardown")
@@ -315,6 +257,6 @@ if __name__ == "__main__":
     signal.signal(signal.SIGALRM, expired)
     try:
         sys.exit(0 if run(json.loads(args.config.read_bytes()), args.check, args.check_worker,
-                          args.check_reachable, args.resume_failed) else 1)
+                          args.check_reachable, args.resume_failed, args.hourly) else 1)
     except Exception as error:
         sys.exit(f"Fleet collection failed ({type(error).__name__})")

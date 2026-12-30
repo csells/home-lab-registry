@@ -14,11 +14,16 @@ def main():
     if soft < 4096:
         resource.setrlimit(resource.RLIMIT_NOFILE, (min(4096, hard), hard))
     root = Path(__file__).resolve().parents[1]
-    if sys.argv[1:] not in ([], ["--unified"], ["--independent"]):
+    if sys.argv[1:] not in ([], ["--unified"], ["--independent"], ["--hourly"]):
         raise ValueError("Invalid worker mode")
     worker = len(sys.argv) > 1
     target = sys.argv[1][2:] if worker else (root / "review-target").read_text().strip()
-    if target == "sample":
+    fleet_config = None
+    if target == "hourly" and worker:
+        settings = json.loads(Path("/etc/agent-conversation-archive/query.json").read_bytes())
+        fleet_config = settings["fleet_config"]
+        work, library = Path(settings["work"]), Path(settings["library"])
+    elif target == "sample":
         work, library = root / "sample2", root / "sample2/library"
     elif target in ("unified", "independent"):
         if not worker:
@@ -44,7 +49,7 @@ def main():
     if request["op"] in ("collection-read", "collection-preview"):
         serve(library, request, sys.stdout.buffer)
     else:
-        result = query(work, request)
+        result = query(work, request, fleet_config=fleet_config)
         if worker and request["op"] == "collection-status":
             result["review_target"] = target
         print(json.dumps(result))

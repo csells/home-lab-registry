@@ -1622,7 +1622,7 @@ saved generation by restoring it without the legacy manifest. Do not
 enroll a disposable guest for backup or schedule another collection job
 on a Drive-backed receiver.
 
-#### Incremental session collection in private staging
+#### Hourly session collection on the indexed archive VM
 
 Start with a verified [session library](prepare_session_archive.py) and its
 exclusions. Use dedicated private directories for the sender state, receiver
@@ -1638,37 +1638,60 @@ review routes, accounts and checkpoints separate.
    from every eligible home and reports failures. A colocated service can
    set `census_owner` to another enrolled record on the same registry host.
    Record explicit exclusions and recheck empty homes every cycle.
-2. Each source has an `id`, registry `producer`, exporter `command`,
-   receiver command `receiver` and `binding` with `machine`, `kind` and
-   `scope`. Pin both transport endpoints. Restrict each receiver key to
-   `python3 -B session_fleet.py CONFIG SOURCE_ID`. The receiver config
-   contains `work`, `library`, `minimum_free_bytes` and a `sources` map from
-   source ID to the same binding. Change the scope and enroll a fresh source
-   when changing selectors. The handshake checks routing. SSH authenticates
-   the endpoints.
-3. Use BB session exports with suffix support or native session members
-   with delta support. Only the producer opens its local runtime stores.
-   The [receiver](session_fleet.py) returns its checkpoint over the same
-   channel. It verifies the stream, applies exclusions, publishes immutable
-   pins, checks the index and then advances the checkpoint. After interruption
-   restore the same binding and rerun the sender. Leave pending work intact.
-   Collection and removal share the writer lock.
-4. Test one pass before using the [service](systemd/session-fleet.service)
-   and [five-minute timer](systemd/session-fleet.timer). Read the private
-   `fleet-health.json` for individual receipts, failures, last successes and
-   inventory gaps. `python3 -B exporters/fleet_sender.py CONFIG --check`
-   requires the same configuration, a complete pass and observations at
-   most 15 minutes old. A gap fails the fleet check even when reachable
-   sources succeeded. Retry a changed census on the next pass. Membership
-   fingerprints cover names and native IDs. Payload verification uses
-   separate content pins.
+2. Install the controller on the indexed VM as `archive-writer`. Use the
+   private file `/etc/agent-conversation-archive/fleet.json`. Set
+   `local_receiver` to the absolute path of the receiver JSON for this
+   library. Its `work`, `library`, `minimum_free_bytes` and `sources` map
+   stay with the archive. Keep the same source IDs and binding fields
+   (`machine`, `kind`, `scope`) to retain checkpoints. Changing selectors
+   requires a fresh binding. Omit per-source `receiver` commands.
+3. On the VM, give the registry client its own read-only access. Run the
+   registry list there each round, independently of any workstation. Provide
+   a pinned census route per eligible machine and export routes per enrolled
+   source. Each source has an `id`, registry `producer`, exporter `command`
+   argument array and `binding`. Use dedicated keys restricted to fixed
+   commands, with forwarding and PTYs disabled. Use noninteractive SSH with
+   strict host key checking, a verified host file and a connect timeout.
+   Only a producer opens its runtime stores. Export BB sessions with suffix
+   support or native session members with delta support and read the
+   checkpoint on stdin. Never grant the controller general shell access.
+   A newly discovered machine without a route appears as a gap.
+4. The local [receiver](session_fleet.py) verifies the source binding,
+   returns its checkpoint and applies exclusions under the writer lock.
+   It publishes and verifies the index before acknowledging the revision.
+   An offline source fails independently. The next round uses the last
+   committed checkpoint. If membership changes during export, the controller
+   rechecks that owner's census once without repeating the export.
+5. Set `fleet_config` in the VM's private `query.json` to the absolute path
+   of `fleet.json`. Use mode 0600 and writer ownership for the controller
+   config and a private state directory. Install the query helper with
+   `archive_operator.py` and `exporters/fleet_inventory.py`. The remote
+   fleet summary takes precedence over older operator-local results. Remove
+   the local sender reference at cutover. Keep the health file, routes and
+   checkpoints private.
+6. Install the [service](systemd/session-fleet.service) and persistent
+   [hourly timer](systemd/session-fleet.timer) together. In staging start
+   the service once, verify its result, then enable the timer. The scheduled
+   service requires a local receiver and succeeds for the explicitly
+   accepted cohort. The timer catches up once after downtime. The unit
+   and fleet lock prevent overlapping rounds. Verify both
+   `python3 -B exporters/fleet_sender.py CONFIG --check-reachable` and
+   `--check`. The latter fails for any gap. A receipt may be at most
+   75 minutes old, with at most 15 minutes from observation to search.
+   Failed, incomplete and stale rounds cannot certify coverage.
 
-   With the sender and operator on the same machine, set `fleet_config`
-   in the private operator route to the absolute sender config path.
-   The operator's `status` includes enrollment gaps, last successful
-   observations, changed receipts and retained-only counts. Missing,
-   incomplete, mismatched and stale results cannot indicate readiness.
-   Use the sender checks for enforcement.
+   In the isolated VM, run the [hourly checks](test_hourly_collection.py)
+   from the installed backup directory as the writer after a completed round.
+   Set `SESSION_HOURLY_REVIEW` to the private controller config and run
+   `python3 -B -m unittest test_hourly_collection`. Compare receipt ages at
+   the hourly boundary, verify that a changed inventory invalidates health
+   and confirm that a different library cannot inherit the result.
+   To review through the project skill, set `library` alongside `work` and
+   `fleet_config` in the staging query config. Use
+   [the private reader](review_session_seed.py) with `--hourly` behind a
+   dedicated read-only socket. Keep the producer key and registry credential
+   inaccessible to the reader. Verify both default and historical searches
+   with the registered `--review` target.
 
    For native JSONL appends the receiver offers prior immutable log sizes
    in checkpoint order. The sender skips an unchanged prefix only after
@@ -1677,14 +1700,15 @@ review routes, accounts and checkpoints separate.
    whole changed file. Compare `reused_prefix_bytes` with `payload_bytes`
    and `stored_bytes` to distinguish transfer savings from storage savings.
 
-[Generate the upload units](session_receiver_units.py) with the private
-receiver config, source ID, dedicated public key, writer user, upload
-user and new output directory. Install each socket and service template
-as root. Assign only its restricted key to the corresponding upload
-account. Enable the socket. On macOS use the [launch agent generator](exporters/session_launch_agent.py)
-with the private sender config, unique label and unused plist path.
-Bootstrap in the enrolled login domain. Check two distinct finished
-receipts. A login agent needs an active user session.
+**Switch and rollback.** Keep the legacy [upload units](session_receiver_units.py)
+and [Mac sender](exporters/session_launch_agent.py) available for rollback.
+Save their configuration and verified recovery material independently.
+Drain the old sender and disable its schedule before starting hourly pulls.
+Check for pending writes and compare the current checkpoints and exclusions.
+Verify two timer receipts, pinned searches, idle replay and a scoped failure
+followed by catch-up. To roll back, stop the timer, drain the service and
+restore the original sender against the latest library. Never run both
+schedules together. Check encrypted off-host protection separately.
 
 Keep explicit `accepted_gaps` in the private sender policy. A fresh
 `reachable_fresh` result covers only enrolled producers with matching

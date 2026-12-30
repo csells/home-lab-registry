@@ -13,12 +13,12 @@ the public repository and this index.
 | Plan | Current state |
 | --- | --- |
 | [0005 Inventory coverage and change delivery](0005-inventory-coverage-and-change-delivery.md) | One closing item: enroll the user-service publisher, whose candidate passed staging. |
-| [0013 Local agent archive](0013-local-agent-archive.md) | The local reader is live. Measure recurring index costs and verify older text, attachments, alerting, producer continuity, catch-up and rollback. |
+| [0013 Local agent archive](0013-local-agent-archive.md) | The local reader is live. Measure recurring index costs and verify historical recovery, PDF extraction, alerting, producer continuity, catch-up and writer rollback. |
 | [0014 Pool images for every test VM](0014-pool-recipes-for-every-test-vm.md) | Open: moving hand-made test guests into pools, the NVMe move, and plan 0015's remainder: sized Mac leases, image-import edge cases and a pinned compiler. |
 | [0016 Mac conversation coverage](0016-mac-conversation-coverage.md) | The custom Goose store passed production readback. Check successive scheduled receipts, coverage gaps and controller rollback before retiring the predecessor. |
 | [0018 Session lineage and guided removal](0018-session-lineage-and-guided-removal.md) | Guided removal is in production. Verify native deletion, attachments, remote copies and launch attribution. Carries the acceptance checks from 0017. |
-| [0019 Background archive removal](0019-background-archive-removal.md) | Both approved cases still need encrypted proof. The installed worker exhausted memory. Qualify the bounded scanner in a complete pass, mixed outcomes and live rollover. |
-| [0020 Incremental conversation exports](0020-incremental-conversation-exports.md) | The private multi-provider archive has an independent cold build and live incremental receipts. Verify remaining busy-store costs, managed-copy removal and fleet gaps. |
+| [0019 Background archive removal](0019-background-archive-removal.md) | Legacy jobs remain stopped. Encrypted removal is unverified. The bounded scanner, mixed outcomes and live rollover still need qualification. |
+| [0020 Incremental conversation exports](0020-incremental-conversation-exports.md) | Verify scheduled hourly operation, direct census routes, producer continuity, busy-store costs, managed-copy removal and off-host recovery. |
 
 ## Archived
 

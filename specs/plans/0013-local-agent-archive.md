@@ -1,7 +1,8 @@
 # Local agent archive
 
-Status: active, reconciled 2026-12-28. The compressed library and daily
-receipt path are in production. See the [release evidence](../research/2026-12-14-archive-release.md),
+Status: active, reconciled 2026-12-29. The compressed library and daily
+receipt path have separate recovery obligations from hourly session collection.
+See the [release evidence](../research/2026-12-14-archive-release.md),
 [measurements](../research/2026-12-28-archive-qualification.md#local-archive-through-december-25)
 and [architecture](../architecture/current.md#agent-conversation-archive).
 This plan covers operating the existing library and protecting its history.
@@ -35,6 +36,8 @@ remaining independent recovery checks pass.
   its message reached the mailbox was not checked.
 - [ ] Exercise a paired writer and reader rollback with intervening receipts
   on isolated infrastructure before retiring the previous configuration.
+  The [full-size reader round trip](../research/2026-12-28-archive-qualification.md#full-size-rollback-with-fresh-changes)
+  verified both readers with the sender frozen. Writer rollback remains open.
 
 ### Index growth work
 
@@ -47,18 +50,20 @@ reduced the index size. Its recurring cost still needs measurement.
 - [ ] Record index time, writes and growth for the first daily receipts the
   new writer applies in production. Use these results to decide on append indexing.
 
-- [ ] Make text that survives only in an older revision searchable. Sampled
-  Codex and Claude files grew by appends. A
-  rewritten BB export can drop text: 19 of 20 older copies checked held
-  some that the current one lacks, 1.7% of their text in total. PDFs saved
-  beside a session also need text extraction.
+- [x] Find text unique to an older revision in the new session archive.
+  [Browser and agent queries](../research/2026-12-28-archive-qualification.md#live-collection-on-independent-storage)
+  agreed in staging. Keep this check in the daily recovery drill.
+- [ ] Verify historical search after rebuilding from daily receipts and
+  extract text from PDFs saved beside a session. The
+  [text filter](../../backup/searchable_text.py) skips PDFs.
 
 **Index only what was appended.** Evaluate against the deployed text filter.
 
 - [ ] Compare a Tantivy index fed from appended tails with the deployed index.
   It would retire the segment, repacking and consolidation code.
-- [ ] Give rewritten BB exports an event identity. Codex and Claude
-  files were pure appends in all 31 cases checked.
+- [x] Give rewritten BB exports an [event identity](../../backup/exporters/bb_event_ledger.py).
+  [Replay](../../backup/test_session_edits.py) checks reconstruction after interior
+  edits. Measure index writes separately from transferred bytes.
 - [ ] Preserve quoted phrases, stemming, provider filters and paging.
 
 Not adopted: Pond, which omits tool output, phrases and BB threads, and cass,
