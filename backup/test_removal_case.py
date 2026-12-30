@@ -38,6 +38,9 @@ else:
     answer = dict(state="purged" if request["apply"] else "preview", digest="d" * 64, observations=3, paths=3,
                   snapshots=1, rewritten_histories=0, only_copies=[], files=[["/mac/codex/day/x", "a" * 64]],
                   scope=dict(tokens=[session_token(*session(n)) for n in request["sessions"]], attachments=[], machines=[]))
+    if not request["apply"] and any(json.loads(entry) == dict(request, apply=answer["digest"], backups=False)
+                                    for entry in (here / "requests").read_text().splitlines()):
+        answer["state"] = "already_purged"
 print(json.dumps(answer))
 '''.replace("PATHS", repr(str(Path(__file__).resolve().parent)))
 BB = '''#!{python}
@@ -329,6 +332,9 @@ class RemovalTests(unittest.TestCase):
         self.assertEqual((waiting["complete"], waiting["left"]), (False, ["encrypted backups: awaiting clean capture"]))
         (self.root / "backups.json").write_text(json.dumps(dict(encrypted_history="purged")))
         self.assertTrue(self.run_tool("apply", name)["complete"])
+        requests = [json.loads(r) for r in (self.root / "requests").read_text().splitlines()]
+        self.assertEqual(sum(bool(r["apply"]) and not r["backups"] for r in requests), 1)
+        self.assertFalse(requests[-2]["apply"] or requests[-2]["backups"])
 
     def test_nothing_unsearched_or_unjudged_is_called_done(self):
         name = self.opened()

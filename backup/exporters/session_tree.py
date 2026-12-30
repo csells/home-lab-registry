@@ -15,6 +15,8 @@ from urllib.parse import quote
 # as distinct members when a projection and native stream identify the same session.
 UUID = r"[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}"
 NATIVE_RULES = [
+    ("claude-code", rf"(?:.*/)?(?:\.claude/(?:profiles/[^/]+/)?|config/)projects/[^/]+/(?P<id>{UUID})/precompact\.json", "precompact.json"),
+    ("claude-code", rf"claude-prompts/(?P<id>{UUID})/prompts\.jsonl", "prompts.jsonl"),
     ("pi-worker", rf"(?:.*/)?worker-transcripts/(?P<id>{UUID})/(?P<member>launch\.json|events\.jsonl|exit\.json)", None),
     *[(agent, rf"(?:.*/)?native-retention/{agent}/(?P<id>[a-zA-Z0-9_-]+)/(?P<member>(?:subagents/[a-zA-Z0-9_-]+/)?(?:latest|hooks|[a-f0-9]{{64}})\.jsonl)", None)
       for agent in ("codex", "claude-code")],

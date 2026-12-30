@@ -41,6 +41,8 @@ def discover(policy):
             raise ValueError("Producer sources must be an array")
         result[identity] = {"status": status, "sources": binding.get("sources", []),
                             "reason": binding.get("excluded_reason"), "registry_revision": row["revision"]}
+        if policy.get("census_bindings"):
+            result[identity].update(host=spec.get("host"), active=lifecycle == "active")
     for identity in mappings.keys() - seen:
         result[identity] = {"status": "registry-missing", "sources": mappings[identity].get("sources", [])}
     return result

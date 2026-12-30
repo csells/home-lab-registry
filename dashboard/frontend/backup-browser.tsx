@@ -1,8 +1,20 @@
 import { useEffect, useState } from 'react';
 
-type Location = { pin?: string; history?: string; collection?: string; query?: string; repo?: string; plan?: string; snapshot?: string; path?: string; member?: string; file?: string; chunk?: string };
-type Row = { pin?: string; name: string; kind: string; repo?: string; plan?: string; id?: string; time?: string; tags?: string[]; root?: string; path?: string; bytes?: number };
-type Result = { entries?: Row[]; total?: number; kind?: string; text?: string; more?: boolean; bytes?: number; data?: string; mime?: string; message?: string; error?: string };
+const sessionFilters = {
+  started_from: 'Started from (UTC)', started_through: 'Started through (UTC)',
+  machine: 'Machine', provider: 'Application source', application: 'BB provider', model_provider: 'Model provider',
+  model: 'Session model', effort: 'Session effort', turn_model: 'Turn model', turn_effort: 'Turn effort',
+  session_id: 'Session ID', turn_id: 'Turn ID', project_id: 'Project', working_dir: 'Working directory', agent_role: 'Agent role',
+  parent_thread_id: 'Parent ID', child_thread_id: 'Child ID', source_thread_id: 'Fork source ID',
+  fork_thread_id: 'Fork ID', lifecycle_owner_thread_id: 'Lifecycle owner ID', owned_thread_id: 'Owned session ID',
+};
+type SessionField = keyof typeof sessionFilters;
+const fields = Object.keys(sessionFilters) as SessionField[];
+type Location = Partial<Record<SessionField, string>> & { conversations?: string; revisions?: string; pin?: string; history?: string; collection?: string; query?: string; repo?: string; plan?: string; snapshot?: string; path?: string; member?: string; file?: string; chunk?: string };
+type Session = { machine: string; provider: string; id: string; current_fields: Partial<Record<SessionField, string[]>> };
+type Row = { locations?: Omit<Session, "current_fields">[]; matches?: number; session?: Session; turn_offset?: number; turn_model?: string; turn_effort?: string; pin?: string; name: string; kind: string; repo?: string; plan?: string; id?: string; time?: string; tags?: string[]; root?: string; path?: string; bytes?: number };
+type Coverage = Record<string, { locations: number; with_turn_settings: number }>;
+type Result = { limitations?: { turn_streams?: number; non_text?: number; turn_coverage?: Coverage }; entries?: Row[]; total?: number; kind?: string; text?: string; more?: boolean; bytes?: number; data?: string; mime?: string; message?: string; error?: string };
 
 const archive = 'agent-conversation-archive';
 const collectionRoot = { collection: '1', path: '/' };
@@ -15,7 +27,7 @@ function isSessionArchive(row: Location | Row) {
 function readLocation(): Location {
   const query = new URLSearchParams(location.hash.split('?')[1]);
   const state: Location = {};
-  for (const key of ['pin','history','collection','query','repo','plan','snapshot','path','member','file','chunk'] as const) {
+  for (const key of [...fields,'conversations','revisions','pin','history','collection','query','repo','plan','snapshot','path','member','file','chunk'] as const) {
     const value = query.get(key);
     if (value !== null) state[key] = value;
   }
@@ -77,9 +89,38 @@ function destination(at: Location, row: Row): Location {
   if (row.id) return { repo: at.repo!, plan: at.plan ?? '', snapshot: row.id, path: row.root || '/' };
   const target: Location = at.member !== undefined ? { ...at, member: row.path! } : { ...at, path: row.path! };
   delete target.query;
+  delete target.conversations;
+  delete target.revisions;
+  for (const field of fields) delete target[field];
+  if (row.turn_offset != null) target.chunk = String(Math.floor(row.turn_offset / 524288));
   if (row.kind === 'archive') target.member = '/';
   if (row.kind === 'file') { target.file = '1'; if (row.pin) target.pin = row.pin; }
   return target;
+}
+
+const relationships = {
+  parent_thread_id: 'Parent', child_thread_id: 'Child', source_thread_id: 'Forked from',
+  fork_thread_id: 'Fork', lifecycle_owner_thread_id: 'Lifecycle owner', owned_thread_id: 'Owned session',
+} as const;
+
+function SessionLinks({ session, collection, locations }: { session: Session; collection: string; locations?: Row["locations"] }) {
+  const { machine, provider, id, current_fields: metadata } = session;
+  const link = (session_id: string) => href({ collection, path: '/', query: 'mime:*', machine, provider, session_id });
+  const related = (Object.keys(relationships) as (keyof typeof relationships)[]).flatMap(field =>
+    (metadata[field] ?? []).map(target =>
+      <a key={field + ':' + target} href={link(target)} data-relation={field}>{relationships[field]} · {target}</a>));
+  return <details className="session-links">
+    <summary>Session details{related.length > 0 && ` · ${related.length} related`}</summary>
+    {(locations ?? [session]).map(origin => <a key={JSON.stringify([origin.machine, origin.provider, origin.id])} href={href({
+      collection, path: '/', query: 'mime:*', machine: origin.machine, provider: origin.provider, session_id: origin.id,
+    })}>{origin.machine} · {origin.provider} · {origin.id}</a>)}
+    {locations && locations.length > 1 && <small>{provider === 'goose'
+      ? 'Same Goose session ID, current records and retained file versions on each machine.'
+      : 'Linked by the provider session ID recorded in BB events.'}</small>}
+    <dl>{fields.filter(field => !(field in relationships) && metadata[field]?.length).map(field =>
+      <div key={field}><dt>Current {sessionFilters[field].toLowerCase()}</dt><dd>{metadata[field]!.join(', ')}</dd></div>)}</dl>
+    {related.length > 0 && <nav aria-label="Related sessions">{related}</nav>}
+  </details>;
 }
 
 function Picture({ result, name }: { result: Result; name: string }) {
@@ -95,20 +136,23 @@ function Picture({ result, name }: { result: Result; name: string }) {
 
 export function BackupBrowser() {
   const [at, setAt] = useState(readLocation);
-  const [query, setQuery] = useState(at.query || '');
+  const [query, setQuery] = useState(at.query === 'mime:*' ? '' : at.query || '');
   const [filter, setFilter] = useState('');
+  const [filterError, setFilterError] = useState('');
   const [offset, setOffset] = useState(0);
   const [retry, setRetry] = useState(0);
   const [response, setResponse] = useState<{ key: string; value: Result }>();
   useEffect(() => {
-    const restore = () => { const next = readLocation(); setAt(next); setQuery(next.query || ''); setOffset(0); setFilter(''); };
+    const restore = () => { const next = readLocation(); setAt(next); setQuery(next.query === 'mime:*' ? '' : next.query || ''); setOffset(0); setFilter(''); setFilterError(''); };
     window.addEventListener('hashchange', restore);
     return () => window.removeEventListener('hashchange', restore);
   }, []);
   const op = at.collection ? (at.file ? 'collection-preview' : at.query ? 'collection-search' : 'collection-list') : !at.repo ? 'roots' : !at.snapshot ? 'versions' : at.file ? 'preview' : 'list';
   const rootList = op === 'roots';
   const serverFilter = rootList ? '' : filter;
-  const request = JSON.stringify({ op, ...at, chunk: Number(at.chunk || 0), filter: serverFilter, offset: rootList ? 0 : offset });
+  const { revisions, conversations, ...locationFields } = at;
+  const request = JSON.stringify({ op, ...locationFields, ...(op === 'collection-search' && {include_sessions: true, conversations: conversations === '1'}),
+    ...(op === 'collection-search' && revisions === '1' && {history: true}), chunk: Number(at.chunk || 0), filter: serverFilter, offset: rootList ? 0 : offset });
   const key = request + ':' + retry;
   useEffect(() => {
     const controller = new AbortController();
@@ -153,10 +197,35 @@ export function BackupBrowser() {
         'Viewing files from the selected snapshot.'}</p>}</div>
       {!at.file && (at.collection ? <form role="search" onSubmit={e => {
         e.preventDefault();
-        const term = query.trim();
-        if (!term || term.length >= 2) location.hash = href({ collection: at.collection, path: at.path, ...(term && { query: term }) });
+        const data = new FormData(e.currentTarget);
+        const next: Location = { collection: at.collection, path: at.path };
+        for (const field of fields) {
+          const value = String(data.get(field) || '').trim();
+          if (value) next[field] = value;
+        }
+        if (data.has('revisions') && (next.turn_id || next.turn_effort || next.turn_model)) {
+          setFilterError('Clear the turn filters or uncheck earlier revisions.');
+          return;
+        }
+        setFilterError('');
+        if (data.has('conversations')) next.conversations = '1';
+        if (data.has('revisions')) next.revisions = '1';
+        const term = query.trim() || (fields.some(field => next[field]) || next.conversations || next.revisions ? 'mime:*' : '');
+        if (term) next.query = term;
+        setOffset(0);
+        location.hash = href(next);
       }}><input type="search" aria-label="Search conversations in this folder" placeholder="Search conversations…"
-        enterKeyHint="search" minLength={2} maxLength={256} value={query} onChange={e => setQuery(e.target.value)} /></form> :
+        enterKeyHint="search" minLength={2} maxLength={256} value={query} onChange={e => setQuery(e.target.value)} />
+        <button className="button secondary" type="submit">Search</button>
+        <details className="session-filters" key={href(at)} open={fields.some(field => at[field]) || !!at.revisions || !!at.conversations}>
+          <summary>Session filters</summary>
+          <div>{fields.map(field => <label key={field}>{sessionFilters[field]}
+            <input name={field} type={field.startsWith('started_') ? 'date' : 'text'} maxLength={256} defaultValue={at[field]} autoComplete="off" /></label>)}</div>
+          <label><input type="checkbox" name="conversations" defaultChecked={at.conversations === '1'} /> One result per conversation</label>
+          <label><input type="checkbox" name="revisions" defaultChecked={at.revisions === '1'} /> Include earlier revisions</label>
+          {filterError ? <p role="alert">{filterError}</p> : <p>Turn filters search the current revision.</p>}
+          <a href={href({collection: at.collection, path: at.path})}>Clear filters</a>
+        </details></form> :
         <input type="search" aria-label="Filter backup entries" placeholder={op === 'versions' ? 'Filter dates, tags or IDs…' : 'Filter names…'}
           value={filter} onChange={e => { setFilter(e.target.value); setOffset(0); }} />)}</div>
     <div className="snapshot-panel">
@@ -164,6 +233,19 @@ export function BackupBrowser() {
         <span key={i}>{i > 0 && <span aria-hidden="true"> / </span>}{i + 1 === crumbs.length ? <strong>{label}</strong> : <a href={href(target)}>{label}</a>}</span>)}</div>
       <div role="status" aria-live="polite">{!result && <p className="snapshot-note">Reading backup…</p>}
         {result?.error && <p className="snapshot-note">{result.error} <button className="text-button" onClick={() => setRetry(v => v + 1)}>Retry</button></p>}</div>
+      {result?.limitations && (!!result.limitations.turn_streams || !!result.limitations.non_text || result.limitations.turn_coverage) &&
+        <details className="session-limitations"><summary>Archive search coverage</summary>
+          {result.limitations.turn_coverage && <>
+            <p>Current session locations with at least one searchable turn that records a model or effort.
+              Each machine and application counts separately. Other turns may lack settings.</p>
+            <ul>{Object.entries(result.limitations.turn_coverage).map(([provider, counts]) =>
+              <li key={provider} data-coverage={provider}>{provider} · {counts.with_turn_settings} of {counts.locations}</li>)}</ul>
+          </>}
+          {!!result.limitations.turn_streams && <p>{result.limitations.turn_streams} streams could not be parsed for turn settings.
+            Use text search without turn filters to include them.</p>}
+          {!!result.limitations.non_text && <p>{result.limitations.non_text} non-text objects are available by browsing.
+            Their contents are outside text search.</p>}
+        </details>}
       {result?.entries && <><p className="snapshot-count">{result.total} {op === 'roots' ? 'backup folders' : op === 'versions' ? 'snapshots' : 'entries'}</p>
         {result.entries.length === 0 && <p className="snapshot-note">{filter || at.query ? 'No matches in this folder.' : 'This folder is empty.'}</p>}
         <ul className="snapshot-list">{result.entries.map(row => {
@@ -172,10 +254,15 @@ export function BackupBrowser() {
           const subtitle = row.pin ? 'File version ' + row.pin.slice(0, 12) : row.id ? [row.id.slice(0, 8), ...(row.tags || [])].join(' · ') : row.repo ? 'Repository · ' + row.repo : '';
           const linked = ['plan', 'manual', 'dir', 'archive', 'file', 'snapshot'].includes(row.kind);
           const body = <><span className={'snapshot-symbol ' + (isFile ? 'document' : 'folder')} aria-hidden="true">{isFile ? '≡' : ''}</span>
-            <span className="snapshot-name"><b>{main}</b>{subtitle && <small>{subtitle}</small>}</span>
+            <span className="snapshot-name"><b>{main}</b>{subtitle && <small>{subtitle}</small>}
+              {row.matches != null && <small>{row.matches} matching entries · {row.locations?.length} session locations</small>}
+              {row.turn_offset != null && <small>{[row.turn_model, row.turn_effort, 'Byte ' + row.turn_offset].filter(Boolean).join(' · ')}</small>}</span>
             <span className="snapshot-detail">{row.kind === 'dir' ? 'Folder' : row.kind === 'archive' ? 'Archive' : size(row.bytes) || (linked ? '' : row.kind)}</span>
             {linked && <span aria-hidden="true">›</span>}</>;
-          return <li key={row.pin ? row.path + row.pin : row.id || row.path || row.name}>{linked ? <a href={href(destination(at, row))}>{body}</a> : <span>{body}</span>}</li>;
+          return <li key={row.pin ? row.path + row.pin + (row.turn_offset ?? '') : row.id || row.path || row.name}>
+            {linked ? <a href={href(destination(at, row))}>{body}</a> : <span>{body}</span>}
+            {row.session && at.collection && <SessionLinks session={row.session} locations={row.locations} collection={at.collection}/>}
+          </li>;
         })}</ul>
         {(offset > 0 || offset + result.entries.length < (result.total || 0)) && <div className="snapshot-page">
           <button disabled={!offset} className="button secondary" onClick={() => setOffset(Math.max(0,offset-200))}>Previous</button>

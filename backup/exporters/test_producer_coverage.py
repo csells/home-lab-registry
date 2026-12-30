@@ -1,6 +1,7 @@
 import hashlib
 from contextlib import closing
 import json
+import os
 from pathlib import Path
 import shutil
 import sqlite3
@@ -24,6 +25,26 @@ from unittest.mock import patch
 
 
 class ProducerCoverageTests(unittest.TestCase):
+    @unittest.skipUnless(os.getenv("SESSION_FLEET_REVIEW"), "needs the private sender's fresh real receipts")
+    def test_saved_census_rejects_equal_count_substitution(self):
+        import fleet_sender
+        config = json.loads(Path(os.environ["SESSION_FLEET_REVIEW"]).read_bytes())
+        report = json.loads((Path(config["state"]) / "fleet-health.json").read_bytes())
+        self.assertTrue(fleet_sender.accepted_coverage(config, report))
+        receipt = max(report["receipts"].values(), key=lambda row: len(row["stamps"]))
+        stamps = receipt["stamps"]
+        self.assertGreater(len(set(stamps)), 1)
+        original = stamps[0]
+        stamps[0] = next(s for s in stamps if s != original)
+        self.assertFalse(fleet_sender.accepted_coverage(config, report))
+        stamps[0] = original
+        receipt["deferred"] += 1
+        self.assertFalse(fleet_sender.accepted_coverage(config, report))
+        receipt["deferred"] -= 1
+        self.assertTrue(fleet_sender.accepted_coverage(config, report))
+        report["census"].clear()
+        self.assertFalse(fleet_sender.accepted_coverage(config, report))
+
     def test_same_digest_after_deferral_is_sent_once_including_sqlite(self):
         with tempfile.TemporaryDirectory() as tmp, closing(sqlite3.connect(Path(tmp) / "data.db")) as db:
             root = Path(tmp).resolve()

@@ -111,7 +111,7 @@ def linked(result, offset, url=None, collection=None):
             link = url._replace(fragment="backups?" + query).geturl()
         hit = {"file": entry["file"]} if "file" in entry else {}
         hit.update(path=path, pin=pin, bytes=entry.get("bytes"), url=link)
-        for field in ("turn_id", "turn_offset", "turn_model", "turn_effort"):
+        for field in ("turn_id", "turn_offset", "turn_model", "turn_effort", "session", "matches", "locations", "mirror_evidence"):
             if field in entry:
                 hit[field] = entry[field]
         hits.append(hit)
@@ -120,6 +120,9 @@ def linked(result, offset, url=None, collection=None):
         reply["providers"] = result["providers"]
     if "provider" in result:
         reply["provider"] = result["provider"]
+    for key in ("limitations", "conversations"):
+        if key in result:
+            reply[key] = result[key]
     return dict(reply, entries=hits)
 
 
@@ -136,8 +139,9 @@ def search_page(result, args):
     return result
 
 
-SESSION_FILTERS = ("machine", "model-provider", "model", "effort", "session-id", "parent-thread-id",
-                    "child-thread-id", "project-id", "agent-role", "turn-id", "turn-model", "turn-effort")
+SESSION_FILTERS = ("machine", "started-from", "started-through", "model-provider", "model", "effort", "session-id", "parent-thread-id",
+                    "child-thread-id", "project-id", "working-dir", "agent-role", "turn-id", "turn-model", "turn-effort",
+                   "application", "lifecycle-owner-thread-id", "owned-thread-id", "source-thread-id", "fork-thread-id")
 
 
 def local(args):
@@ -160,6 +164,8 @@ def local(args):
         call = [str(command), "search", "--path", args.path, "--offset", str(args.offset)]
         if args.provider is not None:
             call.extend(["--provider", args.provider])
+        if args.conversations:
+            call.append("--conversations")
         if args.history:
             call.append("--history")
         for option in SESSION_FILTERS:
@@ -218,7 +224,8 @@ def main():
     search.add_argument("--path", default="/")
     for option in SESSION_FILTERS:
         search.add_argument("--" + option)
-    search.add_argument("--history", action="store_true", help="Include retained Codex revisions by exact pin")
+    search.add_argument("--conversations", action="store_true", help="Return one hit per conversation with its verified mirrors")
+    search.add_argument("--history", action="store_true", help="Include retained session revisions by exact pin")
     search.add_argument("--provider", help="Restrict local matches to one provider across machines")
     search.add_argument("--offset", type=int, default=0)
     search.add_argument("--limit", type=int, help="Show at most this many hits from one page")
@@ -259,7 +266,7 @@ def main():
             parser.error("Expected both path and pin, or --stdin.")
     if not args.production:
         return local(args)
-    if args.op == "search" and (args.history or any(getattr(args, k.replace("-", "_")) is not None for k in SESSION_FILTERS)):
+    if args.op == "search" and (args.history or args.conversations or any(getattr(args, k.replace("-", "_")) is not None for k in SESSION_FILTERS)):
         parser.error("Use the local archive for session filters.")
     if args.op == "search" and args.provider is not None:
         parser.error("Use --path through the dashboard or omit --production for --provider.")

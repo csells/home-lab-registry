@@ -154,16 +154,154 @@ def manifest_files(root: Path) -> list[dict]:
     return files
 
 
+def prefix_offer(previous, objects):
+    """Only offer previously acknowledged, locally available bases."""
+    sizes = {}
+    for thread, pins in previous.get("member_pins", {}).items():
+        for leaf in ("events.json", "transcript.md"):
+            pin = pins.get(leaf)
+            if pin is None:
+                continue
+            if not re.fullmatch("[a-f0-9]{64}", pin):
+                raise ValueError("Invalid prior BB pin")
+            path = objects / pin
+            if path.exists() and path.resolve(strict=True) == path and path.is_file():
+                sizes[f"{identifier(thread)}/{leaf}"] = path.stat().st_size
+    return sizes
+
+
+def copy_prefix(source, length, output=None):
+    digest = hashlib.sha256()
+    while length:
+        block = source.read(min(length, 1024 * 1024))
+        if not block:
+            raise ValueError("Truncated BB member")
+        digest.update(block)
+        if output is not None:
+            output.write(block)
+        length -= len(block)
+    return digest
+
+
+def omit_prefix(path, length, ending, pin):
+    with path.open("rb") as stream, tempfile.TemporaryFile(dir=path.parent) as tmp:
+        digest = copy_prefix(stream, length)
+        digest.update(ending)
+        if digest.hexdigest() != pin:
+            return False
+        shutil.copyfileobj(stream, tmp, 1024 * 1024)
+        tmp.seek(0)
+        with path.open("wb") as out:
+            shutil.copyfileobj(tmp, out, 1024 * 1024)
+    return True
+
+
+def send_suffixes(root, previous):
+    """Prefer exact appends. For edited histories reuse matching event ranges."""
+    manifest = root / "manifest.json"
+    full = json.loads(manifest.read_bytes())
+    suffixes = {}
+    splices = {}
+    for entry in full["files"]:
+        name = entry["path"]
+        thread, leaf = name.split("/", 1)
+        size = previous["accept_prefix"].get(name)
+        if leaf not in ("events.json", "transcript.md") or type(size) is not int or size <= 2:
+            continue
+        pin = previous["member_pins"][thread][leaf]
+        ending = b"]\n" if leaf == "events.json" else b""
+        length = size - len(ending)
+        path = root / name
+        if size < entry["bytes"] and omit_prefix(path, length, ending, pin):
+            suffixes[name] = length
+        elif (leaf == "events.json" and previous.get("accept_event_blocks") is True
+              and thread in previous.get("event_blocks", {})):
+            import bb_blocks
+            if runs := bb_blocks.encode(path, previous["event_blocks"][thread]):
+                splices[thread] = runs
+    if splices:
+        full["bb_splices"] = splices
+    manifest.write_text(json.dumps(dict(full, bb_suffixes=suffixes)))
+
+
+def restore_suffixes(root, manifest, previous, objects, offers, reserve):
+    """Verify both old and new pins before accepting an append."""
+    import session_files
+    import session_copy
+    sizes = {entry["path"]: entry["bytes"] for entry in manifest["files"]}
+    skipped = 0
+    for name, length in manifest.pop("bb_suffixes").items():
+        if name not in offers or name not in sizes or type(length) is not int or length <= 0:
+            raise ValueError("Unrequested BB append")
+        owner, leaf = name.split("/", 1)
+        ending = b"]\n" if leaf == "events.json" else b""
+        tail = root / name
+        if length + len(ending) != offers[name] or length + tail.stat().st_size != sizes[name]:
+            raise ValueError("Invalid BB append length")
+        pin = previous["member_pins"][owner][leaf]
+        obj = objects / pin
+        if obj.resolve(strict=True) != obj:
+            raise ValueError("Invalid BB append base")
+        session_files.require_space(root, reserve, sizes[name])
+        with obj.open("rb") as source, tempfile.NamedTemporaryFile(dir=root) as tmp:
+            cloned = session_copy.clone(source, tmp)
+            digest = copy_prefix(source, length, None if cloned else tmp)
+            digest.update(ending)
+            if source.read(len(ending)+1) != ending or digest.hexdigest() != pin:
+                raise ValueError("Different BB append base")
+            if cloned:
+                tmp.seek(length)
+            with tail.open("rb") as stream:
+                shutil.copyfileobj(stream, tmp, 1024 * 1024)
+            tmp.flush()
+            tmp.seek(0)
+            if hashlib.file_digest(tmp, "sha256").hexdigest() != manifest["member_pins"][owner][leaf]:
+                raise ValueError("Different BB append result")
+            tail.unlink()
+            os.link(tmp.name, tail)
+        skipped += length
+    return skipped
+
+
+def verify_members(manifest, files):
+    pins = manifest["member_pins"]
+    seen = set(manifest["event_ledgers"])
+    if set(pins) != seen or type(manifest["sparse"]) is not bool:
+        raise ValueError("Incomplete BB member inventory")
+    delivered = {}
+    for entry in files:
+        owner, leaf = entry["path"].split("/", 1)
+        delivered.setdefault(owner, {})[leaf] = entry["sha256"]
+        if pins.get(owner, {}).get(leaf) != entry["sha256"]:
+            raise ValueError("Unpinned BB export")
+    for owner, members in pins.items():
+        identifier(owner)
+        if (not {"thread.json", "events.json", "assets.json", "transcript.md"} <= members.keys()
+                or manifest["event_pins"][owner] != members["events.json"]
+                or not manifest["attachment_ledgers"][owner].items() <= members.items()
+                or any(not re.fullmatch(r"(?:[a-z-]+\.(?:json|md)|(?:attachments|outputs)/[A-Za-z0-9_.-]+)", k)
+                       or ".." in Path(k).parts or not re.fullmatch("[a-f0-9]{64}", v) for k, v in members.items())
+                or (owner in delivered and not manifest["sparse"] and delivered[owner] != members)):
+            raise ValueError("BB member inventory disagrees with its source")
+    return set(delivered)
+
+
 def verify(root: Path) -> int:
     manifest = json.loads((root / "manifest.json").read_bytes())
     files = manifest_files(root)
     if manifest["schema"] != 1 or files != manifest["files"]:
         raise RuntimeError("BB capture does not match its manifest")
+    if ("member_pins" in manifest) != bool(manifest.get("coverage", {}).get("session_export")) or (
+            "member_pins" in manifest and "event_ledgers" not in manifest):
+        raise ValueError("Invalid BB session export")
     count = sum(entry["path"].endswith("/thread.json") for entry in files)
     if "event_ledgers" in manifest:
         import bb_event_ledger
         seen = set(manifest["event_ledgers"])
         exported = {e["path"].split("/")[0] for e in files if e["path"].endswith("/thread.json")}
+        if manifest.get("coverage", {}).get("session_export"):
+            exported = verify_members(manifest, files)
+            count = len(exported)
         if (len(seen) != manifest["observed_threads"] or seen != set(manifest["attachment_ledgers"])
                 or seen != exported | manifest["revisions"].keys()):
             raise ValueError("Incomplete BB thread census")
@@ -180,6 +318,14 @@ def verify(root: Path) -> int:
                     or (unresolved is not None and
                         not {thread + "/" + asset for thread, asset in missing} <= set(unresolved))):
                 raise ValueError("BB attachment associations differ from the reported census")
+        if "member_pins" in manifest:
+            for name in hashes:
+                if name.endswith("/events.json"):
+                    owner = name.split("/")[0]
+                    bb_event_ledger.verify(root / name, owner, manifest["event_ledgers"][owner])
+            if count != manifest["threads"] or set(manifest["event_pins"]) != seen:
+                raise ValueError("Incorrect BB export counts")
+            return 0
         if "event_pins" in manifest and (set(manifest["event_pins"]) != seen or any(
                 manifest["event_pins"][thread] != hashes.get(f"{thread}/events.json") for thread in exported)):
             raise ValueError("BB event pins differ from the source census")

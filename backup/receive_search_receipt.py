@@ -18,13 +18,14 @@ from pathlib import Path, PurePosixPath
 
 from archive_status import legacy_unknowns
 from exporters.mac_conversations import accepted
-from exporters.session_tree import UNKNOWN_START, identify, matchers
+from exporters.session_tree import UNKNOWN_START, identify, matchers, primary_stream
+from exporters import session_members
 from archive_index import FOLDED, published_locations, HEX, REPO, segments
 import index_maintenance
 from local_archive import publish, retire_generations
 from browse import absolute
 from index_archive_receipts import checked, component, file_digest, index_receipt, index_rows, raw_members
-from latest_search import publish_latest, recoll_files
+from latest_search import physical_locations, publish_latest, recoll_files
 from exporters import purge_filter
 from thread_purge import excluded, exclusions, require_idle
 
@@ -42,7 +43,7 @@ def clone(source, target):
         src.backup(dst)
 
 
-def require_populated_index(work):
+def require_populated_index(work, *, physical=False):
     """Keep a missing or incomplete checkpoint from triggering a historical rebuild."""
     confdir = work / "config"
     if not (confdir / "xapiandb" / "iamglass").is_file():
@@ -53,7 +54,8 @@ def require_populated_index(work):
         active = segments(db)
     # Interrupted imports may leave extra unpublished postings. The importer
     # reconciles those on retry, provided the current published set is intact.
-    if not expected or not expected.issubset(recoll_files(confdir, active)):
+    inventory = physical_locations if physical else recoll_files
+    if not expected or not expected.issubset(inventory(confdir, active)):
         raise ValueError("Published search locations are missing from this checkpoint")
 
 
@@ -110,12 +112,14 @@ def register_sources(work, destination, root, cap, sid, pin, stamp, profiles, ca
         barred = blocked and description["kind"] == "native" and purge_filter.with_children(
             blocked, ((f["path"], base / f["path"]) for f in manifest["files"])) or blocked
         profile = profiles.get(source)
+        coverage = manifest.get("coverage", {})
+        exported = coverage.get("session_members") is True or coverage.get("session_export") is True
         mapped = []
         if profile and profile["kind"] == description["kind"]:
             keep_layout = (proof == "local" or "event_pins" in manifest
                            or "mac_conversations" in manifest.get("coverage", {}))
             layout = days if keep_layout else None
-            if "codex_fingerprints" in manifest.get("coverage", {}):
+            if {"codex_fingerprints", "session_members"} & manifest.get("coverage", {}).keys():
                 # Even a metadata-only first receipt needs its own member name.
                 layout = days if days is not None else {}
             mapped = [v for v in raw_members(profile, manifest, root / source, catalog, base,
@@ -130,6 +134,11 @@ def register_sources(work, destination, root, cap, sid, pin, stamp, profiles, ca
         changed = {f["path"]: f["sha256"] for f in manifest["files"]}
         hashes = dict(manifest.get("revisions", {}))
         expected = set(mac.get("members", []))
+        if manifest.get("coverage", {}).get("session_members"):
+            for (agent, identity, leaf), name in session_members.inventory(manifest).items():
+                expected.add(name)
+                if primary_stream(agent, identity, leaf) or (agent, leaf) == ("goose", "session.json"):
+                    expected_streams.add(name)
         if "codex_fingerprints" in manifest.get("coverage", {}):
             projected = {name for name in hashes if name.startswith("codex-projection/")}
             expected.update(projected)
@@ -137,6 +146,13 @@ def register_sources(work, destination, root, cap, sid, pin, stamp, profiles, ca
                                     if "/streams/" in name or Path(name).name in {"metadata.json", "prompts.jsonl", "session-index.jsonl", "projection.jsonl"})
         if description["kind"] == "bb":
             expected_streams.update(path for path in changed if path.endswith("/events.json"))
+            if exported:
+                for thread, members in manifest["member_pins"].items():
+                    expected_streams.add(f"{thread}/thread.json")
+                    for leaf, digest in members.items():
+                        name = f"{thread}/{leaf}"
+                        expected.add(name)
+                        hashes[name] = digest
             for thread in manifest.get("event_ledgers", {}):
                 name = f"{thread}/events.json"
                 expected_streams.add(name)
@@ -208,7 +224,9 @@ def register_sources(work, destination, root, cap, sid, pin, stamp, profiles, ca
         else:
             gaps[source] = len(unmapped)
         mapped = [row for row in mapped if not excluded(barred, *row)]
-        index_rows(dbpath, work / "config", mount, sid, pin, stamp, mapped, proof=proof)
+        index_rows(dbpath, work / "config", mount, sid, pin, stamp, mapped, proof=proof,
+                   session_root=root / source if exported else None,
+                   sparse_bb=description["kind"] == "bb" and manifest.get("sparse") is True)
     return gaps
 
 
@@ -308,6 +326,8 @@ def apply(config, stream):
     with (p / "locations.lock").open("r" if "library" in config else "a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         require_idle(p)
+        if (p / "fleet-pending").exists():
+            raise ValueError("Finish pending session export first")
         library = local_library(config) if "library" in config else None
         reserve = config.get("minimum_free_bytes", 1024**3)
         pending = p / "drive-pending.json"
@@ -478,7 +498,7 @@ def maintain(config):
         library = local_library(config)
         retire_generations(library)
         index_maintenance.cleanup(work / "config")
-        if (work / "drive-pending.json").exists():
+        if (work / "drive-pending.json").exists() or (work / "fleet-pending").exists():
             raise ValueError("Finish receiving the pending snapshot before maintenance")
         adopt_receipts(work, library)
         if not pointer.exists():
@@ -503,7 +523,7 @@ def maintain(config):
             save(pointer, head)
             raise
         if result["state"] == "completed":
-            counts.update(segments=0, hidden_base_locations=0)
+            counts.update(segments=result.get("remaining_segments", 0), hidden_base_locations=0)
         head["maintenance"] = result
         save(pointer, head)
         print(json.dumps(result))
@@ -518,7 +538,7 @@ def rebuild(config):
         require_idle(work)
         library = local_library(config)
         index_maintenance.cleanup(work / "config")
-        if (work / "drive-pending.json").exists():
+        if (work / "drive-pending.json").exists() or (work / "fleet-pending").exists():
             raise ValueError("Finish receiving the pending snapshot before a rebuild")
         head = json.loads(pointer.read_bytes())
         head["publication"] = publish_latest(work / "locations.db", work / "config", work / "mount",

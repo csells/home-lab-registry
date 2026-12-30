@@ -22,14 +22,21 @@ def session_status(db):
     tables = {t for t, in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
     if "session_objects" not in tables:
         return None
+    from archive_index import turn_coverage
     observations, sessions, unknown, unchecked = db.execute("""
         SELECT count(*), count(DISTINCT owner), count(*)-count(owner), count(*)-count(links)
         FROM session_objects""").fetchone()
     report = dict(observations=observations, sessions=sessions, unassigned=unknown,
-                  uncached_evidence=unchecked, turns=None, events=None)
+                  uncached_evidence=unchecked, turns=None, events=None, turn_coverage=turn_coverage(db, tables))
     if "turn_events" in tables:
         report["turns"], report["events"] = db.execute(
             "SELECT count(DISTINCT turn_id),count(*) FROM turn_events").fetchone()
+    if "turn_gaps" in tables:
+        report["turn_gaps"] = dict(db.execute("SELECT reason,count(*) FROM turn_gaps GROUP BY reason"))
+    if "session_media" in tables:
+        report["supplemental_text"], report["non_text"] = db.execute(
+            "SELECT count(*) FILTER (WHERE plain_text=1),count(*) FILTER (WHERE plain_text=0) FROM session_media"
+        ).fetchone()
     return report
 
 
@@ -61,7 +68,7 @@ def status(work):
             busy = False
         except BlockingIOError:
             busy = True
-        pending = any((work / name).exists() for name in ("pending", "drive-pending.json", "thread-purge.pending"))
+        pending = any((work / name).exists() for name in ("pending", "drive-pending.json", "thread-purge.pending", "fleet-pending"))
         delivery = None
         path = work / "drive-index.json"
         if path.exists():
@@ -89,12 +96,15 @@ def status(work):
 def mark_dashboard(work, result):
     with closing(sqlite3.connect((work / "locations.db").as_uri() + "?mode=ro", uri=True)) as db:
         db.execute("BEGIN")
+        seeded = db.execute("SELECT 1 FROM sqlite_master WHERE name='origins'").fetchone()
+        order = ("coalesce((SELECT original FROM origins o WHERE o.snapshot=f.snapshot "
+                 "AND o.member=f.member),f.member)" if seeded else "f.member")
         for hit in result["entries"]:
             # Match local_archive.populate. A new capture can advance the
             # file tree before its index is published.
             path, pin = hit["path"], hit["pin"]
-            current, = db.execute("""SELECT f.hash FROM files f JOIN publications p USING(snapshot)
-                WHERE f.path=? ORDER BY p.stamp DESC,f.snapshot DESC,f.member LIMIT 1""", (path,)).fetchone()
+            current, = db.execute(f"""SELECT f.hash FROM files f JOIN publications p USING(snapshot)
+                WHERE f.path=? ORDER BY p.stamp DESC,f.snapshot DESC,{order} LIMIT 1""", (path,)).fetchone()
             hit["file"] = ("agent-sessions" if current == pin else "history/" + pin) + path
             hit["dashboard"] = bool(db.execute("""SELECT 1 FROM files f WHERE path=? AND hash=?
                 AND NOT EXISTS(SELECT 1 FROM attestations a WHERE a.snapshot=f.snapshot AND a.proof='local')

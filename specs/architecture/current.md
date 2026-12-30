@@ -757,6 +757,110 @@ The following results apply only to the isolated pilot.
   Fleet coverage, browser parity and full encrypted erasure remain open
   under [plan 0020](../plans/0020-incremental-conversation-exports.md).
 
+The [mixed-provider review](../research/2026-12-28-archive-qualification.md#mixed-provider-review)
+exercises a separate [qualifier](../../backup/qualify_session_members.py).
+A source-specific attestation identifies session exports in each snapshot.
+The receiver checks reused pins against earlier receipts. BB timelines,
+thread metadata and assets have separate pins. A complete BB export sets
+the boundary for retiring omitted members. A sparse export reuses the prior
+members. Shared Claude prompts are partitioned by session. Goose emits
+changed members under a store-scoped identity. Message-local model filters
+on Pi and Claude Code use the recorded assistant message and its byte offset.
+The ownership index records BB provider claims separately from parent
+relationships. Ambiguous aliases still require full review.
+
+In the [replacement review](../research/2026-12-28-archive-qualification.md#private-replacement),
+an [importer](../../backup/session_seed.py) streams published session members
+once per digest. A [builder](../../backup/prepare_session_archive.py) preserves
+the original observation and pin, verifies complete text postings in batches
+and applies the controller's exclusion set before adoption. The locator
+retains the source member for ownership checks. Most updates leave the
+original batches intact. The seeded index merges small batches separately
+and prunes the affected postings on removal. The
+[case tool](../../backup/removal_case.py) can bind multiple session library
+previews to the same owner review and retain individual receipts across a
+retry. Before resuming a completed archive step the operator checks the
+approved receipt again. A seeded library checks its exclusions, ownership,
+producer checkpoints and physical postings. An offline copy keeps the
+case open. Encrypted history has a separate completion check per declared
+encrypted replica.
+
+The staging [collector](../../backup/exporters/fleet_sender.py) reads live
+registry dispositions and compares each enrolled host's profile membership
+with its exports. Empty homes are rechecked. A stale observation, missing
+producer or unverified receipt keeps fleet health incomplete. Each
+[receiver](../../backup/session_fleet.py) binds a source to its machine,
+format and selector scope before releasing a checkpoint. Publication and
+erasure take the same writer lock. Pending publication resumes from its
+private spool. Erasure scrubs the affected checkpoint and verifies the
+remaining postings and exclusions before issuing a receipt. The
+[staging procedure](../../backup/README.md#incremental-session-collection-in-private-staging)
+describes the scheduled sender and private transport.
+
+The [merger](../../backup/merge_session_archive.py) builds a new namespace
+from frozen inputs. It preserves the source proof and each observation,
+maps live producers to registered machines and carries their checkpoints
+forward. The [independent comparison](../../backup/qualify_session_cutover.py)
+checks membership including multiplicity, exclusions, ownership, pinned
+bytes and browse links. A space-sharing rehearsal explicitly blocks
+erasure. Only independent copies can exercise the full removal path.
+During [seeded removal](../research/2026-12-28-archive-qualification.md#full-size-family-removal)
+the writer checks intermediate inventories using local Xapian records
+where supported. It verifies each changed segment through Recoll and
+compares the final Recoll inventory to the catalog before issuing a receipt.
+
+Grouped search uses unambiguous BB provider claims and identical Goose
+exports. Both clients retain the source locations and report unavailable
+turn settings. These groupings have no authority over deletion. The staging
+[query service](../../backup/session_review_units.py) separates the review
+login from the archive writer through a private socket and read-only mounts.
+The [upload sockets](../../backup/session_receiver_units.py) bind each
+producer account to one ingest command.
+
+During the [scheduled handoff](../research/2026-12-28-archive-qualification.md#scheduled-handoff-to-the-combined-archive)
+the receiver reused pinned JSONL prefixes and reconstructed complete
+changed files before indexing. The operator can include a local sender
+summary in status. Only a fresh completed pass can report the reachable
+cohort healthy. Disappeared native files with verified previous receipts
+remain searchable and count separately from live inventory.
+The [catalog service](../../backup/session_review_catalog.py) holds a
+read-only SQLite connection between publications. This keeps its shared
+memory and WAL files available to the sandboxed reader without an open
+read transaction. The query worker waits for catalog readiness.
+
+Staging checks the BB and Goose conversation tables against reviewed
+columns before sparse export. The Goose adapter retains project and working
+directory fields when available. Metadata-only filters read the published
+catalog. Unfiltered inventory checks enumerate physical postings. Search
+and status report [turn coverage](../research/2026-12-28-archive-qualification.md#interrupted-upload-and-turn-coverage)
+per application, separately from parse errors. The count covers locations
+with at least one explicit model or effort on a searchable turn.
+
+The [context index](../../backup/session_context.py) links recorded working
+directories to the current BB, Goose, Claude Code, Codex and Pi session
+locations. For native streams it uses the opening records and checks the
+session identity. Indexed Pi bridge aliases can establish the identity of
+a native header. Claude Code and Pi fork links are searchable in both
+directions. They do not confer deletion authority. Current source pins
+track which metadata inputs were inspected. A retired source loses its
+fields, inverse links and inspection marker in the same transaction.
+
+The private [reader selector](../../backup/switch_session_reader.py)
+switches between the combined catalog and an independent cold build.
+It holds both catalog locks through the switch. The registered client
+checks the same ordered inventory pages, pins, filters and coverage on
+each reader. Unfiltered inventory pages sort by path and content hash
+so the result survives changes in index segment order. Keyword search
+keeps relevance ordering. The upload services have their own destination
+and require the corresponding storage mount.
+
+With uploads frozen, [handoff replay](../../backup/replay_session_handoff.py)
+can bring the combined reader forward by one publication per source.
+It verifies the common history and exclusions and preserves receipt times.
+If an intermediate publication is missing, rebuild a separate rollback
+copy from the active inventory. The [full-size rehearsal](../research/2026-12-28-archive-qualification.md#full-size-rollback-with-fresh-changes)
+verified both reader selections after replay.
+
 ## Configuration backup and recovery
 
 One central Backrest controller orchestrates configuration exports using registry

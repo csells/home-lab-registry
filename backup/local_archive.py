@@ -33,7 +33,44 @@ def verify(stream, pin):
 
 def signature(path):
     info = path.stat()
+    return stat_signature(info)
+
+
+def stat_signature(info):
     return [info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns]
+
+
+def link_snapshot(library):
+    """Start after publish, under the exclusive session writer lock."""
+    objects = library / "objects"
+    cache = json.loads((objects / ".verified.json").read_bytes())
+    counts = {}
+    for pin, signature in cache.items():
+        if not HEX.fullmatch(pin):
+            raise ValueError("Invalid cache key")
+        info = (objects / pin).lstat()
+        if stat_signature(info) == signature:
+            counts[pin] = info.st_nlink
+    return cache, counts
+
+
+def finish_links(library, snapshot):
+    """Index hard links and old generation retirement change immutable objects' ctime.
+
+    Carry forward only entries verified immediately before our link operations.
+    Invalidate unexpected file changes and retain the full signature for the next run.
+    """
+    objects = library / "objects"
+    cache, counts = snapshot
+    for pin, links in counts.items():
+        info = (objects / pin).lstat()
+        current = stat_signature(info)
+        if (links != info.st_nlink and current[:-1] == cache[pin][:-1]
+                and info.st_mode & 0o777 == 0o440):
+            cache[pin] = current
+    with tempfile.NamedTemporaryFile(dir=objects, mode="w", delete=False) as out:
+        json.dump(cache, out)
+    Path(out.name).replace(objects / ".verified.json")
 
 
 def import_member(objects, mount, snapshot, member, pin, cache):
@@ -54,7 +91,9 @@ def import_member(objects, mount, snapshot, member, pin, cache):
         if descriptor:
             project(stream, temp, descriptor["identity"], descriptor["source_pin"], pin)
         else:
-            shutil.copyfileobj(stream, temp, 1024 * 1024)
+            from exporters.session_copy import clone
+            if not member.startswith("/sessions/") or not clone(stream, temp):
+                shutil.copyfileobj(stream, temp, 1024 * 1024)
         temp.seek(0)
         verify(temp, pin)
         os.fchmod(temp.fileno(), 0o440)
@@ -71,20 +110,26 @@ def populate(db, mount, objects, generation, cache):
     if db.execute("""SELECT 1 FROM search_files s WHERE NOT EXISTS
             (SELECT 1 FROM files f WHERE f.path=s.path AND f.hash=s.hash) LIMIT 1""").fetchone():
         raise ValueError("A published search hit has no source member.")
-    rows = db.execute("""
+    # Multiple historical members may map to the same logical path in a
+    # single snapshot. Keep the original tie-break when importing a seed.
+    seeded = db.execute("SELECT 1 FROM sqlite_master WHERE name='origins'").fetchone()
+    order = ("coalesce((SELECT original FROM origins o WHERE o.snapshot=f.snapshot "
+             "AND o.member=f.member),f.member)" if seeded else "f.member")
+    rows = db.execute(f"""
         SELECT f.path, f.hash, f.bytes, f.snapshot, f.member, p.stamp,
                p.manifest AS manifest_sha256,
                CASE WHEN EXISTS(SELECT 1 FROM attestations a
                     WHERE a.snapshot=f.snapshot AND a.proof='local')
                     THEN 'local' ELSE 'restic' END AS origin
         FROM files f JOIN publications p USING(snapshot)
-        ORDER BY f.path, p.stamp DESC, f.snapshot DESC, f.member
+        ORDER BY f.path, p.stamp DESC, f.snapshot DESC, {order}
     """)
     reader_group = generation.stat().st_gid
     seen = {}
     originals = set()
     paths = set()
     versions = set()
+    stored_bytes = 0
     count = 0
     with (generation / "manifest.jsonl").open("x") as manifest:
         for count, row in enumerate(rows, 1):
@@ -95,12 +140,17 @@ def populate(db, mount, objects, generation, cache):
             projection = location(row["member"])
             if projection and projection["source_pin"] not in originals:
                 source_pin = projection["source_pin"]
+                fresh = not (objects / source_pin).exists()
                 original = import_member(objects, mount, row["snapshot"], projection["path"], source_pin, cache)
+                if fresh:
+                    stored_bytes += original.stat().st_size
                 folder = generation / "sources" / source_pin
                 folder.mkdir(parents=True)
                 os.link(original, folder / "history.jsonl")
                 originals.add(source_pin)
             if pin not in seen:
+                if not (objects / pin).exists():
+                    stored_bytes += row["bytes"]
                 seen[pin] = import_member(objects, mount, row["snapshot"], row["member"], pin, cache)
                 stat = seen[pin].stat()
                 if stat.st_gid != reader_group or stat.st_mode & 0o777 != 0o440:
@@ -120,7 +170,7 @@ def populate(db, mount, objects, generation, cache):
     if count != total:
         raise ValueError("Archive contains observations without a publication.")
     return (dict(observations=count, objects=len(seen), paths=len(paths), versions=len(versions),
-                 prompt_sources=len(originals)), seen.keys() | originals)
+                 prompt_sources=len(originals), stored_bytes=stored_bytes), seen.keys() | originals)
 
 
 def same_tree(current, generation):

@@ -48,6 +48,22 @@ nav{flex-wrap:nowrap;column-gap:20px;overflow-x:auto}nav button{flex:none;white-
 #discrepancy-badge-slot, #lease-badge-slot { display: contents; }
 #discrepancy-count.has-errors { background: #fbe9e9; color: var(--red); }
 
+.snapshot-heading form[role=search]{width:min(100%,720px);display:flex;flex-wrap:wrap;align-items:center;gap:10px}
+.snapshot-heading .session-filters{flex-basis:100%;font-size:14px}
+.session-filters summary{cursor:pointer;font-weight:600}
+.session-filters>div{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,195px),1fr));gap:10px;margin:12px 0}
+.session-filters label{display:block}
+.session-filters input:not([type=checkbox]){display:block;box-sizing:border-box;width:100%;margin-top:4px}
+.session-filters input[type=checkbox]{width:auto}
+.session-limitations{padding:10px 20px;font-size:14px;border-bottom:1px solid var(--line)}
+.session-limitations summary{cursor:pointer}
+.session-links{margin:0 20px 14px 56px;font-size:14px;overflow-wrap:anywhere}
+.session-links summary{cursor:pointer;font-weight:600}
+.session-links a{display:block;width:fit-content;max-width:100%;padding:5px 0}
+.session-links dl{margin:4px 0}
+.session-links dl div{display:flex;flex-wrap:wrap;gap:4px 12px}
+.session-links dd{margin:0;font-weight:600}
+.session-links nav{max-height:16rem;overflow:auto}
 .snapshot-browser{margin:0 0 36px}
 .snapshot-heading,.snapshot-page{display:flex;align-items:center;justify-content:space-between;gap:14px;flex-wrap:wrap}
 .snapshot-heading p,.snapshot-count,.snapshot-note,.snapshot-preview>p{color:var(--muted);font-size:14px;line-height:1.6}

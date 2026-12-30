@@ -92,9 +92,13 @@ def export(db, output, previous=None, *, prior_fingerprints=None):
                     and key in previous and sibling in previous):
                 revisions.update({key: previous[key], sibling: previous[sibling]})
                 continue
-        folder.mkdir(parents=True)
-        with ((folder / "projection.jsonl").open("w", encoding="utf-8") as events,
-              (folder / "transcript.md").open("w", encoding="utf-8") as transcript):
+        # The rollout exporter can already own a streams/ subdirectory.
+        # Create only our two members and never traverse or replace its data.
+        folder.mkdir(parents=True, exist_ok=prior_fingerprints is not None)
+        if folder.resolve() != folder.absolute():
+            raise ValueError("Unexpected linked projection directory")
+        with ((folder / "projection.jsonl").open("x", encoding="utf-8") as events,
+              (folder / "transcript.md").open("x", encoding="utf-8") as transcript):
             transcript.write(f"# Codex conversation {thread}\n\n"
                              "[Structured history and tool results](projection.jsonl)\n")
             for table, order in TABLE_ORDER.items():
@@ -106,7 +110,7 @@ def export(db, output, previous=None, *, prior_fingerprints=None):
                     if prior_fingerprints is None:
                         counts[table] += 1
         entries = []
-        for path in sorted(folder.iterdir()):
+        for path in (folder / "projection.jsonl", folder / "transcript.md"):
             with path.open("rb") as stream:
                 digest = hashlib.file_digest(stream, "sha256").hexdigest()
             relative = path.relative_to(output).as_posix()

@@ -3,15 +3,18 @@
 
 import argparse
 from collections import Counter
-from contextlib import closing, redirect_stdout
+from contextlib import redirect_stdout, nullcontext
 import hashlib
 import json
+import marshal
 import os
+import re
 from pathlib import Path
 import sqlite3
 import sys
 import tarfile
 import tempfile
+import time
 
 import bb_event_ledger
 import bb_history
@@ -35,7 +38,28 @@ def message(kind: str, data: dict) -> tuple[str, str] | None:
     return None
 
 
-def captured_assets(db, thread: str, project: str, output: Path | None, attachments: list[Path], tables: set[str]):
+def checked_asset(root, relative, state, destination, checkpoint, name):
+    """Reuse only a settled attachment whose owner and accepted pin still match."""
+    if checkpoint is None:
+        return session_files.read_exact(root / relative, state, destination)
+    from session_members import generation
+    previous, generations, pins, metrics = checkpoint
+    prior = pins.get(name)
+    settled = state.changed_ns < time.time_ns() - 2_000_000_000
+    if (destination is None and settled and prior and previous.get(name) == generation(state, prior)
+            and session_files.states(root, {relative}, set())[relative] == state):
+        metrics["reused_asset_bytes"] += state.size
+        digest = prior
+    else:
+        digest = session_files.read_exact(root / relative, state, destination)
+        metrics["read_asset_bytes"] += state.size
+    if settled:
+        generations[name] = generation(state, digest)
+    return digest
+
+
+def captured_assets(db, thread: str, project: str, output: Path | None, attachments: list[Path], tables: set[str],
+                    *, session_export=False, checkpoint=None):
     links = []
     missing = []
     if {'project_attachments', 'project_attachment_threads'} <= tables:
@@ -49,6 +73,13 @@ def captured_assets(db, thread: str, project: str, output: Path | None, attachme
                 missing.append({"id": identity, "reason": "missing-row" if owner is None else "project-mismatch"})
                 continue
             stored_path = session_files.relative_path(stored)
+            if session_export:
+                from mac_conversations import secret
+                parts = (*stored_path.parts, *Path(original).parts)
+                if any(secret(part) or re.search(r"\.(?:db|sqlite\d*)(?:-wal|-shm|-journal)?$", part, re.I)
+                       for part in parts):
+                    missing.append({"id": identity, "reason": "protected"})
+                    continue
             destination = Path('attachments') / bb_history.identifier(identity)
             for root in attachments:
                 relative = Path(project) / stored_path
@@ -56,9 +87,8 @@ def captured_assets(db, thread: str, project: str, output: Path | None, attachme
                 if relative in found and found[relative].size == size:
                     if output:
                         session_files.require_space(output, 1024**3, size)
-                    digest = session_files.read_exact(
-                        root / relative, found[relative], output / destination if output else None,
-                    )
+                    digest = checked_asset(root, relative, found[relative], output / destination if output else None,
+                                           checkpoint, destination.as_posix())
                     links.append({'path': destination.as_posix(), 'name': original, 'sha256': digest})
                     break
             else:
@@ -82,20 +112,74 @@ EVENTS = '''
     WHERE thread_id = ? ORDER BY sequence, id
 '''
 
+# Release WAL readers between conversations. A single conversation must
+# remain in one snapshot through both the digest and the rendered export.
+WINDOW_BYTES = 64 * 1024**2
+WINDOW_THREADS = 64
+WINDOW_SECONDS = 2
 
-def revision(db, metadata: tuple, tables: set[str], ledger) -> str:
+
+def output_owners(db, tables):
+    """Avoid a second walk of every event when very few outputs are retained."""
+    if "retained_event_outputs" not in tables:
+        return set()
+    if db.execute("SELECT 1 FROM retained_event_outputs LIMIT 1 OFFSET 4096").fetchone():
+        return None
+    return {row[0] for row in db.execute("""
+        SELECT e.thread_id FROM retained_event_outputs o CROSS JOIN events e
+        WHERE e.id=o.event_id""")}
+
+
+def compact_export(output, files, baseline, observed):
+    """Elide unchanged scratch members only after hashing the complete changed threads."""
+    previous = baseline.get("member_pins", {})
+    current = {}
+    for entry in files:
+        thread, leaf = entry["path"].split("/", 1)
+        current.setdefault(thread, {})[leaf] = entry["sha256"]
+    # A removed output requires a complete boundary so the old output stops
+    # appearing among current results. Other receipts still retain its revision.
+    # New threads have no previous members to retire. Their arrival must
+    # not force a complete retransmission of every other changed thread.
+    sparse = bool(previous) and all(not (previous.get(t, {}).keys() - pins.keys())
+                                    for t, pins in current.items())
+    if sparse:
+        delta = []
+        for entry in files:
+            thread, leaf = entry["path"].split("/", 1)
+            if previous.get(thread, {}).get(leaf) == entry["sha256"]:
+                (output / entry["path"]).unlink()
+            else:
+                delta.append(entry)
+        files = delta
+    return files, {t: current.get(t) or previous[t] for t in observed}, sparse
+
+
+def event_data(kind, raw, session_export):
+    # Environment resolution may include live credential values.
+    return None if session_export and kind == "provider.env-resolved" else json.loads(raw)
+
+
+def revision(db, metadata: tuple, tables: set[str], ledger, session_export=False, metrics=None) -> str:
     thread = metadata[0]
     digest = hashlib.sha256()
 
     def add(row):
-        payload = json.dumps(row, ensure_ascii=False, default=lambda blob: blob.hex()).encode('utf-8')
+        # Typed, length-delimited values detect equal-length edits without
+        # decoding embedded payloads. Legacy receipts retain their old format.
+        payload = (marshal.dumps(tuple(row), 2) if session_export else
+                   json.dumps(row, ensure_ascii=False, default=lambda blob: blob.hex()).encode('utf-8'))
         digest.update(len(payload).to_bytes(8, 'big'))
         digest.update(payload)
+        if metrics is not None:
+            metrics["verified_rows"] += 1
+            metrics["verified_row_bytes"] += len(payload)
 
     add(metadata)
     for row in db.execute(EVENTS, (thread,)):
         add(row)
-        ledger.add(row[0], row[1], row[2], json.loads(row[3]))
+        if ledger is not None:
+            ledger.add(row[0], row[1], row[2], event_data(row[2], row[3], session_export))
     if {'project_attachments', 'project_attachment_threads'} <= tables:
         for row in db.execute('''
             SELECT a.id, a.stored_path, a.original_name, a.size_bytes, a.ready_at, a.deletion_claimed_at
@@ -113,8 +197,11 @@ def revision(db, metadata: tuple, tables: set[str], ledger) -> str:
 
 
 def export(database: Path, output: Path, attachments: list[Path], previous: dict,
-           selected: set[str], baseline=None) -> None:
+           selected: set[str], baseline=None, *, session_export=False) -> None:
     output.mkdir(mode=0o700)
+    metrics = dict(verified_rows=0, verified_row_bytes=0, reused_threads=0,
+                   read_asset_bytes=0, reused_asset_bytes=0)
+    asset_generations = {}
     omitted_assets = 0
     captured = 0
     revisions = {}
@@ -133,19 +220,49 @@ def export(database: Path, output: Path, attachments: list[Path], previous: dict
     pins = {}
     old_pins = baseline.get("event_pins", {})
     prior_ledgers = baseline.get("event_ledgers", {}) | baseline.get("absent_ledgers", {})
-    with (session_files.sqlite_source_copy(database, output.parent, reserve=1024**3) as source,
-          closing(sqlite3.connect(source.as_uri() + '?mode=ro', uri=True)) as db):
-        db.execute('BEGIN')
+    generation = session_files.settled_store(database) if session_export else None
+    tick = (prior.get("store_pass", -1) + 1) % 24
+    unchanged = generation and tick and generation == prior.get("store_generation")
+    snapshot = nullcontext(database) if session_export else session_files.sqlite_source_copy(
+        database, output.parent, reserve=1024**3)
+    with (snapshot as source,
+          session_files.readonly_store(source) as db):
+        db.execute('PRAGMA trusted_schema=OFF')
+        if session_export:
+            session_files.check_store_schema(db, "bb")
         tables = {row[0] for row in db.execute("SELECT name FROM sqlite_schema WHERE type='table'")}
         # Part of the revision, so a thread archived without its links is sent again.
         columns = bb_history.link_columns(db)
-        threads = db.execute(f'''
+        fields = dict(bb_history.LINKS)
+        if session_export:
+            extra = {"model_override": "modelOverride", "reasoning_level_override": "reasoningLevelOverride"}
+            present = {r[1] for r in db.execute("PRAGMA table_info(threads)")}
+            columns.extend(key for key in extra if key in present and key not in columns)
+            fields.update(extra)
+        thread_query = f'''
             SELECT t.id, t.project_id, t.provider_id, t.title, t.created_at, t.updated_at,
                    t.environment_id, e.path, t.archived_at, t.deleted_at, t.visibility
                    {''.join(', t.' + column for column in columns)}
             FROM threads t LEFT JOIN environments e ON e.id = t.environment_id
-            ORDER BY t.created_at, t.id
-        ''').fetchall()
+            {"WHERE t.deleted_at IS NULL" if session_export else ""}
+        '''
+        threads = db.execute(thread_query + ' ORDER BY t.created_at, t.id').fetchall()
+        if session_export:
+            # Never spend an unchanged generation after a racing write.
+            unchanged = unchanged and generation == session_files.settled_store(database)
+        rolling = session_export and not unchanged and db.execute("PRAGMA journal_mode").fetchone()[0] == "wal"
+        schema = db.execute("PRAGMA schema_version").fetchone()
+        started = time.monotonic()
+        window_start, window_bytes = 1, 0
+        owners = output_owners(db, tables) if session_export else None
+        metrics.update(read_windows=1, peak_window_bytes=0, peak_window_ms=0, output_lookups_skipped=0)
+
+        def measure_window():
+            size = metrics["verified_row_bytes"] - window_bytes
+            elapsed = int((time.monotonic() - started) * 1000)
+            metrics["peak_window_bytes"] = max(metrics["peak_window_bytes"], size)
+            metrics["peak_window_ms"] = max(metrics["peak_window_ms"], elapsed)
+            return size >= WINDOW_BYTES or elapsed >= WINDOW_SECONDS * 1000
         orphan_events = db.execute("SELECT count(*) FROM events e LEFT JOIN threads t ON e.thread_id=t.id "
                                    "WHERE t.id IS NULL").fetchone()[0]
         providers = dict(Counter(row[2] or "unknown" for row in threads))
@@ -168,9 +285,35 @@ def export(database: Path, output: Path, attachments: list[Path], previous: dict
                     raise ValueError("Duplicate BB attachment association")
                 ids.append(bb_history.identifier(attachment))
         for count, metadata in enumerate(threads, 1):
+            if rolling and count > window_start and (measure_window() or count - window_start >= WINDOW_THREADS):
+                db.execute("COMMIT")
+                db.execute("BEGIN")
+                started = time.monotonic()
+                if db.execute("PRAGMA schema_version").fetchone() != schema:
+                    raise session_files.Changed("BB schema changed during collection")
+                owners = output_owners(db, tables)
+                metrics["read_windows"] += 1
+                window_start, window_bytes = count, metrics["verified_row_bytes"]
+            if window_start > 1:
+                # The initial inventory fixes membership only. Re-read all
+                # metadata, including workspace and parent, with the events.
+                fresh = db.execute(thread_query + " AND t.id=?", (metadata[0],)).fetchone()
+                if not fresh or fresh[2] != metadata[2]:
+                    raise session_files.Changed("BB thread disappeared or changed provider")
+                metadata = fresh
             thread, project, provider, title, created, updated, environment, workspace, archived, deleted, visibility, *related = metadata
+            local_tables = tables
+            if owners is not None and thread not in owners:
+                local_tables = tables - {"retained_event_outputs"}
+                metrics["output_lookups_skipped"] += 1
             project_key = bb_history.identifier(project)
-            attachments_before, missing_before = captured_assets(db, thread, project_key, None, attachments, tables)
+            members = baseline.get("member_pins", {}).get(thread, {})
+            checkpoint = None
+            if session_export and associations.get(thread):
+                old = prior.get("asset_generations", {}).get(thread, {}) if tick else {}
+                checkpoint = old, asset_generations.setdefault(thread, {}), members, metrics
+            attachments_before, missing_before = captured_assets(
+                db, thread, project_key, None, attachments, tables, session_export=session_export, checkpoint=checkpoint)
             attachment_ledgers[thread] = {a['path']: a['sha256'] for a in attachments_before}
             seen = {Path(asset["path"]).name for asset in attachments_before}
             absent = {asset["id"] for asset in missing_before}
@@ -182,13 +325,19 @@ def export(database: Path, output: Path, attachments: list[Path], previous: dict
             for present in attachment_ledgers[thread]:
                 unresolved.discard(thread + "/" + Path(present).name)
             ledger = bb_event_ledger.Ledger(prior_ledgers.get(thread))
-            current = hashlib.sha256(json.dumps(
-                [revision(db, metadata, tables, ledger), attachments_before], ensure_ascii=False,
-            ).encode('utf-8')).hexdigest()
-            ledgers[thread] = ledger.receipt()
-            if not ledger.continuous:
-                gaps.add(f"{thread} after {ledger.previous['events']} {ledger.previous['sha256'][:12]}")
-            if not missing_before and previous.get(thread) == current and thread in old_pins:
+            reusable = (not missing_before and thread in previous and thread in old_pins
+                        and thread in prior_ledgers and bool(prior.get("session_export")) == session_export
+                        and (not session_export or {"events.json", "thread.json", "transcript.md", "assets.json"}
+                             <= members.keys() and members["events.json"] == old_pins[thread]))
+            if unchanged and reusable and not associations.get(thread) and not members.keys() - {"thread.json", "events.json", "assets.json", "transcript.md"}:
+                metrics["reused_threads"] += 1
+                current = previous[thread]
+            else:
+                current = hashlib.sha256(json.dumps(
+                    [revision(db, metadata, local_tables, None if session_export else ledger, session_export, metrics),
+                     attachments_before], ensure_ascii=False).encode("utf-8")).hexdigest()
+            if reusable and previous[thread] == current:
+                ledgers[thread] = prior_ledgers[thread]
                 pins[thread] = old_pins[thread]
                 revisions[thread] = current
                 continue
@@ -199,10 +348,11 @@ def export(database: Path, output: Path, attachments: list[Path], previous: dict
                 'thread': {'id': thread, 'projectId': project, 'providerId': provider, 'title': title,
                            'createdAt': created, 'updatedAt': updated, 'environmentId': environment,
                            'archivedAt': archived, 'deletedAt': deleted, 'visibility': visibility,
-                           **{bb_history.LINKS[column]: value for column, value in zip(columns, related)}},
+                           **{fields[column]: value for column, value in zip(columns, related)}},
                 'environment': {'path': workspace},
             })
-            links, missing = captured_assets(db, thread, project_key, folder, attachments, tables)
+            links, missing = captured_assets(db, thread, project_key, folder, attachments, local_tables,
+                                             session_export=session_export, checkpoint=checkpoint)
             if [link for link in links if 'sha256' in link] != attachments_before or missing != missing_before:
                 raise ValueError('BB attachments changed while collecting the thread')
             omitted_assets += len(missing)
@@ -213,13 +363,15 @@ def export(database: Path, output: Path, attachments: list[Path], previous: dict
                 transcript.write(f'# {title or "BB conversation"}\n')
                 events.write('[')
                 for event_number, row in enumerate(db.execute(EVENTS, (thread,))):
-                    identity, sequence, kind, raw, time, scope, turn, environment, provider_thread, item, item_kind, parent = row
-                    data = json.loads(raw)
+                    identity, sequence, kind, raw, created_at, scope, turn, environment, provider_thread, item, item_kind, parent = row
+                    data = event_data(kind, raw, session_export)
+                    if session_export:
+                        ledger.add(identity, sequence, kind, data)
                     if event_number:
                         events.write(',\n')
                     event_scope = {'kind': scope} if turn is None else {'kind': scope, 'turnId': turn}
                     json.dump({
-                        'id': identity, 'seq': sequence, 'type': kind, 'data': data, 'createdAt': time,
+                        'id': identity, 'seq': sequence, 'type': kind, 'data': data, 'createdAt': created_at,
                         'threadId': thread, 'scope': event_scope, 'environmentId': environment,
                         'providerThreadId': provider_thread, 'itemId': item,
                         'itemKind': item_kind, 'parentToolCallId': parent,
@@ -235,16 +387,27 @@ def export(database: Path, output: Path, attachments: list[Path], previous: dict
                         transcript.write(f'- [{asset["path"]}]({asset["path"]})\n')
                 if missing:
                     transcript.write(f'\n{len(missing)} recorded attachments could not be recovered.\n')
+            ledgers[thread] = ledger.receipt()
+            if not ledger.continuous:
+                gaps.add(f"{thread} after {ledger.previous['events']} {ledger.previous['sha256'][:12]}")
             write_json(folder / 'assets.json', links)
             if missing:
                 write_json(folder / 'missing-attachments.json', missing)
             captured += 1
             if count % 25 == 0 or count == len(threads):
                 print(f'[{count}/{len(threads)}] Historical BB threads captured', file=sys.stderr, flush=True)
+        measure_window()
     for owner in associations.keys() - ledgers.keys():
         unresolved.update(owner + "/" + asset for asset in associations[owner])
         omitted_assets += len(associations[owner])
     coverage = {"server_provider_threads": providers}
+    if session_export:
+        coverage["session_export"] = True
+        coverage["verification"] = metrics
+        coverage["asset_generations"] = asset_generations
+        coverage["store_pass"] = tick
+        if generation and generation == session_files.settled_store(database):
+            coverage["store_generation"] = generation
     if not selected:
         for thread, assets in baseline.get("attachment_ledgers", {}).items():
             if thread not in ledgers:
@@ -255,7 +418,13 @@ def export(database: Path, output: Path, attachments: list[Path], previous: dict
     files = bb_history.manifest_files(output)
     pins.update({entry["path"].split("/")[0]: entry["sha256"] for entry in files
                  if entry["path"].endswith("/events.json")})
+    extra = {}
+    if session_export:
+        files, members, sparse = compact_export(output, files, baseline, ledgers)
+        captured = len({entry["path"].split("/")[0] for entry in files})
+        extra = dict(member_pins=members, sparse=sparse)
     write_json(output / "manifest.json", {
+        **extra,
         "attachment_associations": associations, "association_count": sum(map(len, associations.values())),
         "event_pins": pins, "absent_ledgers": {k: v for k, v in prior_ledgers.items() if k not in ledgers},
         "schema": 1, "threads": captured, "observed_threads": len(threads),
@@ -276,6 +445,8 @@ def main() -> int:
     output.add_argument('--tar', action='store_true')
     parser.add_argument('--since', type=Path, help='previous manifest, or - for stdin')
     parser.add_argument('--thread', action='append', default=[])
+    parser.add_argument("--session-export", action="store_true",
+                        help="Read each conversation consistently and retain explicit thread settings")
     args = parser.parse_args()
     os.umask(0o077)
     previous = {'schema': 1, 'revisions': {}}
@@ -286,12 +457,14 @@ def main() -> int:
     database = args.database.resolve(strict=True)
     attachments = [root.resolve(strict=True) for root in args.attachment_root]
     if args.output:
-        export(database, args.output.absolute(), attachments, previous['revisions'], set(args.thread), previous)
+        export(database, args.output.absolute(), attachments, previous['revisions'], set(args.thread), previous, session_export=args.session_export)
         return 0
     with tempfile.TemporaryDirectory() as directory:
         root = Path(directory) / 'bb'
         with redirect_stdout(sys.stderr):
-            export(database, root, attachments, previous['revisions'], set(args.thread), previous)
+            export(database, root, attachments, previous['revisions'], set(args.thread), previous, session_export=args.session_export)
+            if args.session_export and "accept_prefix" in previous:
+                bb_history.send_suffixes(root, previous)
         with tarfile.open(fileobj=sys.stdout.buffer, mode='w|') as archive:
             for path in sorted(root.rglob('*')):
                 if path.is_file():
@@ -304,4 +477,4 @@ if __name__ == '__main__':
         raise SystemExit(main())
     except (OSError, ValueError, TypeError, RuntimeError, sqlite3.Error, tarfile.TarError) as error:
         print(f'Historical BB export failed: {type(error).__name__}', file=sys.stderr)
-        raise SystemExit(1) from None
+        raise SystemExit(session_files.export_exit(error)) from None

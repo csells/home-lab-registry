@@ -29,6 +29,29 @@ class CaptureTests(unittest.TestCase):
         self.addCleanup(scratch.cleanup)
         self.root = Path(scratch.name).resolve()
 
+    def test_release_links_without_an_agent_root(self):
+        app = self.root / ".local/share/application"
+        release = app / "releases/installed"
+        release.mkdir(parents=True)
+        current, alias = app / "current", app / "alias"
+        current.symlink_to(release)
+        alias.symlink_to(current)
+        def issues():
+            return set(mac_conversations.inventory(self.root, {})[2])
+        self.assertFalse(issues())
+        expected = {str(p.relative_to(self.root)) for p in (alias, current)}
+        (release / "agent").mkdir()
+        self.assertEqual(issues(), expected)
+        (release / "agent").rmdir()
+        (release / "agent").symlink_to(self.root / "outside")
+        self.assertEqual(issues(), expected)
+        current.unlink()
+        current.symlink_to(self.root)
+        self.assertEqual(issues(), expected)
+        current.unlink()
+        current.symlink_to(alias)
+        self.assertEqual(issues(), expected)
+
     def test_deferred_aggregate_migrates_only_after_positive_delivery(self):
         home = self.root / "home"
         name = session_tree.CLAUDE_HISTORY

@@ -124,7 +124,7 @@ def raw_members(source, manifest, root, catalog, mounted_root=None, *, local_day
         yield absolute(str(path)), absolute(str(root / row["path"])), row["sha256"]
 
 
-def index_rows(database, confdir, mount, sid, pin, stamp, rows, proof="legacy"):
+def index_rows(database, confdir, mount, sid, pin, stamp, rows, proof="legacy", *, session_root=None, sparse_bb=False):
     """Register verified inputs; publish search once the receipt batch is complete."""
     if not HEX.fullmatch(sid) or not HEX.fullmatch(pin):
         raise ValueError("Invalid snapshot or receipt digest")
@@ -136,7 +136,7 @@ def index_rows(database, confdir, mount, sid, pin, stamp, rows, proof="legacy"):
             raise ValueError("Expected a mounted regular snapshot member")
         if file_digest(local) != checksum:
             raise ValueError("Snapshot member differs from its pinned source manifest")
-    register(database, sid, pin, stamp, rows, snapshot_root, proof=proof)
+    register(database, sid, pin, stamp, rows, snapshot_root, proof=proof, session_root=session_root, sparse_bb=sparse_bb)
 
 
 def refresh(database, confdir, mount, repo, root, profiles=None, catalog=None):

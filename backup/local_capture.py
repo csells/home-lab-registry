@@ -127,17 +127,18 @@ def collect(work, config, profiles):
                     seeded.append(name)
             print(f"Collecting {name}", flush=True)
             observed = datetime.now(UTC).isoformat()
-            transfer = collect_one(source, incoming, checkpoint, reserve=config.get("minimum_free_bytes", 0))
+            transfer = collect_one(source, incoming, checkpoint, reserve=config.get("minimum_free_bytes", 0),
+                                   objects=Path(config["library"]).resolve() / "objects" if source.get("bb_suffixes") else None)
             manifest = incoming / name / "manifest.json"
             data = json.loads(manifest.read_bytes())
-            if "codex_inventory" in data.get("coverage", {}):
+            if {"codex_inventory", "session_members", "session_export"} & data.get("coverage", {}).keys():
                 if not config.get("producer_inventory", {}).get("all_machines"):
                     raise ValueError("Session exports require all-machine discovery")
                 fleet_inventory.require_fleet(inventory, (s["id"] for s in sources))
             descriptions[name] = dict(kind=source["kind"], scope=scope, sha256=file_digest(manifest),
                                       files=len(data["files"]), deferred=len(data.get("deferred", [])),
                                       missing_attachments=data.get("missing_attachments", 0))
-            if source.get("session_delta"):
+            if source.get("session_delta") or source.get("bb_suffixes"):
                 descriptions[name].update(transfer=transfer, capture_started=observed,
                                           received=datetime.now(UTC).isoformat())
         receipt = dict(archive=REPO, schema=2, sources=descriptions, stamp=datetime.now(UTC).isoformat(),
@@ -305,7 +306,7 @@ def refresh(work, library, config, key):
             raise
         result["maintenance"] = report
         if report["state"] == "completed":
-            counts.update(segments=0, hidden_base_locations=0,
+            counts.update(segments=report.get("remaining_segments", 0), hidden_base_locations=0,
                           purged_locations=report["purged_locations"])
     else:
         result["maintenance"] = dict(state="idle")

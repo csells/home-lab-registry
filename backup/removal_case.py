@@ -90,14 +90,26 @@ class Case:
         # An immutable copy would miss BB's latest writes.
         return closing(sqlite3.connect((self.home / ".bb/bb.db").as_uri() + "?mode=ro", uri=True, timeout=30))
 
-    def archive(self, apply=None, backups=False):
-        request = dict(root=self.data["root"], include_history=True, sessions=self.sessions(REMOVE), kept=self.sessions(KEEP, UNSURE),
-                       observations=[[row["path"], row["member"], row["pin"]] for row in self.data["archive"]
-                                     if row["verdict"] == REMOVE], apply=apply)
-        call = [sys.executable, "-B", self.operator, "purge", *(["--backups"] if backups else [])]
+    def archive(self, apply=None, backups=False, *, replica=None):
+        request = dict(root=self.data["root"], include_history=True, sessions=self.sessions(REMOVE),
+                       kept=self.sessions(KEEP, UNSURE),
+                       observations=sorted([row["path"], row["member"], row["pin"]] for row in self.data["archive"]
+                                           if row["verdict"] == REMOVE), apply=apply)
+        operator = self.operator
+        if replica is not None:
+            if request["observations"]:
+                raise ValueError("Replica review requires session identities without manual file selections")
+            operator = self.config["archive_replicas"][replica]
+            if isinstance(operator, dict):
+                operator = operator["operator"]
+            if backups and not encrypted_replica(self.config["archive_replicas"][replica]):
+                raise ValueError("No enrolled encrypted repository")
+            if not Path(operator).is_absolute():
+                raise ValueError("Use the installed replica operator")
+        call = [sys.executable, "-B", operator, "purge", *(["--backups"] if backups else [])]
         done = subprocess.run(call, input=json.dumps(request).encode(), stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         if done.returncode:
-            raise ValueError("The archive refused: " + done.stderr.decode(errors="replace").strip()[-300:])
+            raise ValueError("Archive operation failed")
         return json.loads(done.stdout)
 
     def run_files(self, machine, **request):
@@ -180,6 +192,9 @@ def refresh(case):
         found = case.archive()
         for name in found.get("missing", ()):
             note(case, name, REMOVE, "recorded", "the archive records it as part of a listed session")
+        for replica in case.config.get("archive_replicas", {}):
+            for name in case.archive(replica=replica).get("missing", ()):
+                note(case, name, REMOVE, "recorded", "a replica records it as part of a listed session")
         if json.dumps(data["sessions"], sort_keys=True) == before:
             return found
 
@@ -398,6 +413,128 @@ def required(case):
 
 # Reviewing
 
+def encrypted_replica(route):
+    # Legacy path entries are standalone session libraries. A structured
+    # installation has to declare whether it also owns an encrypted repository.
+    if not isinstance(route, dict) or "operator" not in route:
+        return False
+    if type(route.get("encrypted")) is not bool:
+        raise ValueError("Declare the encrypted history for this replica")
+    return route["encrypted"]
+
+
+def history_replica(config):
+    """During migration the old encrypted repository can remain behind a separate operator."""
+    if "encrypted_history_replica" not in config:
+        return None
+    name = config["encrypted_history_replica"]
+    routes = config.get("archive_replicas", {})
+    if not isinstance(name, str) or not name or name not in routes or not encrypted_replica(routes[name]):
+        raise ValueError("Select the enrolled encrypted archive operator")
+    return name
+
+
+def history_result(case):
+    journal = case.data["journal"]
+    legacy = history_replica(case.config)
+    if legacy != journal["plan"].get("encrypted_history_replica"):
+        raise ValueError("Encrypted history operator changed since review")
+    if legacy:
+        require_reviewed_routes(journal, case.config["archive_replicas"])
+        expected = journal["plan"]["replicas"][legacy]["digest"]
+        verified = (journal.get("replica_receipts", {}).get(legacy) == expected and
+                    journal.get("encrypted_receipts", {}).get(legacy) == expected)
+        return dict(encrypted_history="purged" if verified else "unchecked")
+    if journal["library"]:
+        return case.archive(journal["library"], backups=True)
+    return dict(encrypted_history="unchecked")
+
+
+def review_replicas(routes, archive):
+    """Bind each independent library's exact preview to the same owner review."""
+    previews = {}
+    for name in sorted(routes):
+        if not re.fullmatch(r"[A-Za-z0-9_.-]+", name):
+            raise ValueError("Invalid replica name")
+        row = archive(replica=name)
+        if row.get("state") != "preview" or not re.fullmatch("[a-f0-9]{64}", row.get("digest", "")):
+            raise ValueError(f"Replica {name} needs a complete preview before review")
+        if row["digest"] in {item["digest"] for item in previews.values()}:
+            raise ValueError("Duplicate archive replica")
+        previews[name] = dict(digest=row["digest"], route_digest=digest(routes[name]), files=sorted(row["files"]),
+                              observations=row["observations"], shared_files_kept=row["shared_files_kept"])
+        if encrypted_replica(routes[name]):
+            previews[name]["encrypted"] = True
+    return previews
+
+
+def apply_library(archive, expected, **route):
+    result = archive(apply=expected, **route)
+    if result.get("state") not in ("purged", "already_purged") or result.get("digest") != expected:
+        raise ValueError("Mismatched library receipt")
+
+
+def verify_library(archive, expected, **route):
+    """Recheck a completed step without sending apply or requesting history work."""
+    current = archive(**route)
+    if current.get("state") != "already_purged" or current.get("digest") != expected:
+        raise ValueError("Previously acknowledged library lost its receipt")
+
+
+def verify_primary(journal, archive):
+    if journal["library"] != journal["plan"]["library"]:
+        raise ValueError("Primary library changed since approval")
+    if "archive" in journal["done"]:
+        if not journal["library"]:
+            raise ValueError("Missing approved primary library")
+        verify_library(archive, journal["library"])
+
+
+def require_reviewed_routes(journal, routes):
+    """A reused display name cannot transfer approval or an old receipt to a new operator."""
+    approved = journal["plan"].get("replicas", {})
+    if approved.keys() != routes.keys() or any(
+            preview.get("encrypted", False) != encrypted_replica(routes[name])
+            or preview.get("route_digest") != digest(routes[name])
+            for name, preview in approved.items()):
+        raise ValueError("Archive replica list changed since approval")
+    return approved
+
+
+def reconcile_replicas(journal, routes, archive, save):
+    """Resume only approved replicas. A missing acknowledgement stays open."""
+    approved = require_reviewed_routes(journal, routes)
+    if not approved:
+        return []
+    receipts = journal.setdefault("replica_receipts", {})
+    pending = []
+    for name, preview in approved.items():
+        expected = preview["digest"]
+        try:
+            if receipts.get(name) != expected:
+                apply_library(archive, expected, replica=name)
+                receipts[name] = expected
+                save()
+            else:
+                # A different replica may have been offline for days. Check
+                # the earlier acknowledgement again without reapplying it.
+                verify_library(archive, expected, replica=name)
+            if preview.get("encrypted"):
+                history = journal.setdefault("encrypted_receipts", {})
+                if history.get(name) != expected:
+                    answer = archive(apply=expected, replica=name, backups=True)
+                    if answer.get("encrypted_history") != "purged" or answer.get("blocked"):
+                        pending.append(f"Replica {name} still has unverified encrypted history")
+                        continue
+                    history[name] = expected
+                    save()
+            continue
+        except (OSError, ValueError, subprocess.SubprocessError):
+            pass
+        pending.append(f"Replica {name} has no verified removal receipt")
+    return pending
+
+
 def inspect(case):
     """Look at everything again. Return the exact plan, what blocks it and what will be left."""
     data, stops, left = case.data, [], []
@@ -462,6 +599,12 @@ def inspect(case):
                 archive=sorted([r["path"], r["member"], r["pin"]] for r in data["archive"] if r["verdict"] == REMOVE),
                 sources={n: {k: v for k, v in i.items() if k != "store"} for n, i in sorted(here["items"].items())},
                 library=library.get("digest"), folders={p: r["other_sessions"] for p, r in bb_folders(case).items()})
+    if legacy := history_replica(case.config):
+        plan["encrypted_history_replica"] = legacy
+    if routes := case.config.get("archive_replicas"):
+        plan["replicas"] = review_replicas(routes, case.archive)
+        if library.get("digest") in {p["digest"] for p in plan["replicas"].values()}:
+            raise ValueError("The primary library was listed twice")
     return plan, stops, sorted(set(left)), library, scope
 
 
@@ -495,7 +638,14 @@ def document(case, plan, left, library, code):
                  f"{library['rewritten_histories']} shared prompt histories lose only these sessions' lines"]
                  + [f"`{path}` ({pin[:12]})" for path, pin in library.get("files", ())]
                  if "observations" in library else ["Nothing in the archive"]),
-             *section("Encrypted backups", [
+             *section("Additional session libraries", [
+                 line for name, row in plan.get("replicas", {}).items()
+                 for line in [f"{name} has {row['observations']} observations and retains "
+                              f"{row['shared_files_kept']} shared objects",
+                              *([f"{name} also has encrypted history"] if row.get("encrypted") else []),
+                              *(f"{name} `{path}` ({pin[:12]})" for path, pin in row["files"])]]),
+             *section("Encrypted backups", ([f"The encrypted history operator is {plan['encrypted_history_replica']}"]
+                                           if plan.get("encrypted_history_replica") else []) + [
                  "Every backup that holds these sessions is replaced by a copy without them. An older backup can also hold"
                  " files the library never listed. Those go only if their path or their own records name a listed session",
                  "An old copy of the search index, or an old export, is deleted if it holds them and the library has"
@@ -625,26 +775,31 @@ def apply(case):
         data["journal"] = dict(approval=approval(case), plan=plan, scope=scope, library=library.get("digest"), done=[])
         case.save()
     journal = data["journal"]
+    routes = case.config.get("archive_replicas", {})
+    if history_replica(case.config) != journal["plan"].get("encrypted_history_replica"):
+        raise ValueError("Encrypted history operator changed since review")
+    if digest(journal["plan"]) != data["review"]["digest"] or journal["plan"].get("replicas", {}).keys() != routes.keys():
+        raise ValueError("Approved plan or archive replica list changed")
+    require_reviewed_routes(journal, routes)
+    verify_primary(journal, case.archive)
     steps = [("BB threads", lambda: delete_threads(case))]
     steps += [(f"files on {machine}", lambda machine=machine: delete_files(case, machine))
               for machine in sorted({row["machine"] for row in case.files(REMOVE)})]
     steps += [("provider files", lambda: delete_sources(case)), ("unused space", lambda: compact(case))]
     if journal["library"]:
-        steps += [("archive", lambda: case.archive(journal["library"]))]
+        steps += [("archive", lambda: apply_library(case.archive, journal["library"]))]
     for name, step in steps:
         if name not in journal["done"]:
             if step() is not False:
                 journal["done"].append(name)
             case.save()
-    backups = dict(encrypted_history="unchecked")
-    if journal["library"]:
-        backups = case.archive(journal["library"], backups=True)
-    return result(case, backups)
+    remaining = reconcile_replicas(journal, routes, case.archive, case.save)
+    return result(case, history_result(case), remaining)
 
 
-def result(case, backups):
+def result(case, backups, remaining=()):
     """Search again, and say what is left. Only an empty list is complete."""
-    journal, left = case.data["journal"], []
+    journal, left = case.data["journal"], list(remaining)
     here = purge_sources.survey(case.home, json.loads(Path(case.config["rules"]).read_bytes()), journal["scope"])
     left += journal.get("errors", []) + journal.get("space", []) + [f"{name}: still present" for name in here["items"]]
     left += [f"{path}: {p['reason']}" for p in here["problems"] for path in p["paths"] if not settled(case, path)]
@@ -667,6 +822,10 @@ def result(case, backups):
         # The case names everything it removed. Keep proof without the names.
         receipt = dict(root=session_token(*session(case.data["root"])), list=case.data["review"]["digest"],
                        approval=journal["approval"], finished=int(time.time()), sessions=len(case.sessions(REMOVE)))
+        if journal.get("replica_receipts"):
+            receipt["replicas"] = sorted(journal["replica_receipts"].values())
+        if journal.get("encrypted_receipts"):
+            receipt["encrypted_replicas"] = sorted(journal["encrypted_receipts"].values())
         (case.folder / (case.name + ".receipt")).write_text(json.dumps(receipt) + "\n")
         case.path.with_suffix(".md").unlink(missing_ok=True)
         case.path.unlink()

@@ -20,7 +20,8 @@ ROOTS = (
 # Only these conversation files are added to the existing private selectors.
 FILES = {
     "codex": ("sessions/**/rollout-*.jsonl", "archived_sessions/**/rollout-*.jsonl"),
-    "claude-code": ("projects/*/*.jsonl", "projects/*/*/subagents/*.jsonl",
+    "claude-code": ("projects/*/*.jsonl", "projects/*/*/precompact.json", "projects/*/*/subagents/*.jsonl",
+                    "projects/*/*/subagents/workflows/*/*.jsonl",
                     "projects/*/*/tool-results/*.txt", "projects/*/*/workflows/**/*.jsonl",
                     "projects/*/*/workflows/**/*.json", "projects/*/*/workflows/**/*.md"),
     "pi": ("sessions/**/*.jsonl",),
@@ -47,6 +48,9 @@ PROFILES = {
     "gemini": (".gemini", ".gemini/profiles/*"),
     "continue": (".continue", ".continue/profiles/*"),
     "vscode-chat": ("Library/Application Support/Code/User", "Library/Application Support/Code/User/profiles/*",
+                    ".config/Code/User", ".config/Code/User/profiles/*",
+                    ".config/Cursor/User", ".config/Cursor/User/profiles/*",
+                    ".config/Code - OSS/User", ".config/Code - OSS/User/profiles/*",
                     "Library/Application Support/Cursor/User", "Library/Application Support/Cursor/User/profiles/*"),
 }
 
@@ -96,6 +100,50 @@ def excluded(name):
     return name.startswith(".") or protected(name)
 
 
+def lacks_agent_directory(link):
+    """Check a local version alias without following it into a producer tree."""
+    # A wildcard may encounter an application's current release pointer.
+    # Only inspect directory metadata below the same application directory.
+    # Fail closed on broken links, competing changes and unexpected layouts.
+    from contextlib import ExitStack
+
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    parent = link.parent
+    if excluded(parent.name) or excluded(link.name):
+        return False
+    try:
+        with ExitStack() as stack:
+            base = os.open(parent, flags)
+            stack.callback(os.close, base)
+            seen = {}
+            name = link.name
+            for _ in range(3):
+                before = os.stat(name, dir_fd=base, follow_symlinks=False)
+                if not stat.S_ISLNK(before.st_mode):
+                    return False
+                seen[name] = before
+                target = Path(os.readlink(name, dir_fd=base))
+                parts = target.relative_to(parent).parts
+                if not parts or any(p == ".." or excluded(p) for p in parts):
+                    return False
+                if len(parts) == 1 and stat.S_ISLNK(os.stat(parts[0], dir_fd=base, follow_symlinks=False).st_mode):
+                    name = parts[0]
+                    continue
+                folder = base
+                for piece in parts:
+                    folder = os.open(piece, flags, dir_fd=folder)
+                    stack.callback(os.close, folder)
+                try:
+                    os.stat("agent", dir_fd=folder, follow_symlinks=False)
+                except FileNotFoundError:
+                    return all(os.path.samestat(info, os.stat(k, dir_fd=base, follow_symlinks=False))
+                               for k, info in seen.items())
+                return False
+    except (OSError, ValueError):
+        return False
+    return False
+
+
 def candidates(root, pattern, issues, links, skipped):
     """Descend literal components directly. Never follow a link into another root."""
     paths = [root]
@@ -115,6 +163,9 @@ def candidates(root, pattern, issues, links, skipped):
                     except (FileNotFoundError, NotADirectoryError):
                         continue
                     if stat.S_ISLNK(mode):
+                        if (pattern.startswith(".local/share/*/*/agent/") and part == "*"
+                                and len(path.relative_to(root).parts) == 4 and lacks_agent_directory(path)):
+                            continue
                         links.add(path)
                     elif stat.S_ISDIR(mode):
                         next_paths.append(path)

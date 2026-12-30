@@ -1,4 +1,4 @@
-# Archive qualification through December 28, 2026
+# Archive qualification through December 29, 2026
 
 These are dated measurements and decisions from plans 0013, 0016, 0018,
 0019 and 0020. Each result applies to the version and inputs described.
@@ -670,3 +670,876 @@ values only for one unambiguous context in the same stream and turn.
 The [transport](../../backup/exporters/session_delta.py) requires explicit
 collector enrollment. The [operator procedure](../../backup/README.md#session-only-codex-export-staging)
 describes the compatibility boundary.
+
+### Mixed-provider review
+
+On December 28 the disposable review guest ingested screened records from
+BB, Claude Code, Codex, Goose, Pi, Spork and VS Code chat. The
+[qualifier](../../backup/qualify_session_members.py) replays real excerpts,
+including 20 previously pinned Codex streams. The registered reader reported
+37 session identities, 50 observations, 43 current searchable members,
+73 distinct turn IDs and 269 indexed events. A member can have several
+observations. The sessions include prompt-only records and excerpts.
+These counts do not establish provider completeness.
+
+| Native pass | Producer read characters | Request bytes | Tar bytes | Payload bytes | Files sent | New index locations |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| First | 18,253,205 | 72 | 9,082,880 | 8,987,204 | 37 | 44 including BB |
+| One Claude prompt appended | 291,423 | 6,085 | 10,240 | 2,871 | 1 | 1 |
+| Idle | 285,110 | 5,368 | 10,240 | 0 | 0 | 0 |
+
+The previous idle run with the same ordinary files read 18,246,239
+characters. Linux process read counts include interpreter activity during
+capture and exclude checkpoint decoding and tar output. The fast path
+reuses settled files. A repeated same-size edit with restored mtime exposed
+coarse filesystem timestamps. The two-second guard and periodic recheck
+passed [the regression](../../backup/test_mixed_session_exports.py).
+A changed prompt still replaces its session's prompt member.
+
+The Mac census reconciled one incomplete report against 11 active machine
+records. Ten machines are unexamined. Ten profiles or stores had matches
+and four had none. Discovery now selects 108 additional nested workflow
+logs. Four Claude JSON sidecars identify their parent session but still
+need a field review before export. A separate read-only pass over 32 Goose
+sessions produced 3,921 members and sent zero on replay. It still scans
+and serializes the store. Three real BB exports replayed without payload.
+Withholding one metadata pin forced just that member to be sent again.
+An omitted repair was rejected.
+
+The registered client checked listing, BB application filtering, preview,
+exact readback of both prompt revisions, and Pi and Claude model matches at
+the reported byte offsets. The read-only removal preview found both prompt
+pins with zero object opens. Three BB provider claims were indexed.
+A separate disposable locator test compared indexed and full ownership,
+checked replay suppression and preserved neighboring pins. This exercise
+did not remove any live session. Browser parity, independent full-source
+reconciliation, scheduled latency and erasure across encrypted and offline
+copies remain open in [plan 0020](../plans/0020-incremental-conversation-exports.md).
+
+The final staged Python source checksums matched the worktree. Of 217
+checks across the exporter and archive suites, 193 passed in discovery.
+Four more passed with the mixed library supplied to the session tests,
+leaving 20 skipped for unavailable inputs or other configurations.
+The three new mixed-export tests also passed three successive isolated
+runs. These counts describe this candidate and test environment.
+
+### Private replacement
+
+On December 29 a separate disposable Linux guest received the published
+session library through the authenticated read-only operator. The
+[transfer](../../backup/session_seed.py) verified 36,754 unique objects
+totalling 116,949,605,097 bytes. The source catalog held 96,229 observations
+across four historical machine namespaces. Multiple receipts can refer to
+one revision. The transfer excluded credential stores, provider runtime
+databases and aggregate history files. Conversation content may still
+contain sensitive text. All review inputs and private manifests stayed
+outside the repository.
+
+The verified generation had 31,733 logical paths and 39,740 distinct
+path and pin pairs. Every browse head and retained revision pointed to
+the expected immutable object. Search returned 18,512 current members
+and 21,201 additional revisions. Screening unfamiliar extensions added
+80 UTF-8 objects. The remaining 27 revisions reference 20 image or PDF
+objects available by pin. Their contents have no full-text postings.
+The catalog and controller exclusions matched again after the build.
+
+The locator counted 6,492 session identities, 33,624 distinct turn IDs
+and 706,939 events. Every observation had an owner and cached evidence.
+These are storage identities. The count does not deduplicate conversations
+mirrored between applications. Two historical streams had unavailable
+settings. [The verifier](../../backup/qualify_seed_search.py) matched two
+different settings in one session at their exact offsets and rejected
+crossed settings. The restricted review route passed status, listing,
+provider filtering, preview, digest readback and refusal of command execution.
+A wildcard search over the full history still took tens of seconds.
+
+An independent registry check classified 11 active machine records.
+Five machines had inspected homes, three lacked a working route and three
+were appliances outside the producer scope. The inspected Linux homes had
+no matches for the known layouts. Four Claude compaction records on the
+workstation matched their parent session and now have a checked mapping.
+This census cannot establish coverage of custom installations, missing
+accounts or short-lived workers.
+
+The [mixed run](../../backup/qualify_session_members.py) used screened
+excerpts from seven providers on a user timer. It measured a real Claude
+prompt replay from observation to durable receipt in 0.185 seconds and to
+a searchable pin in 0.530 seconds. It sent 2,871 payload bytes, one 10,240
+byte tar and a 6,091 byte checkpoint request. Idle payload was zero with
+a 10,240 byte tar and a 5,393 byte request. This excludes the wait for a
+scheduled poll. Sustained fleet freshness remains unmeasured.
+
+The [read-only workstation tests](../../backup/test_session_stores.py)
+verified BB prefix reconstruction, rejection of a different base, idle
+BB reuse, Goose idle reuse and single-member repair. Changed SQLite stores
+still require raw row reads. A changed BB timeline still produces a complete
+new stored member. The transfer optimization alone cannot bound storage
+or indexing work.
+
+The isolated [Backup files component test](../../backup/qualify_archive_browser.py)
+used the guest's loopback interface and a migrated sample. Chromium matched
+the operator's model and retained-revision results, opened the exact pin,
+returned to the search and rejected incompatible filters. The authenticated
+production dashboard was unchanged.
+
+The [migration test](../../backup/test_session_seed.py) used two independent
+temporary copies. It resumed a truncated transfer, reused verified batches,
+deferred a merge for insufficient space and verified the merged postings.
+It rejected another library's digest, preserved the pending copy across
+a simulated outage and journal reload, then checked all neighboring pins
+and the replay receipt. This measured the library operation on excerpts.
+It did not exercise an owner approval on live data, a physical outage or
+full-size encrypted erasure.
+
+The guest ran 224 archive and exporter tests, with 202 passes and 22 skips.
+The three workstation store tests passed separately. The changed component
+passed TypeScript checking. Source checksums on the guest matched the
+candidate. Remaining acceptance work is tracked in
+[plan 0020](../plans/0020-incremental-conversation-exports.md).
+
+### Scheduled collection and removal drills, December 29
+
+The private guest kept its verified historical generation read-only. A
+second library on the same guest received live BB and native session exports
+under a separate machine namespace. The published source catalog and
+controller exclusion policy matched the historical import on recheck.
+No credential stores or runtime databases were copied to the guest.
+
+The registry census covered 14 records. Two enrolled records shared a
+verified host, six reported no matching sources, three were excluded and
+three remained unverified. A temporary systemd timer exercised the sender
+against a real mixed-provider excerpt and a restricted registry projection.
+Two consecutive idle runs each sent 10,240 bytes of framing and inventory
+with a 5,415-byte checkpoint in the other direction. Both sent zero
+conversation bytes and added zero postings. Fleet health correctly stayed
+incomplete during this single-source test.
+
+The first live BB pass exported 588 threads in 2,908 files with
+5,214,444,759 bytes of payload. Native export added 26,171 files. A
+separate verification hashed all 28,488 distinct objects in the trial
+library, totaling 33,116,547,969 bytes, and checked all 29,129 browse
+entries. This library included the original mixed excerpt. The native
+bootstrap took about 106 minutes. The sender timed out at one hour. The
+receiver retained the writer lock, finished the index and committed both
+checkpoints. A read-only check reconciled each manifest with the published
+pins and postings before the next pass. The live importer now splits future
+large additions into batches. A separate check verified the union of four
+indexes from 72 real files totaling 70,113,069 bytes. A full timed repeat
+of the bootstrap with batching remains unmeasured.
+
+The next live cycle took 245.9 seconds including the census. Every enrolled
+source matched its profile membership, with zero missing or deferred members.
+The three unverified machines kept fleet health incomplete.
+
+| Source | Changed files | Payload bytes | New postings | Observation to searchable |
+| --- | ---: | ---: | ---: | ---: |
+| BB | 185 | 320,697,120 | 105 | 146.33 s |
+| Native | 72 | 341,974,533 | 72 | 68.51 s |
+
+The trial query returned 23,847 current and 5,452 historical revisions.
+All 29,386 observations had an assigned owner and cached relationship
+evidence. The settings check compared two distinct settings on native
+turns against their exact byte offsets and rejected the opposite settings.
+
+A repeat cycle took 192.4 seconds. BB sent 65 files with 114,107,217 bytes
+of payload and reused 109,494,301 prefix bytes. Native sent 17 files with
+279,870,057 bytes of payload. BB changes became searchable in 90.75 seconds
+and native changes in 70.99 seconds. The three gaps persisted. Changed files
+can still carry large payloads even when the rest of the archive stays idle.
+After the repeat, search returned 23,849 current and 5,481 historical
+revisions across 5,698 session owners. All 29,468 observations had owner
+and relationship evidence. Both idle checks reconciled the final pins.
+Independent verification read 28,695 unique objects totaling 34,061,824,130
+bytes and checked 29,337 browse entries without a digest or link failure.
+
+Comparing owner identities across the two libraries found 5,660 shared
+owners and 38 present only in the live trial. All 585 overlapping BB owners
+and 5,068 of 5,075 overlapping native owners shared at least one content
+pin. Seven native owners required comparison beyond an exact pin match.
+Every overlap used different trial and historical machine namespaces.
+Adding the trial paths to history directly would duplicate prior sessions.
+Preserve the registered source mapping and prior revisions in a combined
+rehearsal. Never infer removal scope from an ID match alone.
+
+The [receiver drill](../../backup/test_session_seed.py) interrupted a
+publication before indexing, resumed it and verified an idle replay. One
+append transferred one changed member. With a browse link missing, idle
+verification failed. After the link was restored, publication during
+removal rehashed only the affected object. The remaining pins survived
+another replay. This measurement covers object verification in the
+publisher. It does not measure every read by a live removal operator.
+
+The [family drill](../../backup/test_session_family.py) used temporary
+copies of 18 BB and native sessions and a separate fork. The incomplete
+scope and a changed encrypted-replica declaration were rejected. The
+bounded library purge, new encrypted inventory, snapshot retirement,
+prune and full data check took 6.03 seconds in the final suite. The fork
+remained byte-identical after a cold index rebuild. The repository was
+local to the guest. This exercise establishes neither a production history
+cleanup time nor a result for an existing owner case.
+
+The guest passed 130 archive tests with 23 skipped and all 74 exporter
+tests. Four workstation store tests and four read-only historical archive
+tests passed separately. The registered review identity returned the
+expected revision count and exact pinned preview and refused shell access.
+
+### Combined rehearsal
+
+The disposable guest combined 96,229 historical and 29,418 direct live
+observations. Two earlier trial seed receipts were explicitly accounted
+for and omitted from the direct inputs. The locator assigned every one
+of the 125,647 observations to an owner, covering 6,530 owners. The
+metadata pass produced 1,388,606 indexed events. Two streams had unavailable
+settings. The candidate surfaces this gap separately from text matches.
+The full-size rehearsal shares immutable objects to fit the private
+guest. The [independent migration test](../../backup/test_session_seed.py)
+uses separate storage on a bounded mixed sample and rejects a provenance
+substitution with unchanged counts.
+
+The [browser test](../../backup/qualify_archive_browser.py) exercised the
+actual component and private query code on guest loopback. On the historical
+library it checked 200 turn hits, 11 revisions, the selected preview pin,
+a negative search, both family directions, and both locations behind a BB
+provider claim. It grouped 189 identical cross-machine Goose copies and
+kept a divergent example separate. The [search verifier](../../backup/qualify_seed_search.py)
+independently selected terms from a real attachment and an older revision,
+then checked that the older term did not match the current file.
+
+In two [disposable family drills](../../backup/test_session_family.py)
+the archive and encrypted copy took 5.64 seconds for 18 sessions and
+6.30 seconds for 17 sessions while retaining a provider mirror.
+Linux access watches on survivor inodes registered no reads during
+preview or local removal. They detected reads by the separate encrypted
+backup. Both runs verified the surviving pins after rebuilding. This
+was a bounded local repository. It does not establish fleet erasure time.
+
+The census matched all six registered service guests with agent or worker
+roles among 27 guest identities. The two active disposable leases matched
+the two archive review records. This role check does not establish an
+absence of agents on other guests. Three machine records remained unknown.
+The worker receipt checker needs an actual final sealed journal before
+it can be counted as an end-to-end teardown test.
+
+The full-size run exposed two migration defects. An imported Claude
+subagent and its live export could occupy different search slots at
+the same path. The corrected selector resolved all 306 overlaps. On
+six additional paths, tied observations needed the original member name
+to preserve browse order. Rechecking the completed batches and resuming
+verification preserved both source observations in each case.
+
+The [comparison](../../backup/qualify_session_cutover.py) rehashed 45,960
+objects totaling 123,437,461,801 bytes and matched all 58 exclusions.
+All 44,648 browse paths and 54,440 path and pin pairs were accounted
+for. The 54,413 indexed versions included 35,178 current entries. The
+remaining 27 versions pointed to 20 non-text objects. The browser checked
+13 revisions on this combined generation. The registered review operator
+verified a preview and pinned download and refused shell execution. Switching
+the private reader back to the original generation returned 18,512 current
+entries. Switching forward restored 35,178. Production remained unchanged.
+
+### Scheduled handoff to the combined archive
+
+The first socket deployment failed when the systemd sandbox mounted work
+and library separately. The indexer could no longer link a newly received
+object. Mounting the dedicated parent writable and the configuration
+read-only let the receiver resume the pending publication. The next
+census found 109 departed native members. The receiver verified their
+prior direct receipts, immutable pins, search entries and browse links.
+It reports these separately as retained history.
+
+The first cycle with matching censuses took 549.3 seconds. BB sent six
+files and reused 82,096,957 prefix bytes. BB still checked 2,460,872 rows
+containing 4,228,937,797 logical bytes. Native sent fourteen files with
+292,424,696 payload bytes. Observation to searchable took 269.21 seconds
+for BB and 186.59 seconds for native. The scoped check passed while the
+whole-fleet check reported the three known gaps.
+
+One 257,922,027-byte native log grew by 585,372 bytes. Previously the
+entire new file crossed the wire. The [delta transport](../../backup/exporters/session_delta.py)
+now offers lengths for pinned JSONL logs. Both ends check the old
+digest before reuse. The receiver also verifies the reconstructed file.
+Four real before-and-after log pairs in the private guest yielded
+432,320,214 bytes of new revisions from 150,704,686 bytes of payload
+and 281,615,528 bytes reused. The exporter read about 1.30 GB during
+this update, including scratch reads. Two settled idle runs each read
+about 288 KB, sent a 10,240-byte tar and no conversation payload.
+Storage and indexing still process complete changed files.
+
+The [migration test](../../backup/test_session_seed.py) now exercises a
+real append after handoff. It rejects a modified checkpoint and a missing
+source attestation. The native transport test rejects an altered base
+and sends full revisions for an earlier edit or a truncation.
+
+The second scheduled cycle took 530.4 seconds and indexed 19 files.
+The receiver then rebooted. Both upload sockets and the query socket
+returned automatically. The next scheduled pass took 529.8 seconds,
+including independent discovery. Its BB changes were searchable in
+284.41 seconds and native changes in 153.11 seconds. The following
+numbers cover that pass only.
+
+| Source | Files | Payload bytes | Prior bytes reused | New stored bytes | Checkpoint bytes |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| BB | 8 | 132,214,746 | 0 | 132,214,746 | 619,134 |
+| Native | 21 | 27,432,549 | 259,979,349 | 287,411,898 | 3,296,691 |
+
+BB still verified 4,231,320,354 logical bytes. Native prefix reuse cut
+payload by 90.5% compared with sending those same complete files. Each
+of the three completed cycles met the observation-to-search target on
+the enrolled cohort. The full-fleet command returned failure on all three
+because the three machine gaps remained. The test schedule was unloaded
+after the last receipt. The reader can show the last change and report
+when its evidence becomes stale.
+
+Four status requests failed between commits. A checkpointed copy of the
+real catalog reproduced `SQLITE_CANTOPEN` with a read-only bind mount
+when the last writer had removed the WAL sidecars. Holding an idle
+read-only connection open kept the sidecars available. Eighteen successive
+operator checks passed across publication. A removal in a disposable copy
+still truncated the WAL to zero bytes. An initial systemd ordering cycle
+left the socket inactive on reboot. The query worker now waits for catalog
+readiness while the socket can start early.
+
+After another cold boot, the catalog and three sockets started without
+operator intervention. The guest reported no failed units and no ordering
+cycle. A registered status request returned 34,243 current entries.
+The [full comparison](../../backup/qualify_session_cutover.py) verified
+46,289 distinct objects containing 127,510,116,204 bytes. The 125,647
+baseline observations survived exactly. Nine follow-up publications
+added 633 observations. Of 54,874 path and pin pairs, 27 were non-text.
+The current view gained 158 entries and moved 1,093 older BB tool outputs
+into history. Every former entry retained a historical search pin and a
+current conversation.
+
+The final search check matched all 54,847 searchable revisions. It
+verified text unique to a prior revision, a readable attachment and
+two different effective turn settings. There were 6,539 owners, 33,987
+distinct turn IDs and 1,638,239 events. No observation lacked an owner
+or cached relationship evidence. Two streams lacked settings, and 20
+distinct objects accounted for the 27 non-text entries. The browser
+checked 200 turn hits, 13 revisions, both family directions, the pinned
+preview and a negative query. The registered client verified the same
+revision total and a download digest. Shell access was refused. After
+the freshness interval, both the operator and sender rejected a fresh
+health claim.
+
+The guest ran 156 archive tests with 23 skips and 74 exporter tests with
+no skips. The two disposable family drills took 5.63 and 6.18 seconds.
+The disconnected library drill took 0.776 seconds. Four read-only store
+tests also passed on the workstation. These drills do not measure removal
+against a full-size independent archive or physical host reconnect.
+
+### Independent copy after live changes
+
+The [materializer](../../backup/materialize_session_archive.py) copied
+46,289 objects totaling 127,510,116,204 bytes from the frozen combined
+library to a separate compressed filesystem in the private guest. Each
+object matched its digest during the transfer. Both producer checkpoints
+were carried forward. The 92 GiB volume had 51 GiB available before the
+cold build. The text pass planned 102 batches. The existing reader stayed
+on the combined library.
+
+A bounded real-data test interrupted the copy, left partial bytes, changed
+a source attestation and confirmed that restart failed. Restoring the
+attestation allowed restart. After rebuilding, all eleven logical tables
+agreed. The verifier rejected an external hard link to a retained object.
+The guest ran 156 archive tests with 23 skips and 74 exporter tests with
+no skips. These checks leave the full-size comparison, search, reader
+rollback and removal measurements open.
+
+### Interrupted upload and turn coverage
+
+The [store checks](../../backup/test_session_stores.py) compared 15,381
+message rows from 32 Goose sessions with the new export. A schema check
+rejected the live BB schema when a reviewed column was withdrawn from
+the allowlist. The source databases stayed read-only.
+
+The [relay test](../../backup/test_session_relay.py) closed a real SSH
+upload after its first block. No checkpoint advanced. A second connection
+published the Goose sessions into an isolated guest library in 35.7 seconds.
+The receiver verified 187,652,322 payload bytes, stored 185,303,653 new
+bytes and indexed 179,446,163 bytes. An idle retry sent 10,240 bytes of
+protocol data and zero payload. It added no object or posting bytes.
+The test compared every original message with its published counterpart,
+verified both metadata and stream pins in search, and tested positive and
+negative working directory filters. This exercised a broken upload while
+both hosts were running. A physical outage remains untested.
+
+In the second trial the receiver committed 3,921 observations in one
+publication and the return channel discarded its acknowledgement.
+The sender reported failure. Reconnecting to the receiver recovered
+the published checkpoint. The sender transferred 10,240 protocol bytes,
+zero payload bytes and created no additional publication or observation.
+All 15,381 message rows still matched, including their order.
+
+On the frozen combined library, 3,761 of 6,769 current searchable session
+locations had at least one turn posting with an explicit model or effort.
+Locations count each machine and application independently. Two streams
+failed parsing. That figure alone understates the missing settings.
+The browser and registered operator returned the same ten categories.
+BB and Goose had session metadata but no turn postings with verified
+settings. A requested model alone cannot establish which model answered.
+The browser also verified 200 turn matches, 13 revisions, family links,
+pinned preview, mirror locations, a divergent copy and a negative query.
+
+Filtered metadata lookup now uses the published search tables. On the
+mixed-provider subset the exact current and historical results matched
+the unfiltered physical inventory for every application. An empty Goose
+working directory query took 3.07 seconds through the registered reader.
+The combined library predates the new Goose working directory export.
+
+### Removal with a cold verification cache
+
+The [family test](../../backup/test_session_family.py) used the same
+real family in two disposable guest libraries. Removing 18 sessions and
+checking a separate encrypted test repository took 5.32 seconds. Keeping
+one native mirror and removing the other 17 took 6.27 seconds. The latter
+trial started without a verification cache and stopped after the browse
+links changed. The pending journal resumed with the original decision.
+Neither trial saw a read of a monitored survivor during preview or removal.
+An explicit one-byte read then triggered the observer. Restic had reused
+unchanged objects in an earlier run, making the backup itself an unreliable
+positive control.
+
+The changed selection test included an already covered observation in
+the request. The preview listed the same files, but its approval no
+longer applied to the original request. Incomplete ownership stopped
+review. A separate receiver test moved an unrelated link and confirmed
+that removal neither read that object nor upgraded its stale signature.
+The guest passed 134 archive tests with another 25 skipped and passed all
+74 exporter tests.
+
+On the combined library, a read-only review found 293 observations at
+98 paths across 14 snapshots, including one shared object. Both copies
+had 126,280 ownership rows with no missing owner or link evidence. All
+33,310 metadata field rows agreed before text adoption. The
+[snapshot preflight](../../backup/qualify_session_snapshot.sh) verified
+mount and network isolation in the guest and released its temporary
+subvolume. After the independent rebuild and audit, the full-size removal
+drill encountered an I/O error. Both staging guests paused when the
+underlying thin pool reported all 6,370,496 blocks allocated. The guest
+had reported 26 GiB available on the archive filesystem before the run.
+The [physical space check](../../backup/session_snapshot_space.py) rejected
+that exhausted pool on the live host. See the
+[repeat measurement](#full-size-family-removal) for the recovery and timing.
+
+### Working directories and native forks
+
+The private guest used SQLite's backup interface to copy its frozen
+combined **search catalog** into a temporary test directory, including
+committed changes still in its write-ahead log. The export objects stayed
+in place. The [context indexer](../../backup/session_context.py) inspected
+6,205 metadata inputs. A second pass inspected zero. The
+[independent check](../../backup/qualify_seed_search.py) compared every
+working directory entry with the current exports and tested positive and
+negative queries for each application.
+
+| Application | Directory entries |
+| --- | ---: |
+| Codex | 4,778 |
+| BB | 489 |
+| Goose | 411 |
+| Claude Code | 332 |
+| Pi | 45 |
+
+The comparison included 125 Claude Code streams that recorded the
+directory at startup. A separate lookup checked 4,218 Codex parent
+references, including 25 with profile prefixes. All matched. The verifier
+also checked both directions of 14 Claude Code and three Pi forks.
+Two Pi children needed their recorded bridge aliases. A copied session
+stays independent of the original for removal purposes.
+
+The [browser trial](../../backup/qualify_archive_browser.py) submitted
+a BB working directory, compared the exact matching paths and pins with
+the agent query and rejected a changed directory. The guest suite passed
+135 archive tests and 74 exporter tests. Another 25 archive tests were
+skipped. These results apply to the private catalog copy. The registered
+reader and the ongoing independent build used their frozen metadata
+versions for the migration comparison.
+
+Before the independent rebuild finished adopting its snapshots, a
+[turn comparison](../../backup/materialize_session_archive.py) matched
+9,983 stream ranges, two recorded gaps and 1,638,239 events in both
+catalogs. It compared each event's source, offset, turn identifier,
+model and effort. Each catalog had a one-to-one match between full-text
+row identifiers and events. This checks the mapping. Searches still
+need to validate the indexed terms after adoption. The temporary catalog
+copy was removed after the checks.
+
+### Assistant messages containing only tool calls
+
+The [workstation check](../../backup/test_session_stores.py) indexed
+44 native Pi and Claude Code streams in memory. It matched the offsets,
+models and effort values of 2,476 assistant messages against their source
+records. These included 1,162 Pi and 585 Claude Code messages with tool
+calls and no visible text. Three streams had more than one combination
+of model and effort. The sample included Pi bridge sessions and bounded
+Claude Code files. It did not establish branch coverage across the fleet.
+
+For each application a query combined the tool name and an argument key
+with the recorded model. Changing the model excluded the selected offset.
+The test checked effort when present. It also removed the format column
+from the disposable catalog, rejected a substituted source, upgraded the
+streams and ran the same checks again. A repeat required no source files.
+Changing the current pin hid the stale offset. Withdrawing all test heads
+retired their full-text rows and metadata. The full-size private catalogs
+still require the upgrade and [query checks](../../backup/qualify_seed_search.py).
+
+### Guarding the private reader switch
+
+The [migration tests](../../backup/test_session_seed.py) passed all
+five cases on the guest. In a disposable mixed-provider copy with a
+later receipt, the [switch](../../backup/switch_session_reader.py)
+held both catalog locks and preserved the restricted login's access
+rule. A pending removal and a changed producer checkpoint each prevented
+rollback. The independent reader stayed selected in both cases. Restoring
+the matching checkpoint allowed rollback. This test exercised the
+selector on copies. The full-size trial still has to exercise the
+registered SSH route and both systemd sockets.
+
+### BB edits inside an event history
+
+The [guest replay](../../backup/test_session_edits.py) compared ten pairs
+of consecutive, large BB event histories from local receipts. Two were
+exact appends. Eight had interior changes. Previously an interior change
+meant sending the whole history. All ten reconstructed revisions matched
+their original SHA-256 pins. Repeated ranges and a substituted result pin
+were rejected. The test read the real archives and wrote only temporary
+copies.
+
+| Measure | Bytes |
+| --- | ---: |
+| Full event histories | 465,115,107 |
+| Reused by exact append | 112,435,210 |
+| Reused across interior edits | 343,955,925 |
+| New event payload | 8,723,972 |
+| Block inventory, measured per pair | 558,375 |
+| Transfer instructions | 67,925 |
+
+The [workstation tests](../../backup/test_session_stores.py) used a
+read-only BB transaction. They exercised an append, a missing interior
+event in a disposable base, an idle retry, missing metadata, rejection
+of a corrupt base and exclusion of the removed owner's block inventory.
+The sender still compares source rows and the receiver still stores and
+indexes complete changed files. Measure the whole scheduled transfer,
+including the rest of the checkpoint and transport framing, independently.
+
+The [live relay](../../backup/test_session_relay.py) checked the same
+thread three times over pinned SSH to a disposable receiver. Reading the
+source before and after the upload first gave an ambiguous result because
+events changed twice. The rerun used a second query in the exporter's
+read transaction. Ordered identifiers, sequence numbers, event types and
+exportable data matched on every pass. Search returned each current pin.
+
+| Events | Source row bytes | Checkpoint | Tar bytes | Payload | Stored logical bytes | Indexed bytes |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 22,540 | 34,627,064 | 73 | 39,680,000 | 39,645,566 | 39,645,566 | 39,645,566 |
+| 22,547 | 34,630,536 | 30,942 | 20,480 | 4,869 | 38,837,048 | 38,837,048 |
+| 22,561 | 34,642,609 | 29,585 | 30,720 | 14,820 | 38,851,866 | 38,851,866 |
+
+Both live updates reused exact prefixes. The third request received new
+events. The source column measures serialized verification rows for the
+selected thread. It excludes the independent test query and file reads.
+Tar sizes exclude the SSH and framing overhead outside the archive.
+
+A separate replay of the ten revision pairs on the private Btrfs volume
+exercised copy-on-write reconstruction and publication. After transfer
+files were unlinked, Btrfs reported 145,739,776 exclusive extent bytes
+out of 465,129,472. The older and newer objects had independent inodes.
+Both hashes matched. These are extent measurements before accounting for
+compression. Insertions that shift later offsets can still force writes.
+
+### Independent index build
+
+The separate private library completed 102 batches with 46,194 indexed
+objects. Adoption reported 34,243 current entries and 20,604 historical
+entries across 126,280 observations. Every observation had an ownership
+record. A read-only count on each catalog found 52 publications, two
+source checkpoints, 33,310 metadata entries, 1,638,239 turn events and
+two gaps. Both catalogs still used the original metadata version for the
+comparison. Row counts alone cannot establish search or removal parity.
+
+The frozen migration verifier matched all 11 logical tables and the two
+source bindings. It checked all 46,289 stored objects for external links
+and independence from the source. The registered reader still served the
+combined library. It returned 54,847 searchable versions, passed preview
+and a pinned read and refused shell access. This is the baseline for
+switching readers after content verification and the removal drill.
+
+The independent audit rehashed 127,510,116,204 bytes and matched 125,647
+baseline observations and nine follow-up publications. It accounted for
+6,539 sessions, 306 merged subagents and 58 exclusions. Of 54,874 retained
+path and pin pairs, 27 were non-text. The agent search returned 54,847
+searchable pairs, found historical-only and attachment text, and checked
+two effective settings in the same rollout. The browser checked a page
+of 200 turn matches, 13 revisions, a pinned preview, a negative query
+and 189 cross-machine locations.
+
+### Search catalog writes
+
+The [publisher](../../backup/latest_search.py) used to replace the entire
+segment and revision maps for a changed receipt. It now compares the
+complete mappings and retires or inserts only changed rows in the same
+transaction. The [migration tests](../../backup/test_session_seed.py)
+checked the write counts against the differences before and after a
+one-file append. Replaying the unchanged mappings on each full-size
+catalog required zero writes for 34,243 heads, 20,604 historical revisions
+and 38,274 segment locations. This still reads the mappings and leaves
+the cost of indexing changed files to be addressed.
+
+### Full-size family removal
+
+After the host pool was extended and the private replacement resumed,
+the interrupted drill finished checking its survivors. Removal took
+368.85 seconds against a 300 second limit. The guest had paused during
+the drill, so that result cannot establish normal performance.
+
+The [publisher](../../backup/latest_search.py) can now enumerate physical
+file URLs from Xapian during a segmented removal. On 103 databases it
+found the same 46,274 locations as the catalog and Recoll in 1.23 seconds.
+The complete Recoll query took 31.95 seconds. The removal receipt still
+requires that independent query after cleanup. Unsupported document
+layouts use the Recoll path. [Index maintenance](../../backup/index_maintenance.py)
+tries a private copy-on-write clone of a single sealed segment before
+pruning it. Filesystems without that capability use compaction.
+
+With scratch in memory, the fallback rebuilt and verified the base and
+eight affected segments in 65.65 seconds. They held 3,983,926,352 bytes
+before pruning. Both inventory methods matched the expected survivors
+after dropping 122 locations. Separately, the [family tests](../../backup/test_session_family.py)
+checked encrypted cleanup in disposable repositories. The 18-session
+case took 6.30 seconds. The interrupted 17-session case preserved a
+native mirror and took 6.44 seconds.
+
+After preserving evidence and retiring the earlier disposable pilot,
+the allocator reported release and the hypervisor had no remaining
+pilot volumes. Physical free space rose from 8.7 to 46.55 GiB. This
+covered the snapshot volume's 26.7 GiB free plus the 8 GiB safety margin.
+
+The [uninterrupted drill](../../backup/qualify_session_removal.py) passed.
+Preview took 0.39 seconds. Confirmed removal took **190.86 seconds** for
+18 sessions and 293 observations. One shared object survived. The watcher
+observed no reads of 46,166 unrelated objects and detected its positive
+control. The independent check then matched all 125,987 retained observations,
+rehashing 46,167 surviving objects and verifying their browse links,
+search locations and exclusions. The service finished successfully and
+left zero temporary subvolumes. The lowest sampled physical headroom was
+44.58 GiB. Samples cannot rule out lower values between checks.
+
+After snapshot cleanup and trim, the pool had 49.22 GiB free. A read-only
+scrub of 64.13 GiB on the archive volume found no errors. Device error
+counters were zero. The original independent copy retained 126,280
+observations and as many ownership records. The capacity check refused
+the original measurement when it was replayed after expiry.
+
+The original combined reader returned 34,243 current entries and 54,847
+searchable versions. Preview and pinned read succeeded and shell access
+was refused. Collection reported stale receipts while the inputs were
+frozen and retained the three agreed coverage gaps. The measured time
+covers one isolated library. It excludes the independent survivor audit
+and does not establish removal latency across offline or encrypted copies.
+
+### Private reader round trip
+
+Both full-size staging catalogs received the context and tool-message
+upgrade. The second pass found no work. The checks covered 6,205 context
+inputs, 6,055 working directories, 17 native forks and 377 message streams.
+Queries matched two effective settings from the same rollout and rejected
+the alternate settings at each tested offset. The native checks included
+Claude Code and Pi tool calls without accompanying text.
+
+The initial [registered reader comparison](../../backup/qualify_session_reader.py)
+failed despite equal totals. Only 113 of 200 first-page results overlapped,
+and none occupied the same position. The cold build had different segment
+boundaries. Ordering the inventory by path and pin made the pages stable
+without changing keyword ranking. The switch back to the combined reader
+and the return to independent storage both matched all 16 logical table
+checks and 46,289 objects. The registered route returned identical evidence
+for 34,243 current entries, 54,847 searchable versions and 10 application
+coverage groups. It checked workspace filters, preview and a pinned read,
+and rejected a different pin.
+
+The [mixed-provider check](../../backup/test_session_seed.py) also compared
+a separate walk of six native providers with the receiver's changed files,
+browse links, stored bytes and search inventory. It rejected stale input
+and an equal-count swap. A change after the reader switch prevented
+rollback. The [replay](../../backup/replay_session_handoff.py) stopped
+after indexing and before the receiver saved its checkpoint. A changed
+replay marker prevented retry. With the original marker, the retry
+finished the one changed member. The next replay changed no checkpoints
+and copied no members. An idle source checkpoint advanced without data.
+
+### Live collection on independent storage
+
+Both upload services require the mounted volume. A private collection
+received changes from BB and native sources in 479.17 seconds including
+discovery. BB took 205.51 seconds from observation to search. Native
+took 183.98 seconds. The receiver verified 113 departed native members
+against retained versions. Both uploads finished with zero missing or
+deferred files, but fleet health correctly failed.
+
+Two release links below an application directory had matched an
+intermediate wildcard in the Goose search. Neither destination contained
+the required agent directory. The [census](../../backup/exporters/mac_conversations.py)
+now checks for that directory using file descriptors within the same
+application. A missing target, loop, external link or possible agent tree
+still raises a coverage issue. The independent Mac check reported zero
+issues, skipped sources and unmatched files after the correction.
+
+The combined reader then caught up 197 members from the two independent
+receipts in 329.52 seconds. A repeat in 12.72 seconds wrote no members
+or checkpoints. The two catalogs held 126,477 observations each.
+
+The [browser comparison](../../backup/qualify_archive_browser.py)
+checked the actual component on guest loopback. It matched the agent
+query results for two effective settings in the same session, including
+turn offsets and negative queries. It found attachment text and text
+unique to an earlier revision. It also exercised 200 turn hits, 13 BB
+revision results, 10 coverage groups, both mirror locations, family
+navigation and working directory filters. The archive identified 189
+cross-machine Goose copies. Divergent versions stayed separate.
+
+The [replica check](../../backup/removal_case.py) now binds the configured
+operator to the review and checks it before any deletion step or use of
+cached history receipts. Swapping two replica routes under their old
+names failed. Reconnecting the original offline library succeeded.
+Changing an encrypted replica's operator invalidated its earlier receipt.
+In the disposable guest, 14 migration, mixed-provider and family tests
+passed. The encrypted family checks took 5.20 and 6.74 seconds. These
+used temporary repositories and left the original sessions intact.
+
+### Reachable fleet after the census correction
+
+The next BB upload succeeded. The native exporter exited before the end
+of its stream. Its receiver reported EOF, left no pending publication
+and retained the previous checkpoint. The original producer error was
+unavailable. After verifying those conditions, the sender repeated
+discovery and retried only the missing source. The existing BB receipt
+remained unchanged. The corrected round took 533.39 seconds including
+discovery and retry. Both sources met the 900 second freshness budget.
+
+| Measure | BB | Native |
+| --- | ---: | ---: |
+| Observed to searchable, seconds | 194.23 | 184.98 |
+| Changed files | 12 | 25 |
+| Checkpoint bytes | 936,813 | 3,313,537 |
+| Upload bytes with framing | 42,455,040 | 57,221,120 |
+| Changed payload bytes | 41,806,099 | 53,246,024 |
+| Bytes reused by prefix or block | 335,721,832 | 324,107,764 |
+| Bytes stored and indexed per stage | 377,527,931 | 377,353,788 |
+
+BB verified 2,418,885 event rows totaling 4,228,447,939 bytes. Native
+reused one unchanged Goose store. The wire savings are real. The cost of
+checking a busy source and indexing complete changed members still grows
+with retained content. These figures exclude the interrupted stream.
+
+The independent census matched eight profile groups on the two enrolled
+records. Ten records had no discovered sources, three were excluded and
+three remained unknown. The sender counted 114 departed native members
+separately after validating the retained pins. No files were missing
+or deferred. Rechecking the saved receipt rejected an equal-count
+fingerprint substitution, a newly reported deferral and an absent census.
+Whole-fleet health remained incomplete. Logout and physical disconnect
+were left untested to preserve access to the sender. No sealed temporary
+worker journal was available for an end-to-end teardown check.
+
+### Full-size rollback with fresh changes
+
+The next replay reconciled 37 changed members from two sources in
+384.55 seconds. A repeat copied no members or checkpoints. The independent
+reader remained queryable during the replay. The [inventory audit](../../backup/qualify_session_cutover.py)
+completed in 287.52 seconds. It checked the original 125,647 observations,
+13 subsequent publications and all 58 exclusions. It rehashed 46,471
+objects totaling 129,464,250,652 bytes and checked their browse links.
+The catalog contained 126,514 observations of 6,550 sessions with zero
+unassigned observations or missing ownership evidence. Of 55,056 retained
+versions, 55,029 were searchable and 27 were non-text. These represent
+20 distinct non-text objects. Two streams lacked turn settings.
+
+The browser followed a native fork back to its source and returned to the
+fork. It displayed both index limitations and matched the agent's query
+results for the settings change, attachment and earlier revision again.
+The combined reader passed all 16 table checks and matched the registered
+reader evidence for 34,309 current entries and 55,029 searchable versions.
+Switching back to the independent reader reproduced the same ordered
+pages, exact pins and query digest. Both switches verified all 46,471
+objects, both source checkpoints and 16 logical table comparisons.
+Before each switch, the two staging policies matched the controller's
+58 exclusions.
+
+The sender stayed frozen during these checks. The 15-minute receipt
+window elapsed, so the live collection measurements describe the completed
+round only.
+
+### Shorter BB reads and renewed replica checks
+
+The next private collection finished in 339.55 seconds. Neither source
+reported errors, missing members or deferrals. The reachable check passed.
+The fleet check retained the three unknown machines. Native collection
+reused one unchanged Goose store and verified 114 retained-only members.
+
+| Measure | BB | Native |
+| --- | ---: | ---: |
+| Observed to searchable, seconds | 144.09 | 168.41 |
+| Changed members | 10 | 21 |
+| Checkpoint bytes | 885,419 | 3,308,794 |
+| Upload bytes with framing | 14,520,320 | 78,848,000 |
+| Changed payload bytes | 13,898,504 | 74,881,326 |
+| Bytes stored and indexed per stage | 145,204,957 | 803,982,546 |
+
+BB verified 2,421,002 rows and 4,234,755,407 logical bytes across
+34 read transactions. The largest window contained 755,978,200 bytes.
+The longest took 6.464 seconds. The exporter avoided 552 retained output
+lookups. Renewing the snapshot between threads limits contention but
+leaves a single large thread in one transaction. Changing a busy store
+still causes a full row check. Indexing still processes whole changed
+members. The measurements include the window changes. Attachment reuse
+and the revised index checks were tested separately afterward.
+
+The two checkpoints and 31 members reached the rollback reader in
+292.52 seconds. Repeating the replay took 3.48 seconds and copied zero
+members or checkpoints. Both readers matched the live exclusion policy
+and 126,545 observations. The comparison checked 16 logical tables and
+46,502 independent object links in 116.74 seconds. Rehashing the 31
+changed objects on each side verified 949,187,503 bytes per reader.
+The registered reader returned the same ordered pages and pins before
+and after replay, with 34,321 current entries, 55,060 searchable versions
+and 6,550 sessions. No observations lacked ownership or verification
+evidence. Two streams still lacked turn settings. These comparisons
+finished within the receipt window. The frozen receipts later expired.
+
+The [native audit](../../backup/qualify_native_changes.py) checked all
+21 changes against the sender acknowledgement, published receipt,
+ownership, browse links and search. Two transcripts were indexed as
+versions alongside their structured histories. Eleven files matched
+exactly. Two growing files, two rollout ranges, two projections and two
+transcripts matched through the captured boundaries. Two metadata
+records differed only by a later update time. Both projection cursors
+advanced and one open turn finished. New items were counted separately.
+The audit rejected an omission, swapped pins and an altered digest of
+earlier items in the private comparison stream.
+
+In a separate comparison against each reader, the Mac reread
+24,417,504,546 bytes from the enrolled profiles without using the
+exporter's file generation shortcuts. Of 6,066 discovered files, 6,061
+matched exactly and four had grown with the captured prefix intact.
+One file was created after the receipt. These later changes need another
+round. The comparison does not establish completeness for database rows
+that were never exported or for undiscovered profiles.
+
+Five settled BB histories produced identical exports in one transaction
+and five, including one with retained output. A separate check of 409
+attachment links read 482,700,139 bytes initially, zero on reuse and all
+bytes again on forced verification. A same-size edit with a restored
+modification time on a disposable copy invalidated reuse. The relay
+distinguished an exporter failure from a lost acknowledgement. Retry
+kept the acknowledged revision and sent no duplicate payload.
+
+On disposable libraries a previously acknowledged primary or replica
+with a missing exclusion failed verification. The operator rejected a
+substituted library and kept an offline replica pending. Reconnecting
+the original copy allowed verification without repeating the deletion.
+All 15 selected guest tests passed. The archive suite ran 168 tests
+with 49 skips and the exporter suite ran 76 with one skip. The tests
+preserved the live producer sessions. Verification of every managed copy,
+physical logout and disconnect, and a sealed worker's final receipt
+remain open.

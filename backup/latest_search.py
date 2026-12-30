@@ -12,8 +12,9 @@ import tempfile
 import time
 from contextlib import closing
 from pathlib import Path
+from urllib.parse import unquote, urlsplit
 
-from archive_index import FOLDED, HEX, index_lock, search_paths, segments, session_key, published_locations
+from archive_index import FOLDED, HEX, extra_indexes, index_lock, search_paths, segments, session_key, published_locations
 from prompt_history import VIRTUAL, location
 import searchable_text
 import turn_index
@@ -27,7 +28,42 @@ COMPANIONS = {"outputs", "tool-results", "attachments"}
 def searchable(row):
     """Companions often have no extension. The text filter skips binary content."""
     suffix = Path(row["path"]).suffix.lower()
-    return row["bytes"] and (suffix in TEXT_SUFFIXES or not suffix and companion(row))
+    return row["bytes"] and (suffix in TEXT_SUFFIXES or not suffix and companion(row)
+                             or "plain_text" in row.keys() and row["plain_text"])
+
+
+def classify_extras(db, rows, objects):
+    """Check unfamiliar export formats once per immutable pin, including extensionless sidecars."""
+    db.execute("CREATE TABLE IF NOT EXISTS session_media(hash TEXT PRIMARY KEY, plain_text INTEGER NOT NULL)")
+    db.execute("""CREATE TRIGGER IF NOT EXISTS retire_media AFTER DELETE ON files BEGIN
+        DELETE FROM session_media WHERE hash=OLD.hash AND NOT EXISTS(SELECT 1 FROM files WHERE hash=OLD.hash);
+        END""")
+    known = dict(db.execute("SELECT hash,plain_text FROM session_media"))
+    for i, row in enumerate(rows):
+        if not exported(row) or searchable(row) or not row["bytes"]:
+            continue
+        pin = row["hash"]
+        if pin not in known:
+            file = objects / pin
+            if not HEX.fullmatch(pin) or file.resolve(strict=True) != file or not file.is_file():
+                raise ValueError("Unexpected session object")
+            import codecs
+            decoder = codecs.getincrementaldecoder("utf8")()
+            plain = True
+            try:
+                with file.open("rb") as stream:
+                    while chunk := stream.read(65536):
+                        if b"\0" in chunk or chunk.startswith(b"%PDF-"):
+                            plain = False
+                            break
+                        decoder.decode(chunk)
+                    decoder.decode(b"", final=True)
+            except UnicodeDecodeError:
+                plain = False
+            known[pin] = plain
+            db.execute("INSERT INTO session_media VALUES(?,?)", (pin, plain))
+        if known[pin]:
+            rows[i] = dict(row, plain_text=True)
 
 
 def companion(row):
@@ -89,6 +125,12 @@ def select_latest(rows):
                 leaf = "@primary"
         physical_parts = Path(physical).parts
         supplement = supplemental_member(session[1], session[2], physical) if len(session) == 3 else None
+        # Imported Claude subagents retain a flat logical filename. Their
+        # original directory is absent from the seed's internal member name.
+        # Give both layouts the same session slot before ranking revisions.
+        if (len(session) == 3 and session[1] == "claude-code" and not single
+                and re.fullmatch(r"agent-[\w-]+\.jsonl", leaf)):
+            supplement = "subagents/" + leaf
         if supplement:
             leaf = supplement
         source_rank = 0 if prompt_projection else 1
@@ -102,7 +144,8 @@ def select_latest(rows):
         layout = (revision, not single)
         if not supplement:
             layouts[session] = max(layout, layouts.get(session, layout))
-        if len(session) == 3 and session[1] == "bb" and not single:
+        if (len(session) == 3 and session[1] == "bb" and not single
+                and not ("sparse_bb" in row.keys() and row["sparse_bb"])):
             # A BB thread export is complete. Drop outputs omitted by a later export.
             bb_exports[session] = max(revision, bb_exports.get(session, revision))
         key = (session, leaf)
@@ -125,6 +168,10 @@ def select_latest(rows):
             continue
         if searchable(row) or ("/codex-projection/" in row["member"] and turn_index.RANGE.fullmatch(row["path"])):
             yield row
+
+
+def exported(row):
+    return "session_export" in row.keys() and row["session_export"]
 
 
 def search_members(rows):
@@ -153,6 +200,13 @@ def search_members(rows):
         elif tail[:1] == ["versions"]:
             tail = tail[2:]
         leaf = "/".join(tail)
+        if exported(row) and (provider, leaf) in {
+                ("goose", "session.json"), ("bb", "thread.json"), ("claude-code", "precompact.json")}:
+            yield row
+            continue
+        if exported(row) and leaf.startswith(("tool-results/", "outputs/", "attachments/", "workflows/", "subagents/")):
+            yield row
+            continue
         if provider == "codex" and (leaf in {"metadata.json", "prompts.jsonl", "session-index.jsonl"}
                                      or leaf == "projection.jsonl" and "codex-projection/" in row["member"]):
             if leaf == "projection.jsonl":
@@ -198,6 +252,42 @@ def recoll_files(confdir, keys=()):
     return {path for path, in search_paths(confdir, "mime:*", keys)}
 
 
+def physical_locations(confdir, keys=()):
+    """Verify the session indexes without ranking every document and loading its terms.
+
+    Only use this for a publisher's local file inventory. Unsupported record
+    layouts fall back to Recoll. Real I/O and database failures propagate.
+    """
+    try:
+        import xapian
+    except ImportError:
+        return recoll_files(confdir, keys)
+    base = confdir / "xapiandb"
+    if not base.exists() or (base / FOLDED).exists():
+        return recoll_files(confdir, keys)
+    keys = tuple(keys)
+    directories = [str(base), *extra_indexes(confdir, keys)]
+    locations = set()
+    try:
+        for directory in directories:
+            with closing(xapian.Database(directory)) as index:
+                count = 0
+                for posting in index.postlist(b""):
+                    data = index.get_document(posting.docid).get_data()
+                    url, = (line[4:] for line in data.split(b"\n") if line.startswith(b"url="))
+                    parsed = urlsplit(url.decode("utf-8"))
+                    if (parsed.scheme != "file" or parsed.netloc or not parsed.path.startswith("/")
+                            or parsed.query or parsed.fragment):
+                        raise ValueError("Unsupported document URL")
+                    locations.add(unquote(parsed.path, errors="strict"))
+                    count += 1
+                if count != index.get_doccount():
+                    raise RuntimeError("Incomplete physical search inventory")
+    except ValueError:
+        return recoll_files(confdir, keys)
+    return locations
+
+
 def edit_index(confdir, flags, paths):
     if not paths:
         return {"seconds": 0, "output_blocks": 0}
@@ -215,7 +305,13 @@ def measured(command, data=b""):
 def observations(db):
     return db.execute("""SELECT f.*,p.stamp, EXISTS(
         SELECT 1 FROM attestations a WHERE a.snapshot=f.snapshot AND a.proof='local'
-        ) AS local_capture FROM files f JOIN publications p USING(snapshot)""")
+        ) AS local_capture, EXISTS(
+        SELECT 1 FROM attestations a WHERE a.snapshot=f.snapshot AND substr(a.proof,1,9) IN ('sessions:', 'bb-delta:')
+        AND substr(f.member,1,length(a.proof)-9)=substr(a.proof,10)
+        ) AS session_export, EXISTS(
+        SELECT 1 FROM attestations a WHERE a.snapshot=f.snapshot AND substr(a.proof,1,9)='bb-delta:'
+        AND substr(f.member,1,length(a.proof)-9)=substr(a.proof,10)
+        ) AS sparse_bb FROM files f JOIN publications p USING(snapshot)""")
 
 
 def index_input(mount, row, objects, *, fresh=None):
@@ -224,8 +320,10 @@ def index_input(mount, row, objects, *, fresh=None):
     # A restore retains prompt objects and their raw aggregates, but not
     # generated projection scratch. Missing local originals must still fail.
     suffix = Path(row["path"]).suffix.lower()
+    if "plain_text" in row.keys() and row["plain_text"]:
+        suffix = ".txt"
     if objects is not None and (fresh or not suffix or not source.exists() and (
-            not row["local_capture"] or location(row["member"]))):
+            not row["local_capture"] or exported(row) or location(row["member"]))):
         if not HEX.fullmatch(pin):
             raise ValueError("Invalid object pin")
         folder = mount / (fresh or "index-inputs")
@@ -332,22 +430,91 @@ def partition_segments(previous, wanted):
     return active, survivors
 
 
-def prepare_segments(confdir, base, active, wanted, added, survivors, flush_mb):
+def index_batches(paths, batch_bytes):
+    """Keep large first receipts from repeatedly rewriting a single giant segment."""
+    if not paths:
+        return
+    if batch_bytes is None:
+        yield paths
+        return
+    if type(batch_bytes) is not int or batch_bytes <= 0:
+        raise ValueError("Invalid index batch size")
+    members = sorted((Path(path).stat().st_size, path) for path in paths)
+    # Limit the number of extra databases a reader needs to open per receipt.
+    limit = max(batch_bytes, (sum(size for size, _ in members) + 31) // 32)
+    batch, total = set(), 0
+    for size, path in members:
+        batch.add(path)
+        total += size
+        if total >= limit:
+            yield batch
+            batch, total = set(), 0
+    if batch:
+        yield batch
+
+
+def prepare_segments(confdir, base, active, wanted, added, survivors, flush_mb, batch_bytes=None,
+                     *, inventory=recoll_files):
     stats = dict(seconds=0, output_blocks=0, index_bytes=0)
     # Keep survivors separate. Otherwise the same cold files would be
     # copied every time a growing session is replaced.
-    for paths in (added, survivors):
-        if paths:
+    for group in (added, survivors):
+        for paths in index_batches(group, batch_bytes):
             key, cost = build_segment(confdir, paths, flush_mb)
             active[key] = paths
             for field in stats:
                 stats[field] += cost[field]
-    if base.union(*active.values()) != recoll_files(confdir, active):
+    if base.union(*active.values()) != inventory(confdir, active):
         raise ValueError("Recoll could not open the complete set of indexes")
     if wanted - base != set().union(*active.values()):
         raise ValueError("Incorrect change index coverage")
     return stats
 
+
+
+def publish_native_fields(db, row, by_hash, agent, identity):
+    path = row["path"]
+    if db.execute("SELECT 1 FROM session_fields WHERE source=? LIMIT 1", (path,)).fetchone():
+        return
+    owner = session_key(path)
+    data = json.loads(Path(by_hash[row["hash"]]).read_bytes())
+    if agent == "bb":
+        record = data["thread"]
+        prefix = ""
+        fields = {"providerId": "application", "modelOverride": "model",
+                  "reasoningLevelOverride": "reasoning_effort", "projectId": "project_id"}
+        links = {"parentThreadId": ("parent_thread_id", "child_thread_id"),
+                 "lifecycleOwnerThreadId": ("lifecycle_owner_thread_id", "owned_thread_id"),
+                 "sourceThreadId": ("source_thread_id", "fork_thread_id")}
+    else:
+        record = data["session"]
+        # Early Goose exports kept the model name inside a JSON column.
+        # Index only the same settings exposed by the current exporter.
+        if isinstance(record.get("model_config_json"), str) and record["model_config_json"]:
+            config = json.loads(record["model_config_json"])
+            if isinstance(config, dict):
+                for field in ("model_name", "reasoning_effort"):
+                    if isinstance(config.get(field), str):
+                        record.setdefault(field, config[field])
+        prefix = identity[:-len(identity.split(".")[-1])]
+        fields = {"provider_name": "model_provider", "model_name": "model",
+                  "reasoning_effort": "reasoning_effort", "project_id": "project_id",
+                  "working_dir": "working_dir"}
+        links = {"parent_session_id": ("parent_thread_id", "child_thread_id")}
+    if prefix + record["id"] != identity:
+        raise ValueError("Session metadata owner mismatch")
+    values = [(path, owner, target, record[key]) for key, target in fields.items()
+              if isinstance(record.get(key), str) and record[key]]
+    for key, (forward, inverse) in links.items():
+        parent = record.get(key)
+        if parent is None:
+            continue
+        if not isinstance(parent, str) or not re.fullmatch(r"[A-Za-z0-9_-]+", parent):
+            raise ValueError("Invalid related session ID")
+        parent = prefix + parent
+        values.extend([(path, owner, forward, parent),
+                       (path, owner.rsplit("/", 1)[0] + "/" + parent, inverse, identity)])
+    db.executemany("INSERT OR IGNORE INTO session_fields VALUES(?,?,?,?)", values)
 
 
 def publish_fields(db, heads, by_hash):
@@ -356,6 +523,7 @@ def publish_fields(db, heads, by_hash):
         source TEXT, owner TEXT, field TEXT, value TEXT,
         PRIMARY KEY(source,owner,field,value)) WITHOUT ROWID""")
     db.execute("CREATE INDEX IF NOT EXISTS by_field ON session_fields(field,value,owner)")
+    db.execute("CREATE INDEX IF NOT EXISTS fields_by_owner ON session_fields(owner,field,value)")
     db.execute("""CREATE TRIGGER IF NOT EXISTS remove_fields AFTER DELETE ON search_files
                   BEGIN DELETE FROM session_fields WHERE source=OLD.path; END""")
     db.execute("""CREATE TABLE IF NOT EXISTS turn_settings(
@@ -368,7 +536,12 @@ def publish_fields(db, heads, by_hash):
     for row in heads:
         path = row["path"]
         parts = path.strip("/").split("/")
-        if len(parts) != 6 or parts[1] != "codex" or parts[4:] != ["current", "metadata.json"]:
+        if len(parts) != 6 or parts[4] != "current":
+            continue
+        if exported(row) and (parts[1], parts[5]) in {("bb", "thread.json"), ("goose", "session.json")}:
+            publish_native_fields(db, row, by_hash, parts[1], parts[3])
+            continue
+        if parts[1] != "codex" or parts[5] != "metadata.json":
             continue
         if db.execute("SELECT 1 FROM session_fields WHERE source=? LIMIT 1", (path,)).fetchone():
             continue
@@ -389,7 +562,38 @@ def publish_fields(db, heads, by_hash):
         db.executemany("INSERT OR IGNORE INTO session_fields VALUES(?,?,?,?)", fields)
 
 
-def publish_latest(database, confdir, mount, *, objects=None, segmented=None, flush_mb=None, rebuild=False):
+def reconcile_catalog(db, table, rows):
+    """Keep unchanged mappings in place. Retire changed heads through the usual triggers."""
+    columns, key = {
+        "search_files": (("path", "hash", "bytes", "local"), ("path",)),
+        "search_versions": (("path", "hash", "bytes", "local"), ("path", "hash")),
+        "search_segments": (("segment", "local"), ("local",)),
+    }[table]
+    if not db.in_transaction:
+        raise ValueError("Catalog reconciliation needs a publication transaction")
+    pending = set(rows)
+    if len(pending) != len(rows):
+        raise ValueError("Duplicate catalog mapping")
+    retire = []
+    names = ",".join(columns)
+    positions = tuple(columns.index(k) for k in key)
+    for current in db.execute(f"SELECT {names} FROM {table}"):
+        current = tuple(current)
+        if current in pending:
+            pending.remove(current)
+        else:
+            retire.append(tuple(current[i] for i in positions))
+    if retire:
+        where = " AND ".join(f"{k}=?" for k in key)
+        db.executemany(f"DELETE FROM {table} WHERE {where}", retire)
+    if pending:
+        slots = ",".join("?" for _ in columns)
+        db.executemany(f"INSERT INTO {table}({names}) VALUES({slots})", sorted(pending))
+    return len(retire) + len(pending)
+
+
+def publish_latest(database, confdir, mount, *, objects=None, segmented=None, flush_mb=None, rebuild=False,
+                   batch_bytes=None, pruning=False):
     """Stage missing postings, switch the visible heads together, then prune obsolete postings.
 
     Each retry inventories Recoll itself, including abandoned work from a previous process.
@@ -405,6 +609,10 @@ def publish_latest(database, confdir, mount, *, objects=None, segmented=None, fl
     with closing(sqlite3.connect(database, timeout=60)) as db:
         db.row_factory = sqlite3.Row
         rows = list(observations(db))
+        session_seed = objects is not None and db.execute("SELECT 1 FROM sqlite_master WHERE name='seed'").fetchone()
+        if session_seed:
+            with db:
+                classify_extras(db, rows, objects)
         if (confdir / "xapiandb" / FOLDED).exists():
             expected = published_locations(db)
             if not expected or recoll_files(confdir) != expected:
@@ -421,7 +629,13 @@ def publish_latest(database, confdir, mount, *, objects=None, segmented=None, fl
             segmented = bool(previous)
         if previous or segmented:
             retire_segments(confdir, previous)
-        base = recoll_files(confdir)
+        # Only the purge transaction independently verifies the complete
+        # Recoll view again after cleanup and before issuing a receipt.
+        inventory = physical_locations if pruning and session_seed and segmented else recoll_files
+        # Seeded segments are immutable. Enumerate their base directly,
+        # then query the complete combination through Recoll below before
+        # committing the new heads. A base-only ranked query is redundant.
+        base = physical_locations(confdir) if session_seed and segmented else inventory(confdir)
         existing = base.union(*previous.values()) if segmented else base
         fresh = None
         if rebuild:
@@ -442,10 +656,11 @@ def publish_latest(database, confdir, mount, *, objects=None, segmented=None, fl
         # view. Keep each retained revision addressable by its original pin.
         current = {(row["path"], row["hash"]) for row in heads}
         historical = {}
+        seeded = db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='origins'").fetchone()
         for row in rows:
             key = row["path"], row["hash"]
-            if (key not in current and searchable(row) and "/codex-projection/" in row["member"]
-                    and not row["member"].endswith("/transcript.md")):
+            if (key not in current and searchable(row) and (exported(row) or "/codex-projection/" in row["member"])
+                    and (seeded or not row["member"].endswith("/transcript.md"))):
                 historical[key] = row
         indexed = [*heads, *historical.values()]
         for row in indexed:
@@ -473,7 +688,8 @@ def publish_latest(database, confdir, mount, *, objects=None, segmented=None, fl
         if segmented:
             if not base:
                 raise ValueError("Segmented updates require a populated base")
-            addition = prepare_segments(confdir, base, active, wanted, added, repacked, flush_mb)
+            addition = prepare_segments(confdir, base, active, wanted, added, repacked, flush_mb, batch_bytes,
+                                        inventory=inventory)
         else:
             addition = edit_index(confdir, ["-i", "-f"], added)
             actual = recoll_files(confdir)
@@ -488,31 +704,30 @@ def publish_latest(database, confdir, mount, *, objects=None, segmented=None, fl
                      and previous == active and not added and not repacked
                      and set(selected) == {tuple(row) for row in db.execute(
                          "SELECT path,hash,bytes,local FROM search_files")})
+        mapping_changes = dict(heads=0, versions=0, segments=0)
         if not unchanged:
             db.execute("BEGIN IMMEDIATE")
             db.execute("CREATE TABLE IF NOT EXISTS search_files(path TEXT PRIMARY KEY,hash TEXT NOT NULL,bytes INTEGER NOT NULL,local TEXT NOT NULL)")
             db.execute("CREATE INDEX IF NOT EXISTS search_by_location ON search_files(local)")
             if segmented or previous:
                 db.execute("CREATE TABLE IF NOT EXISTS search_segments(segment TEXT,local TEXT PRIMARY KEY)")
-                db.execute("DELETE FROM search_segments")
-                db.executemany("INSERT INTO search_segments VALUES(?,?)",
-                               ((key, path) for key in sorted(active) for path in sorted(active[key])))
-            db.execute("CREATE TEMP TABLE incoming(path TEXT PRIMARY KEY, hash TEXT, bytes INTEGER, local TEXT)")
-            db.executemany("INSERT INTO incoming VALUES(?,?,?,?)", selected)
-            db.execute("""DELETE FROM search_files WHERE NOT EXISTS (
-                SELECT 1 FROM incoming i WHERE i.path=search_files.path AND i.hash=search_files.hash
-                    AND i.local=search_files.local AND i.bytes=search_files.bytes)""")
-            db.execute("INSERT OR IGNORE INTO search_files SELECT * FROM incoming")
+                mapping_changes["segments"] = reconcile_catalog(db, "search_segments", [
+                    (key, path) for key, paths in active.items() for path in paths])
+            mapping_changes["heads"] = reconcile_catalog(db, "search_files", selected)
             db.execute("""CREATE TABLE IF NOT EXISTS search_versions(
                 path TEXT, hash TEXT, bytes INTEGER, local TEXT, PRIMARY KEY(path,hash))""")
             db.execute("CREATE INDEX IF NOT EXISTS version_location ON search_versions(local)")
-            db.execute("DELETE FROM search_versions")
-            db.executemany("INSERT INTO search_versions VALUES(?,?,?,?)", revisions)
+            mapping_changes["versions"] = reconcile_catalog(db, "search_versions", revisions)
             from thread_purge import index_owners
             index_owners(db, rows, by_hash)
             publish_fields(db, heads, by_hash)
+            if seeded:
+                import session_context
+                session_context.publish(db, by_hash)
             db.executemany("UPDATE files SET local=? WHERE hash=? AND local<>?",
                            [(loc, h, loc) for h, loc in by_hash.items() if loc in added or loc in repacked])
+            if session_seed and segmented and (published_locations(db) != wanted or segments(db) != active):
+                raise ValueError("Stored search mappings differ from the verified segment inventory")
             db.commit()
         if previous or segmented:
             retire_segments(confdir, active)
@@ -521,6 +736,7 @@ def publish_latest(database, confdir, mount, *, objects=None, segmented=None, fl
         if not segmented and recoll_files(confdir) != wanted:
             raise ValueError("Physical Recoll inventory differs from the latest text members")
         return {"members": len(selected), "revisions": len(revisions), "indexed_locations": len(wanted),
+                "mapping_changes": mapping_changes,
                 "added_locations": len(added), "added_bytes": added_bytes,
                 "purged_locations": len(purge), "segments": len(active),
                 "hidden_base_locations": len(base - wanted) if segmented else 0,

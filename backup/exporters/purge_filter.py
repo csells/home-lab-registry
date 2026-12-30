@@ -497,6 +497,16 @@ def filter_source(folder, physical, kind, tokens):
             if row["path"] in revisions:
                 revisions[row["path"]] = row["sha256"]
 
+    scrub_manifest(data, physical, kind, tokens, kept, removed, rewritten, unresolved)
+    if data == json.loads(original):
+        return False
+    manifest.write_text(json.dumps(data) + "\n")
+    return True
+
+
+def scrub_manifest(data, physical, kind, tokens, kept, removed, rewritten, unresolved):
+    """Apply the same owner predicates to transfer and checkpoint metadata."""
+    revisions = data.get("revisions", {})
     retained = {row["path"] for row in kept}
 
     def gone(name):
@@ -509,12 +519,18 @@ def filter_source(folder, physical, kind, tokens):
     removed.update(name for name in revisions if gone(name))
     data["files"] = kept
     for key in ("revisions", "conversation_folders", "event_ledgers", "event_pins", "absent_ledgers",
-                "attachment_ledgers", "attachment_associations"):
+                "attachment_ledgers", "attachment_associations", "member_pins", "event_blocks"):
         if key in data:
             data[key] = {k: v for k, v in data[key].items() if not gone(k)}
     coverage = scrub(data.get("coverage", {}), gone)
+    if removed or rewritten:
+        coverage.pop("goose_stores", None)
+        coverage.pop("store_generation", None)
+        coverage.pop("prompt_generation", None)
     if kind == "bb":
         data["threads"] = sum(r["path"].endswith("/thread.json") for r in kept)
+        if "member_pins" in data:
+            data["threads"] = len({r["path"].split("/")[0] for r in kept})
         if "event_ledgers" in data:
             data["observed_threads"] = len(data["event_ledgers"])
         if "attachment_associations" in data:
@@ -523,6 +539,9 @@ def filter_source(folder, physical, kind, tokens):
     else:
         if "deferred" in data:
             data["deferred"] = [name for name in data["deferred"] if not gone(name)]
+        if "member_generations" in coverage:
+            coverage["member_generations"] = {name: version for name, version in coverage["member_generations"].items()
+                                              if name in data["revisions"]}
         if "codex_inventory" in coverage:
             if __package__:
                 from .session_files import codex_inventory
@@ -541,7 +560,3 @@ def filter_source(folder, physical, kind, tokens):
             coverage["purge_unresolved"] = sorted(fingerprint(name) for name in unresolved)
     if coverage or "coverage" in data:
         data["coverage"] = coverage
-    if data == json.loads(original):
-        return False
-    manifest.write_text(json.dumps(data) + "\n")
-    return True

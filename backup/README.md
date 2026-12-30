@@ -490,7 +490,7 @@ the full manifest and prefix reads separately from new payload bytes.
 
 Set `session_delta: true` on an incremental native collector source only
 when both ends have [session_delta.py](exporters/session_delta.py) and the
-producer uses `codex_sessions`. The collector sends a compressed checkpoint.
+producer uses `codex_sessions` or `session_members`. The collector sends a compressed checkpoint.
 The producer returns changed pins, removals from the inventory and updated
 coverage. The collector validates the base and reconstructed manifest digests
 before running normal payload checks. A dropped inventory entry never authorizes
@@ -505,6 +505,13 @@ must occur in one item. Session filters use current thread metadata. Turn
 filters use only observed context from the same turn and stream. Use history
 search separately for prior file pins. A full text hit can still be available
 when no native turn context exists.
+
+For Pi and Claude Code, an assistant posting includes visible text and
+native tool names and arguments, including calls without a text block.
+Session fields collect the distinct provider, model and effort values
+observed in assistant messages. Use turn filters to match model and
+effort together on a single message. A session can use several providers.
+The reader checks the current pin before returning a message offset.
 
 The private locator maps each retained session observation to its origin,
 member, snapshot and pin. An entirely covered Codex library can resolve
@@ -527,6 +534,80 @@ rows, aggregate files, rollout ranges and relationships against the received
 members. Only session exports enter the reader. The final qualification needs
 ten real conversations with terms split across metadata and messages.
 
+### Mixed session exports in staging
+
+Run [the census](exporters/session_census.py) on the enrolled producer with
+`--machine "$MACHINE" --registry-client "$REGISTRY_CLIENT"`. The default
+report omits paths and machine IDs. Keep `--private` output in protected
+storage. A missing report leaves the machine unexamined. The census
+checks known layouts. It cannot discover an arbitrary custom installation.
+
+Use a fresh scope. Set `session_members` to true in the native selector
+configuration and use the incremental collector with `session_delta`.
+Use explicit mapped inputs, the Mac discovery rules or the Codex session
+selector. Unassigned shared prompts, runtime database selectors and
+colliding owner/member keys fail capture. The producer binds settled
+ordinary files to their prior digest, device, inode, size, mtime and ctime.
+It reads new writes within two seconds conservatively and rehashes on
+every 24th pass. Shared logs and database projections have separate checks.
+Use `replay_paths` for an explicit recheck. The cumulative checkpoint
+remains private and can grow with inventory.
+
+The live BB SQLite exporter accepts `--session-export` on an incremental
+BB source. It uses a read-only transaction and checks ordered event ledgers.
+It omits environment resolution values. Enable `bb_suffixes` only with a
+collector that can read the previous immutable members. The receiver
+reconstructs an append from a verified prefix and checks the resulting pin.
+For an interior edit the receiver offers up to 4,096
+[event blocks](exporters/bb_blocks.py) from previously acknowledged
+histories of at least 1 MiB. Install this module on both ends. The sender
+can refer only to increasing block positions in that thread's prior file.
+The receiver checks the complete base, reconstructed file and event ledger.
+Missing hints fall back to a complete changed member. Removal scrubs the
+owner's hints from the checkpoint. Keep transcripts and tool content private.
+
+Run `python3 -B -m unittest test_session_edits` from the guest's backup
+directory with `SESSION_EDIT_REVIEW` set to the private combined library's
+receiver root. This compares successive local event revisions in temporary
+files. It reports encoded event bytes and metadata separately. It does
+not measure SQLite reads, tar framing, permanent storage or indexing.
+To test [copy-on-write](exporters/session_copy.py) publication, also
+set `SESSION_EDIT_BTRFS` to a private scratch directory on the guest's
+Btrfs volume outside either library. Run this separately from volume
+snapshots. Check both pins after removing the transfer files. Extent
+sharing depends on the filesystem and alignment. The receiver's
+`stored_bytes` counts logical bytes in new files regardless of sharing.
+
+Settled BB and Goose stores can reuse the last complete receipt. A store
+change still requires comparing raw rows. Unchanged sessions can skip
+rendering, subject to independent attachment checks. A settled Claude
+prompt log can reuse its per-session pins. A missing pin, generation change
+or periodic recheck forces inspection. Use the opt-in
+[store tests](test_session_stores.py) only on an enrolled producer.
+The collector checks new pins against the transfer and unchanged pins against
+the last checkpoint. Missing prior assets force a complete changed thread
+boundary. The receiver checks retained members before acknowledging coverage.
+
+For the [mixed qualification](qualify_session_members.py) supply a private
+directory containing `source/` with screened native files in their relative
+layouts, including a shared Claude history with a final append, Goose
+exports, Pi and Claude messages with assistant model evidence, and
+`bb/` and `bb-idle/` from successive real BB exports. Use a new work
+directory on the disposable guest. Keep application databases on the producer.
+
+```sh
+python3 backup/qualify_session_members.py --work "$WORK" --inputs "$INPUTS" --machine "$MACHINE"
+MIXED_SESSION_REVIEW="$WORK" python3 -m unittest discover -s backup -p test_mixed_session_exports.py
+```
+
+The operator supports BB `--application`, `--lifecycle-owner-thread-id`,
+`--owned-thread-id`, `--source-thread-id` and `--fork-thread-id`.
+BB application IDs identify clients. Use recorded model provider fields
+for inference providers. Pi and Claude Code message hits can carry a model
+without a turn ID. A missing setting stays unknown.
+
+Use `--started-from` and `--started-through` for inclusive UTC dates in
+`YYYY-MM-DD` format. A date filter excludes sessions without a known day.
 The local search operator accepts `--machine`, `--session-id`, `--model-provider`,
 `--model`, `--effort`, `--agent-role`, `--project-id`, `--parent-thread-id` and
 `--child-thread-id`. Provider folders use the existing `--provider` option.
@@ -535,13 +616,289 @@ the same session. Phrases and advanced Recoll expressions retain file scope.
 `--turn-model`, `--turn-effort` and `--turn-id` must describe one recorded
 turn context. Text must match the same response item. The returned offset
 locates it in the pinned rollout range. Use `--history` for file-level searches including
-retained Codex export revisions. Open results by their exact pin. Metadata
-filters describe the current session. Turn filters require the current index.
+retained export revisions. Open results by their exact pin. The local operator
+includes machine, provider folder, ID, start day and known `current_fields`
+in each result's `session` object. These fields describe the current session
+even when the matching text is historical. Turn filters require the current
+index and return settings for the matching event separately.
 
-Preserve the old
-source policy, receipt, reader and index until the mixed-provider cutover has
+Use `--conversations` or **One result per conversation** to group results
+before paging. Each hit includes the best matching pin, match count and
+source locations. A one-to-one BB provider claim requires a matching app
+and native session on the same machine. Goose copies require the same
+store-scoped ID, current metadata and nonempty stream, with identical
+current and retained member pins across machines. Divergent records stay
+separate. Grouping never authorizes removal. Check `limitations` for gaps
+in the turn evidence before relying on an empty settings query.
+
+### Private replacement review
+
+Use a new lease, a dedicated query key and private directories on one
+filesystem. Keep the seed offline from readers until it passes verification.
+The source is the read-only published generation. The
+[seed transport](session_seed.py) selects conversation members from its
+manifest. It rejects common credential containers and database formats.
+Conversation text can itself contain sensitive material. Obtain permission
+before copying it. Keep manifests, requests, raw errors and policy private.
+
+1. Stream `catalog` to `manifest.jsonl` in an empty seed directory. Run
+   `request` there and pass the requested pins to `send` in the locked
+   source generation. Decompress its Zstandard stream into `receive`.
+   Repeat until `status` shows zero missing objects. Run `audit`.
+2. From the seed directory run [the builder](prepare_session_archive.py)
+   with `--work "$WORK" --workers 3`. It verifies text completeness in
+   independent batches. Repeating the command verifies finished batches
+   and builds missing ones. An optional `--metadata-only` pass can run
+   after the catalog exists and transfer is complete.
+3. Compare the source catalog again and obtain the current controller
+   exclusion set through the registered route. Stop on a change. Repeat
+   the builder with `--finish --exclusions "$PRIVATE_POLICY"`. This adopts
+   the batches, checks exclusions and compares each browse head and
+   retained revision with the source manifest.
+4. Run [the search verifier](qualify_seed_search.py) with the work and
+   seed directories. Compare receipts and policy again before granting
+   the restricted [review user](review_session_seed.py) read access.
+   Use the archive client's `--review` option with the registered record.
+   Verify status, search, preview and a pinned read through that route.
+   Leave gaps visible. Remove review access when the lease retires.
+
+For an existing private receiver built before working directory, fork
+or assistant tool indexing, freeze writers and run `python3 -B backup/session_context.py ROOT`
+on its local receiver root. Use a verified object inventory. The command
+holds the writer lock and populates only missing inputs in one transaction.
+It also verifies and reindexes Pi and Claude Code message streams that
+predate tool postings. This explicit upgrade keeps that work out of
+unrelated removal requests. Repeat it and require zero `inspected` and
+zero `message_streams`. Run the search verifier with
+`ROOT/work ROOT/library` and exercise both clients. A comparison between
+two generations requires the same metadata version on both sides.
+
+Preserve the old source policy, receipt, reader and index until the mixed-provider cutover has
 been verified. Existing encrypted history remains subject to its original
 removal process.
+
+### Combine a verified import and live receipts
+
+1. Stop staging writers after their last successful receipt. Verify both
+   inputs have the same controller exclusions. Keep their libraries and
+   work directories intact. Record their checkpoints and the review route.
+2. Give [the merger](merge_session_archive.py) a private JSON file naming
+   `history` (work), `history_library`, `live` (contains `receiver.json`),
+   `policy` (controller exclusions), and `machines` (live source ID to
+   registered machine name). Set `prior_seed_snapshots` only for identified
+   seed receipts in the live trial. Inspect the binding and overlapping
+   native identities before merging. Use absolute paths on private storage.
+3. Run `python3 -B merge_session_archive.py CONFIG TARGET` with a new target.
+   Budget space for every distinct object, browse links, locator, postings,
+   scratch and rollback. The default copies objects independently. Only
+   on a disposable VM, `--share-rehearsal-objects` can exercise the full
+   build on immutable linked inputs. The resulting directory refuses
+   erasure and cannot become a permanent installation.
+4. From `TARGET/library`, build using the private replacement procedure
+   with `TARGET/work` and `TARGET/policy.json`. Keep both job logs private.
+   Use a system service running as the staging account so SSH logout
+   cannot interrupt adoption. Set the descriptor limit to at least 4096.
+5. Run [the comparison](qualify_session_cutover.py) with `CONFIG TARGET`.
+   Verify source multiplicity, original provenance, all pins, browse links,
+   owner coverage and receiver checkpoints. Check actual turn changes,
+   attachment text and historical-only matches with the search verifier.
+   Repeat the controller and published catalog comparison. Stop on drift.
+6. Use [the private query units](session_review_units.py) with separate
+   writer and restricted login names and a new output directory. The forced
+   SSH command runs `review_session_seed.py` with isolated Python. A
+   `review-target` file alongside the candidate's `backup` directory
+   selects `replacement`, `unified` or `independent`. The combined reader uses a private
+   socket with only read-only candidate mounts. Verify both directions
+   of an atomic pointer switch, a pinned read and denial of shell access.
+   Install the generated `session-review-catalog.service` alongside the
+   socket and template. The socket pulls in this service. Each query
+   waits for its readiness signal. Its read-only connection keeps SQLite's WAL sidecars
+   present between commits. Check that a query works after the writer
+   exits, including when the guest starts with no sidecars. Keep the
+   work and library mounts read-only in the query service.
+7. Run scheduled receipts with the new bindings. Compare again with
+   `--subsequent`. The frozen inventories must still match exactly.
+   Additional publications need local attestations for the enrolled
+   producer and machine. For a changed checkpoint the verifier recomputes
+   its receipt digest and compares every delivered member and pin with
+   the latest publication. Verify the previous reader
+   and exclusions are still available. On failure suspend the staging
+   schedule, inspect pending receipts, restore the previous reader and
+   keep newer changes for replay. Never roll a reader back across a
+   confirmed removal without first reconciling exclusions and verifying
+   absence on that reader.
+
+If a sender failed before a receipt, check the receiver first. Confirm
+the failed upload is no longer running, has no pending publication and
+did not advance the checkpoint. If the acknowledgement alone was lost,
+preserve that publication for rollback before collecting again.
+`python3 -B backup/exporters/fleet_sender.py CONFIG --resume-failed`
+rechecks discovery and retries only sources without a receipt in the
+last failed pass. The same configuration, registry inventory and fresh
+successful peers are required. It cannot repair a returned receipt
+with reported gaps. Check `--check-reachable` and `--check` separately.
+The first permits only the named unknown producers and still compares
+every enrolled profile fingerprint with the independent census.
+
+If adoption stopped after creating `library/current` but before releasing
+the import manifest, leave the reader and schedule on the previous target.
+Diagnose the failure. Repeat the independent comparison against the frozen
+inputs and run the merger with `--resume-verification`. This checks the
+original manifest checksum, all browse choices, ownership and policy before
+releasing only the import manifest. Never use it after further receipts.
+
+### Verify a private producer interruption
+
+Run [the relay test](test_session_relay.py) from the enrolled workstation
+with `python3 -B -m unittest backup.test_session_relay`. Set
+`SESSION_RELAY_SSH` to the executable for the dedicated pinned staging
+SSH route. Use this only with permission to transfer live session exports.
+The test uses the guest's `candidate/checks/backup` source, screened
+`candidate/sample2` input and `candidate/unified` policy and source binding.
+It creates a temporary guest library and sends only Goose session exports.
+It cuts the first upload, drops the response after a completed second
+upload and checks that retry preserves the published counts. It compares
+the published message rows and metadata with the source. If the store
+changes while comparing, repeat during a quiet period.
+
+With explicit approval for live BB content, set `SESSION_ACTIVE_BB_REVIEW=1`
+and run `python3 -B -m unittest backup.test_session_relay.RealRelay.test_busy_bb_upload`
+in the current BB thread. Choose an active thread without external attachments.
+The test uses the same SSH route and a separate temporary receiver. An
+independent SQL query inside the exporter's read transaction checks the
+ordered events against the published pin. Record both payload and framing.
+The third request counts as idle only if the source stayed unchanged.
+
+### Make an independent copy after live changes
+
+Freeze the staged writers and confirm the original controller policy again.
+When the combined library has received changes, copying the two original
+inputs would miss those changes. Use the [materializer](materialize_session_archive.py)
+with absolute paths to the combined receiver root, an absent private target
+and the verified policy file. Keep both roots and the policy unchanged
+until qualification finishes. Allow space for the objects, browse tree,
+catalog, search index and work files on the destination filesystem.
+
+1. Run `python3 -B materialize_session_archive.py SOURCE TARGET POLICY`.
+   After an interrupted object transfer, append `--resume` to the same
+   command. The tool checks the frozen inventory, source bindings and
+   deposited bytes before continuing. Investigate a changed proof,
+   ambiguous catalog or missing checkpoint before proceeding.
+2. Rebuild from `TARGET/library` with the metadata and text passes from
+   the private replacement procedure. Use `TARGET/policy.json` at adoption.
+   Keep the review pointer on the previous target.
+3. Run the same materializer command with `--verify`. It compares the
+   observation, ownership, receipt, field, turn and search tables and
+   rejects external object links. Also run
+   `python3 -B qualify_session_cutover.py CONFIG TARGET --subsequent` to
+   rehash every pin, compare against the two original inputs and check
+   browse paths. Verify both query clients and the controller policy again.
+4. For a private copy under `standalone/archive` beside the code directory,
+   render the query units with `--independent`. These use a separate
+   `session-independent.socket` and catalog service. Verify the mounted
+   volume and service dependencies before using the `independent` reader
+   selection. Keep writers stopped during reader rollback tests and
+   compare exclusions before each switch.
+5. After both private sockets and catalog services are active and the
+   published policy still matches, run
+   `python3 -B backup/switch_session_reader.py independent` from the guest
+   candidate directory. The [switch](switch_session_reader.py) holds
+   both catalog locks from inventory comparison through atomic replacement
+   of the reader selection. It preserves the SSH account's access rule.
+   Verify a pinned read, search and shell denial through the registered
+   route. Repeat with `unified` and check the same pin. If a receipt or
+   removal changed either library, reconcile both inventories and repeat
+   qualification before retrying. Never force the selector past drift.
+
+### Rehearse rollback after a private collection
+
+Keep the sender schedule stopped throughout the rehearsal. Check the
+registered lease, free space on the backing pool, both receiver files
+and the controller exclusion set. Confirm that both catalogs match the
+policy and that no removal, upload or publication is pending.
+
+1. With the independent reader selected, render the [upload services](session_receiver_units.py)
+   for its receiver file. Preserve the restricted logins and sockets.
+   Verify the mount dependencies and the service's writable directory.
+   Run one collection round. Recheck the source census and both the
+   reachable and whole-fleet health reports.
+2. Freeze uploads. Record the [registered reader evidence](qualify_session_reader.py)
+   using `--review SERVICE independent --record PRIVATE_FILE` on the
+   operator machine. Store the result outside the repository.
+3. Run `python3 -B backup/replay_session_handoff.py` in the guest candidate
+   directory. This updates only the offline combined reader. It checks
+   the common observations, source bindings and exclusion sets, then
+   replays verified changes through the normal publisher. The original
+   checkpoint time survives replay. An unchanged repeat should report
+   zero members and zero checkpoints. An interrupted replay requires
+   the same receipts and policy on retry.
+4. **Only the latest checkpoint per source is available.** If another
+   round superseded a needed manifest, rebuild a separate rollback copy
+   from the complete active inventory. Keep the current reader selected
+   until every observation and exclusion is accounted for. A policy
+   difference requires separate removal reconciliation.
+5. Rerun the full content audit with `--subsequent`. Switch to `unified`
+   and back to `independent` with the writers frozen. At each stop run
+   the reader check with the selected target and `--compare PRIVATE_FILE`.
+   It checks pinned bytes, rejection of a wrong pin, workspace filters,
+   metadata, coverage and ordered inventory pages. The selector controls
+   reads only. Verify the writer destination before resuming collection.
+
+### Measure removal in a private snapshot
+
+Run [the snapshot drill](qualify_session_snapshot.sh) only in the
+disposable Linux guest, from its `candidate` directory. It expects the
+independent archive under `standalone/archive` on the top-level Btrfs
+volume and the frozen family selection catalog at `replacement/locations.db`.
+Keep the original catalog closed for writes. Check available space for the
+catalog compaction and any changed index segments.
+
+1. Run `bash backup/qualify_session_snapshot.sh --preflight`. It creates
+   a temporary snapshot, checks the private mount and network namespaces
+   and releases the snapshot. Check that no drill subvolume remains.
+2. With the writers stopped, verify the independent copy, search results
+   and browser. The staging audit writes a line containing only `VERIFIED`
+   to `standalone/audit.log` after all three checks succeed.
+3. Identify the actual backing pool of the guest disk through the registered
+   hypervisor route. Check the host's other commitments and the allocator
+   reservation. On the operator machine, pipe the **single** matching
+   `dmsetup status --target thin-pool` line through
+   [the capacity check](session_snapshot_space.py) with `--measure`.
+   Forward its JSON on stdin to `bash backup/qualify_session_snapshot.sh --run`
+   in the guest. Use a pipeline with `pipefail` and forward stdin across
+   any service wrapper. Keep host access on the operator machine.
+
+   The check accepts a sample for one minute. It requires a writable pool
+   with less than 90% metadata used and enough physical blocks to cover
+   all available space on the snapshot volume plus 8 GiB for other writes.
+   These margins are specific to this rehearsal. A sample reserves no space.
+   Monitor the host pool throughout the run and verify both guest free space
+   and host allocations after cleanup. Pause new work on low headroom.
+4. The
+   [measurement](qualify_session_removal.py) runs in a fresh writable
+   snapshot mounted at the original absolute index paths. It checks the
+   exact family preview, counts shared pins, observes unrelated objects
+   during preview and removal and then tests the observer with a known read.
+   After timing it compares the surviving catalog, links, exclusions and
+   search inventory and rehashes every surviving object. Check the exit
+   status, both aggregate reports and subvolume cleanup before accepting
+   the timing. A disconnected launcher can leave a still-running unit.
+   Check its status and verify snapshot ownership before cleanup.
+
+The 300-second budget covers confirmed removal through verification and
+receipt. It excludes preview and the independent rehash of survivors.
+For a seeded, segmented library the writer can
+inventory file URLs directly through the Python Xapian binding during
+pruning. Missing bindings or unsupported layouts use Recoll. A single
+sealed Glass index can be cloned into private scratch on a filesystem
+with reflinks. Budget for compaction if the clone is unavailable. Each
+replacement passes `xapian-check` and a Recoll inventory comparison.
+Before issuing a receipt the writer compares the entire published
+location set with a fresh Recoll query.
+
+This exercise covers the independent library. Source applications,
+other replicas, offline clients and the encrypted repository require
+separate verification.
 
 ### Legacy Codex projection folders
 
@@ -959,12 +1316,27 @@ they know belongs with them. If the request leaves one out, the writer answers
 | `rules` | The collector's private selectors for this Mac |
 | `machine` | This Mac's name in the archive |
 | `machines` | Other machines by name, each with the `ssh` command that reaches it |
+| `archive_replicas` | Map each additional managed library to an object with an absolute installed `operator` path and an explicit `encrypted` boolean. A bare path denotes a standalone library without encrypted history. |
 | `other_copies` | Retained copies that no command reaches. The agent must account for each |
 | `review_only` | `true` on staging, which reads live sessions. Prepares a removal and refuses to apply one |
 | `cases` | Folder for case files. Default `~/.local/share/agent-archive/removals` |
 
 A staging installation uses the same names starting with `review`. Keep the
 reader, delivery, purge and history identities separate.
+
+Every configured replica needs a complete preview for the same sessions.
+Manual file selections require separate investigation and block this path.
+The owner review binds each preview digest and the configured replica
+route. It lists retained shared objects by count. A replica missing after
+approval stays open until the matching receipt arrives. The candidate
+rejects a changed operator path even when a replica name is reused.
+Reviews with replicas that predate route binding cannot be resumed by
+this version. Keep existing cases on their installed release.
+Use a pinned purge route for each library and a dedicated history route for
+each encrypted repository. A library receipt must match its approved digest.
+An encrypted replica also needs a successful history check with no blockers.
+Offline replicas remain pending across retries. Enumerate all managed copies
+before review. An unconfigured repository cannot be verified by this check.
 
 The controller reads a private `/etc/agent-conversation-archive/history.json`:
 
@@ -1249,6 +1621,134 @@ on the controller. Queries and file reads remain independent. Verify the
 saved generation by restoring it without the legacy manifest. Do not
 enroll a disposable guest for backup or schedule another collection job
 on a Drive-backed receiver.
+
+#### Incremental session collection in private staging
+
+Start with a verified [session library](prepare_session_archive.py) and its
+exclusions. Use dedicated private directories for the sender state, receiver
+work and library. Run the receiver as the sole writer. Keep production and
+review routes, accounts and checkpoints separate.
+
+1. Supply the [sender](exporters/fleet_sender.py) a private JSON file with
+   `state`, `producer_inventory`, `sources` and a positive per-source
+   `timeout_seconds`. Use the [inventory policy](exporters/fleet_inventory.py)
+   with `all_machines` enabled. The registry list and census commands are
+   argument arrays. Enroll each source exactly once. Give each producer a
+   `census_command` that combines [observations](exporters/session_census.py)
+   from every eligible home and reports failures. A colocated service can
+   set `census_owner` to another enrolled record on the same registry host.
+   Record explicit exclusions and recheck empty homes every cycle.
+2. Each source has an `id`, registry `producer`, exporter `command`,
+   receiver command `receiver` and `binding` with `machine`, `kind` and
+   `scope`. Pin both transport endpoints. Restrict each receiver key to
+   `python3 -B session_fleet.py CONFIG SOURCE_ID`. The receiver config
+   contains `work`, `library`, `minimum_free_bytes` and a `sources` map from
+   source ID to the same binding. Change the scope and enroll a fresh source
+   when changing selectors. The handshake checks routing. SSH authenticates
+   the endpoints.
+3. Use BB session exports with suffix support or native session members
+   with delta support. Only the producer opens its local runtime stores.
+   The [receiver](session_fleet.py) returns its checkpoint over the same
+   channel. It verifies the stream, applies exclusions, publishes immutable
+   pins, checks the index and then advances the checkpoint. After interruption
+   restore the same binding and rerun the sender. Leave pending work intact.
+   Collection and removal share the writer lock.
+4. Test one pass before using the [service](systemd/session-fleet.service)
+   and [five-minute timer](systemd/session-fleet.timer). Read the private
+   `fleet-health.json` for individual receipts, failures, last successes and
+   inventory gaps. `python3 -B exporters/fleet_sender.py CONFIG --check`
+   requires the same configuration, a complete pass and observations at
+   most 15 minutes old. A gap fails the fleet check even when reachable
+   sources succeeded. Retry a changed census on the next pass. Membership
+   fingerprints cover names and native IDs. Payload verification uses
+   separate content pins.
+
+   With the sender and operator on the same machine, set `fleet_config`
+   in the private operator route to the absolute sender config path.
+   The operator's `status` includes enrollment gaps, last successful
+   observations, changed receipts and retained-only counts. Missing,
+   incomplete, mismatched and stale results cannot indicate readiness.
+   Use the sender checks for enforcement.
+
+   For native JSONL appends the receiver offers prior immutable log sizes
+   in checkpoint order. The sender skips an unchanged prefix only after
+   verifying its digest. The receiver checks the base and the full
+   reconstructed revision. A rewritten prefix or truncation sends the
+   whole changed file. Compare `reused_prefix_bytes` with `payload_bytes`
+   and `stored_bytes` to distinguish transfer savings from storage savings.
+
+[Generate the upload units](session_receiver_units.py) with the private
+receiver config, source ID, dedicated public key, writer user, upload
+user and new output directory. Install each socket and service template
+as root. Assign only its restricted key to the corresponding upload
+account. Enable the socket. On macOS use the [launch agent generator](exporters/session_launch_agent.py)
+with the private sender config, unique label and unused plist path.
+Bootstrap in the enrolled login domain. Check two distinct finished
+receipts. A login agent needs an active user session.
+
+Keep explicit `accepted_gaps` in the private sender policy. A fresh
+`reachable_fresh` result covers only enrolled producers with matching
+independent censuses. Any unknown beyond that named set, source failure
+or late receipt fails the check. Whole-fleet `ready` stays false while
+any gap remains. Use `--check-reachable` to recompute the scoped check
+against the current clock and sender configuration. The sender records
+verification, transfer, storage and
+index counters separately. Typed row bytes measure logical verification
+work, excluding filesystem and SQLite page overhead.
+
+On a busy BB store, compare `read_windows`, `peak_window_bytes` and
+`peak_window_ms` with `verified_row_bytes`. The exporter renews a WAL
+snapshot between conversations after 64 threads, 64 MiB of checked rows
+or two seconds. A single large thread can exceed any time or byte target.
+Check `read_asset_bytes` and `reused_asset_bytes` separately. The exporter
+rehashes settled attachments on every 24th pass and whenever the accepted
+pin or file generation changes. An interrupted upload records the stage,
+forwarded bytes and, when available, the exporter exit code and reason.
+Review these counters and the receiver checkpoint before a retry.
+
+After a changed native publication, freeze the private sender. Run
+[`qualify_native_changes.py`](qualify_native_changes.py) with `--guest ROOT`
+on the private receiver. Pipe its stdout over the registered SSH channel
+directly to the same program with `--producer CONFIG` on the enrolled Mac,
+using the sender configuration. Never log the intermediate fingerprints.
+Compare only the aggregate producer result. The check requires one native
+source, a matching completed round and accessible enrolled profiles. It
+checks the published change list against objects, ownership, search and
+independent source reads. A prefix match proves only the captured range.
+Later items, forward cursor movement, completion of an open turn and
+newer update times are reported separately. Unsupported members or a
+changed earlier row fail the check.
+
+For a separate full file audit add `--all-files` to both commands.
+This rereads every discovered profile file through its acknowledged
+length, including all retained ranges of a split rollout. It also checks
+membership against the receiver checkpoint. Missing older files on the
+receiver fail the comparison. New files born after receipt and newer
+tails still need a subsequent collection. This audit covers accessible
+profile files. It cannot establish completeness of the profile selectors
+or detect an omitted row in a database-backed adapter.
+
+Inspect `retained_only` separately. A missing native member counts there
+only if the receiver can still verify its last directly observed pin,
+immutable object, browse link and search entry on the same machine.
+Unverified losses and visibly incomplete sources still fail the check.
+Disappearance from a producer never authorizes erasure.
+
+For temporary workers configure `worker_journal` on the native exporter
+and census, and an absolute `worker_directory` on the corresponding sender
+source. Quiesce the producer, finish a scheduled transfer, then run
+`python3 -B exporters/fleet_sender.py CONFIG --check-worker SOURCE` on
+the producer. Require success before teardown. This compares all three
+sealed journal members against a fresh indexed receipt. An unsealed run
+that disappears remains an issue on later passes. The check itself
+neither stops a worker nor releases its lease.
+
+The live receiver targets one GiB of input per index batch and limits
+the number of new batches for each group of additions or survivors.
+Size the first sender timeout for the full initial import. A timeout can
+leave a receiver working. Inspect the receiver lock, pending receipt and
+committed checkpoint before interpreting a missing acknowledgement.
+An expired connection alone is insufficient evidence to restart a job.
 
 #### Earlier direct collection experiment
 

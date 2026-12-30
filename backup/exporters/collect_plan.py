@@ -334,7 +334,7 @@ def check(config: dict, staging: Path, max_age_hours: int) -> None:
 
 
 @contextmanager
-def capture_stream(argv, incoming, checkpoint, reserve, name, timeout=3600):
+def capture_stream(argv, incoming, checkpoint, reserve, name, timeout=3600, *, typed_status=False):
     """Read directly into the unpublished generation. Bound even a stalled pipe."""
     with tempfile.TemporaryFile(dir=incoming) as previous, selectors.DefaultSelector() as ready:
         if checkpoint is not None:
@@ -344,6 +344,7 @@ def capture_stream(argv, incoming, checkpoint, reserve, name, timeout=3600):
         deadline = time.monotonic() + timeout
         # Never surface the producer command, its diagnostics or private paths.
         with subprocess.Popen(argv, stdin=previous, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                              env=dict(os.environ, SESSION_EXPORT_STATUS="1") if typed_status else None,
                               start_new_session=True) as process:
             class Reader:
                 total = last_data = 0
@@ -393,10 +394,24 @@ def capture_stream(argv, incoming, checkpoint, reserve, name, timeout=3600):
 
 def verify_delta(manifest, previous, kind):
     """Every newly claimed revision must have bytes in this transfer."""
-    if not ({"mac_conversations", "codex_fingerprints"} & manifest.get("coverage", {}).keys()
+    if not ({"mac_conversations", "codex_fingerprints", "session_members"} & manifest.get("coverage", {}).keys()
             or "event_ledgers" in manifest):
         return
-    prior = json.loads(previous)["revisions"] if previous else {}
+    baseline = json.loads(previous) if previous else {}
+    if kind == "bb" and "member_pins" in manifest:
+        delivered = {entry["path"]: entry["sha256"] for entry in manifest["files"]}
+        for thread, pins in manifest["member_pins"].items():
+            old = baseline.get("member_pins", {}).get(thread, {})
+            if manifest["sparse"] and old.keys() - pins.keys():
+                raise ValueError("Sparse BB export dropped a prior member")
+            for leaf, digest in pins.items():
+                if delivered.get(f"{thread}/{leaf}", old.get(leaf)) != digest:
+                    raise ValueError("BB member changed without a payload")
+            if (f"{thread}/events.json" not in delivered and
+                    manifest["event_ledgers"][thread] != baseline.get("event_ledgers", {}).get(thread)):
+                raise ValueError("BB event ledger changed without a payload")
+        return
+    prior = baseline.get("revisions", {})
     files = {entry["path"] for entry in manifest["files"]}
     for key, digest in manifest["revisions"].items():
         path = f"{key}/events.json" if kind == "bb" else key
@@ -404,7 +419,7 @@ def verify_delta(manifest, previous, kind):
             raise ValueError("Changed conversation revision lacks a payload")
 
 
-def collect_one(source: dict, incoming: Path, checkpoint: bytes | None, *, reserve=0) -> dict:
+def collect_one(source: dict, incoming: Path, checkpoint: bytes | None, *, reserve=0, objects=None, transport=capture_stream) -> dict:
     name, kind, argv = (source[key] for key in ("id", "kind", "command"))
     if not re.fullmatch(r"[A-Za-z0-9_-]+", name):
         raise ValueError("Invalid configured backup source ID")
@@ -415,13 +430,25 @@ def collect_one(source: dict, incoming: Path, checkpoint: bytes | None, *, reser
     destination.mkdir()
     previous = (checkpoint or b'{"schema":1,"revisions":{}}') if source.get("incremental") else None
     request = previous
+    offers = None
+    if source.get("bb_suffixes"):
+        if kind != "bb" or not previous or objects is None:
+            raise ValueError("BB suffixes require a local object library and incremental BB exporter")
+        baseline = json.loads(previous)
+        offers = bb_history.prefix_offer(baseline, objects)
+        request = json.dumps(dict(baseline, accept_prefix=offers, accept_event_blocks=True),
+                             separators=(",", ":")).encode()
     delta = source.get("session_delta", False)
     if delta:
+        import session_delta
         if kind != "native" or not previous:
             raise ValueError("Session delta requires an incremental native producer")
-        request = gzip.compress(json.dumps(dict(json.loads(previous), accept_session_delta=True),
+        base = json.loads(previous)
+        if objects is not None and base.get("coverage", {}).get("session_members"):
+            base["accept_log_prefix"] = session_delta.offer_logs(base, objects)
+        request = gzip.compress(json.dumps(dict(base, accept_session_delta=True),
                                            separators=(",", ":")).encode(), compresslevel=3, mtime=0)
-    with capture_stream(argv, incoming, request, reserve, name) as stream:
+    with transport(argv, incoming, request, reserve, name) as stream:
         with tarfile.open(fileobj=stream, mode="r|", bufsize=128 * 1024) as archive:
             seen = set()
             for entry in archive:
@@ -442,15 +469,29 @@ def collect_one(source: dict, incoming: Path, checkpoint: bytes | None, *, reser
         raise ValueError("Incomplete or trailing archive data")
     path = destination / "manifest.json"
     manifest = json.loads(path.read_bytes())
+    skipped = 0
+    reused_blocks = 0
+    if offers is not None:
+        import bb_blocks
+        if "bb_suffixes" not in manifest:
+            raise ValueError("Missing BB append proof")
+        if "event_blocks" in manifest:
+            raise ValueError("Only the receiver can issue BB event hints")
+        reused_blocks = bb_blocks.restore(destination, manifest, baseline, objects, offers, reserve)
+        skipped = bb_history.restore_suffixes(destination, manifest, baseline, objects, offers, reserve)
+        path.write_text(json.dumps(manifest, sort_keys=True, separators=(",", ":")) + "\n")
+    elif "bb_suffixes" in manifest or "bb_splices" in manifest:
+        raise ValueError("Unrequested BB append proof")
     reads = None
     if delta:
-        import session_delta
         if "session_delta" not in manifest:
             raise ValueError("Expected a session export delta")
         reads = manifest["session_delta"].get("read_chars")
         if reads is not None and (type(reads) is not int or reads < 0):
             raise ValueError("Invalid producer read count")
-        manifest = session_delta.decode(manifest, json.loads(previous))
+        offsets = manifest["session_delta"].get("log_offsets", {})
+        manifest = session_delta.decode(manifest, base)
+        skipped = session_delta.restore_logs(destination, manifest, base, objects, offsets, reserve)
         path.write_text(json.dumps(manifest, sort_keys=True, separators=(",", ":")) + "\n")
     elif "session_delta" in manifest:
         raise ValueError("Unrequested session export delta")
@@ -460,8 +501,14 @@ def collect_one(source: dict, incoming: Path, checkpoint: bytes | None, *, reser
         else:
             session_files.verify(destination, scratch=incoming, reserve=reserve)
     verify_delta(manifest, previous, kind)
+    if offers is not None:
+        manifest["event_blocks"] = bb_blocks.checkpoint(destination, manifest, baseline)
+        path.write_text(json.dumps(manifest, sort_keys=True, separators=(",", ":")) + "\n")
     return dict(read_chars=reads, transfer_bytes=stream.total, checkpoint_bytes=len(request or b""),
-                payload_bytes=sum((destination / item["path"]).stat().st_size for item in manifest["files"]),
+                payload_bytes=sum((destination / item["path"]).stat().st_size for item in manifest["files"])
+                              - skipped - reused_blocks,
+                **({"reused_block_bytes": reused_blocks} if offers is not None else {}),
+                **({"reused_prefix_bytes": skipped} if offers is not None or delta else {}),
                 files=len(manifest["files"]))
 
 
@@ -551,8 +598,8 @@ def prepare(config: dict, staging: Path) -> None:
                 if source.get("session_delta"):
                     measurements[source["id"]] = dict(measured, capture_started=started,
                                                        received=datetime.now(timezone.utc).isoformat())
-                if source["kind"] == "native" and "codex_inventory" in json.loads(
-                        (incoming / source["id"] / "manifest.json").read_bytes()).get("coverage", {}):
+                coverage = json.loads((incoming / source["id"] / "manifest.json").read_bytes()).get("coverage", {})
+                if {"codex_inventory", "session_members", "session_export"} & coverage.keys():
                     import fleet_inventory
                     if not config.get("producer_inventory", {}).get("all_machines"):
                         raise ValueError("Session exports require all-machine discovery")

@@ -138,6 +138,12 @@ def profile_matches(parent, parts, inaccessible, block=None, skipped=None):
         inaccessible.add(parent)
 
 
+def inventory_stamp(provider, root, members):
+    """Compare exact profile membership across captures without sending names."""
+    body = [provider, str(root), sorted(map(str, members))]
+    return hashlib.sha256(json.dumps(body, separators=(",", ":")).encode()).hexdigest()
+
+
 def discover_profiles(root, profiles, files, databases, block=None, skipped=None):
     report = []
     for profile in profiles:
@@ -169,6 +175,8 @@ def discover_profiles(root, profiles, files, databases, block=None, skipped=None
                                 matched.add(relative)
                                 dest.add(relative)
                 item.update(status="readable" if matched else "no-matches", matched_paths=len(matched))
+                if matched:
+                    item["inventory_stamp"] = inventory_stamp(item["agent"], item["root"], matched)
             except (FileNotFoundError, NotADirectoryError):
                 item["status"] = "absent"
             except PermissionError:
@@ -312,6 +320,97 @@ def capture_group(root: Path, output: Path, required: set[Path], optional: set[P
     return [], previous, True
 
 
+def sqlite_state(source):
+    names = {Path(source.name + suffix) for suffix in ("-wal", "-journal")}
+    return states(source.parent, {Path(source.name)}, names)
+
+
+@contextmanager
+def readonly_store(source):
+    # SQLite can require write access to create WAL sidecars even for mode=ro.
+    # Use the main file alone only when there is no journal. Reject an
+    # overlapping writer, including a WAL created and removed during the read.
+    before = sqlite_state(source)
+    directory = source.parent.stat().st_ctime_ns
+    standalone = len(before) == 1 and before == sqlite_state(source)
+    uri = source.as_uri() + "?mode=ro" + ("&immutable=1" if standalone else "")
+    with closing(sqlite3.connect(uri, uri=True, timeout=2)) as db:
+        db.execute("PRAGMA trusted_schema=OFF")
+        db.execute("BEGIN")
+        yield db
+    if standalone and (before != sqlite_state(source) or directory != source.parent.stat().st_ctime_ns):
+        raise Changed("Database or journal changed during a standalone read")
+
+
+class UnsupportedStore(ValueError):
+    """A provider changed its conversation schema. Do not serialize unknown fields."""
+
+
+# Only the private fleet transport opts into typed exit codes. Diagnostics
+# can contain filenames, source text or credentials. Never relay stderr.
+EXPORT_ERRORS = {
+    40: ("changed", Changed), 41: ("unsupported_schema", UnsupportedStore),
+    42: ("permission", PermissionError), 43: ("missing", FileNotFoundError),
+    44: ("sqlite", sqlite3.Error), 45: ("invalid_json", json.JSONDecodeError),
+    46: ("io", OSError), 47: ("invalid_data", (ValueError, TypeError, KeyError)),
+    48: ("runtime", RuntimeError),
+}
+
+
+def export_exit(error):
+    if os.environ.get("SESSION_EXPORT_STATUS") == "1":
+        return next((n for n, (_, cls) in EXPORT_ERRORS.items() if isinstance(error, cls)), 1)
+    return 1
+
+
+# Keep optional columns from older installations distinct from unknown new
+# fields. In particular, Goose message rows become part of the export.
+STORE_FIELDS = {
+    "bb": {
+        "threads": ("id project_id provider_id title created_at updated_at environment_id archived_at deleted_at visibility",
+                    "model_override reasoning_level_override title_fallback section_id status status_changed_at "
+                    "failure_kind startup_context parent_thread_id lifecycle_owner_thread_id source_thread_id "
+                    "origin_kind origin_plugin_id created_by_user_id parent_notifications pinned_at pin_sort_key "
+                    "storage_deleted_at last_read_at latest_attention_at"),
+        "events": ("id thread_id environment_id scope_kind turn_id provider_thread_id sequence type item_id "
+                   "item_kind data created_at parent_tool_call_id", ""),
+        "project_attachment_threads": ("attachment_id thread_id", ""),
+        "project_attachments": ("id project_id stored_path original_name size_bytes ready_at deletion_claimed_at",
+                                "mime_type created_at"),
+        "retained_event_outputs": ("event_id value", "output_path expires_at"),
+    },
+    "goose": {
+        "sessions": ("id name", "description user_set_name session_type working_dir created_at updated_at extension_data "
+                     "total_tokens input_tokens output_tokens cache_read_tokens cache_write_tokens "
+                     "accumulated_total_tokens accumulated_input_tokens accumulated_output_tokens "
+                     "accumulated_cache_read_tokens accumulated_cache_write_tokens accumulated_cost schedule_id "
+                     "recipe_json user_recipe_values_json provider_name model_config_json goose_mode archived_at "
+                     "project_id parent_session_id system_prompt_override system_prompt_extras_json container_id"),
+        "messages": ("id message_id session_id role content_json created_timestamp timestamp", "tokens metadata_json"),
+    },
+}
+
+
+def check_store_schema(db, provider):
+    tables = {r[0] for r in db.execute("SELECT name FROM sqlite_schema WHERE type='table'")}
+    optional = {"project_attachments", "project_attachment_threads", "retained_event_outputs"}
+    if ("project_attachments" in tables) != ("project_attachment_threads" in tables) and provider == "bb":
+        raise UnsupportedStore("Incomplete BB attachment schema")
+    for table, (required, allowed) in STORE_FIELDS[provider].items():
+        if table in optional and table not in tables:
+            continue
+        columns = {row[1] for row in db.execute(f"PRAGMA table_xinfo({table})")}
+        if table not in tables or set(required.split()) - columns or columns - set((required + " " + allowed).split()):
+            raise UnsupportedStore(f"Unreviewed {provider} {table} schema")
+
+
+def settled_store(source):
+    observed = sqlite_state(source)
+    if any(item.changed_ns >= time.time_ns() - 2_000_000_000 for item in observed.values()):
+        return None
+    return hashlib.sha256(repr(sorted(observed.items())).encode()).hexdigest()
+
+
 @contextmanager
 def sqlite_source_copy(source: Path, scratch: Path | None = None, *, reserve=0):
     """Copy a stable SQLite file set without opening the source with SQLite."""
@@ -396,6 +495,22 @@ def capture(root: Path, output: Path, rules: dict, previous: dict | None = None,
         if projection is not None:
             raise ValueError("Choose either session-only or raw Codex history")
         sessions = codex_sessions.select(root, rules, required, databases)
+    sparse = rules.get("session_members") is True
+    if sparse:
+        if __package__:
+            from . import session_members, session_tree, mac_conversations
+        else:
+            import session_members, session_tree, mac_conversations
+        if databases or t3 or projection or any(
+                mac_conversations.secret(part) for path in required for part in path.parts):
+            raise ValueError("Session members require mapped, credential-free inputs")
+        if mac and (root / session_tree.CLAUDE_HISTORY).is_file():
+            required.add(Path(session_tree.CLAUDE_HISTORY))
+        prompts = Path(session_tree.CLAUDE_HISTORY) in required
+        required.discard(Path(session_tree.CLAUDE_HISTORY))
+        coverage["session_members"] = True
+        coverage["member_generations"] = {}
+        coverage["member_pass"] = ((prior_coverage or {}).get("member_pass", -1) + 1) % 24
     groups = {
         db: {Path(f"{db}{suffix}") for suffix in ("-wal", "-journal")}
         for db in databases
@@ -403,10 +518,14 @@ def capture(root: Path, output: Path, rules: dict, previous: dict | None = None,
     normal = required - databases - set().union(*groups.values())
     manifest = {"schema": 1, "sqlite_databases": [], "files": [], "revisions": {},
                 "coverage": coverage, "deferred": []}
+    replay = set(rules.get("replay_paths", ()))
+    if sparse and replay:
+        previous = {name: pin for name, pin in previous.items() if name not in replay}
+    if sparse and prompts:
+        session_members.claude_prompts(root, output, previous, manifest, reserve, prior_coverage or {})
     explicit = set(rules.get("files", [])) | set(rules.get("sqlite", []))
     if projection is not None:
         explicit.add(projection.as_posix())
-    replay = set(rules.get("replay_paths", ()))
     for rel in sorted(normal | databases):
         clone = sys.platform == "darwin" and rel in databases
         # A deferred input needs a fresh receipt even if it settled back
@@ -424,8 +543,12 @@ def capture(root: Path, output: Path, rules: dict, previous: dict | None = None,
         if sessions and rel in normal and codex_sessions.rollout(
                 root, output, rel, manifest, previous, prior_coverage or {}, reserve, force, replay):
             continue
-        files, revisions, deferred = capture_group(root, output, {rel}, groups.get(rel, set()), previous, clone,
-                                                  force=force, reserve=reserve)
+        if sparse:
+            files, revisions, deferred = session_members.capture_file(
+                root, output, rel, previous, prior_coverage or {}, manifest, reserve, force)
+        else:
+            files, revisions, deferred = capture_group(root, output, {rel}, groups.get(rel, set()), previous, clone,
+                                                      force=force, reserve=reserve)
         if deferred:
             if rel.as_posix() in explicit:
                 raise Changed(f"Required input could not be captured consistently: {rel}")
@@ -445,11 +568,22 @@ def capture(root: Path, output: Path, rules: dict, previous: dict | None = None,
             prior_retention or {}, rules.get("native_retention_min_free_bytes", 0))
     worker = rules.get("worker_journal")
     if worker is not None:
-        import worker_journal
+        if __package__:
+            from . import worker_journal
+        else:
+            import worker_journal
         directory = relative_path(worker)
         if any(path.is_relative_to(directory) for path in required):
             raise ValueError("Worker journal overlaps a native input")
         worker_journal.capture(root, directory, output, previous, manifest)
+        if sparse:
+            runs = coverage["worker_runs"]
+            coverage["worker_stamp"] = inventory_stamp("pi-worker", directory, runs)
+            # A disappearing, unfinished run has no final receipt. Carry the
+            # gap until its journal returns or a reviewed exclusion retires it.
+            for run, row in (prior_coverage or {}).get("worker_runs", {}).items():
+                if row["status"] != "sealed" and run not in runs:
+                    runs[run] = {"status": "missing-before-seal"}
     if t3 is not None:
         import t3_sessions
         files, revisions, counts, missing = t3_sessions.capture(root / t3, output, previous, root, manifest["revisions"])
@@ -458,14 +592,28 @@ def capture(root: Path, output: Path, rules: dict, previous: dict | None = None,
         manifest["revisions"].update(revisions)
         manifest["coverage"]["t3_v2_rows"] = counts
     if goose:
-        import goose_sessions
+        if __package__:
+            from . import goose_sessions
+        else:
+            import goose_sessions
     for db in sorted(goose):
-        if mac:
+        if sparse:
+            census = {}
+            if mac:
+                report["stores"][db.as_posix()] = census
+            current = report if mac else dict(issues=[], rows={}, rewritten=[])
+            store = None if db == mac_conversations.STANDARD else db.as_posix()
+            files, revisions, folders, count = goose_sessions.incremental(
+                root / db, output, previous, store, census, current, prior_mac or {},
+                coverage, prior_coverage or {}, reserve)
+            if not mac and current["issues"]:
+                raise ValueError("Unresolved Goose attachments")
+        elif mac:
             census = report["stores"][db.as_posix()] = {}
             store = None if db == mac_conversations.STANDARD else db.as_posix()
             files, revisions, folders, count = goose_sessions.capture(
                 root / db, output, Path("goose/sessions"), previous, store=store, census=census,
-                continuity=(report, prior_mac), reserve=reserve)
+                continuity=(report, prior_mac), reserve=reserve, sparse=sparse)
         else:
             files, revisions, folders, count = goose_sessions.capture(root / db, output, db.parent, previous)
         manifest["files"].extend(files)
@@ -485,12 +633,12 @@ def capture(root: Path, output: Path, rules: dict, previous: dict | None = None,
         matchers = session_tree.matchers({}, "native")
         report["unclassified"] = []
         report["streams"] = []
-        report["members"] = sorted(name for name in manifest["revisions"] if name.startswith("goose/sessions/")
+        report["members"] = sorted(name for name in manifest["revisions"] if name.startswith(("goose/sessions/", "claude-prompts/"))
                                    or name.startswith("codex-projection/") and "/streams/" in name)
         report["streams"].extend(name for name in report["members"] if name.endswith(".jsonl"))
         classified = set()
         if sessions:
-            report["members"].extend(sorted(projected["revisions"]))
+            report["members"].extend(sorted(projected["revisions"].keys() - set(report["members"])))
             classified.update(map(str, sessions[1]))
         changed = {entry["path"] for entry in manifest["files"]}
         # An unchanged legacy selector may have never been indexed. Include
@@ -500,6 +648,8 @@ def capture(root: Path, output: Path, rules: dict, previous: dict | None = None,
         # On a busy input capture_group returns the previous digest. It
         # proves neither delivery nor a census, especially during migration.
         # Drop any cached census until a retry actually sends the bytes.
+        if sparse and prompts and history in previous:
+            classified.add(history)
         if history in manifest["deferred"]:
             report["unclassified"].append(history)
         elif history in manifest["revisions"]:
@@ -511,7 +661,7 @@ def capture(root: Path, output: Path, rules: dict, previous: dict | None = None,
                 classified.add(history)
             else:
                 report["unclassified"].append(history)
-        elif history in previous or "claude_history" in prior_mac:
+        elif not sparse and (history in previous or "claude_history" in prior_mac):
             report["unclassified"].append(history)
         for path in sorted(matched):
             name = path.as_posix()
@@ -605,6 +755,8 @@ def capture(root: Path, output: Path, rules: dict, previous: dict | None = None,
             manifest["coverage"]["codex-projection"] = sum(
                 Path(file).name == "projection.jsonl" for file in prior_projection
             )
+    if sparse:
+        session_members.inventory(manifest)
     if sessions:
         coverage["codex_inventory"] = codex_inventory(manifest["revisions"])
     if manifest["deferred"]:
@@ -766,6 +918,12 @@ def verify(root: Path, *, scratch: Path | None = None, reserve=0) -> None:
             raise ValueError("Manifest revision differs from the file digest")
         entries[path] = entry
     coverage = manifest.get("coverage", {})
+    if coverage.get("session_members"):
+        if __package__:
+            from . import session_members
+        else:
+            import session_members
+        session_members.inventory(manifest)
     if "codex_fingerprints" in coverage:
         pins = manifest["revisions"]
         if "codex_inventory" in coverage and codex_inventory(pins) != coverage["codex_inventory"]:
@@ -816,7 +974,7 @@ def verify(root: Path, *, scratch: Path | None = None, reserve=0) -> None:
                 if key.as_posix() not in mac["streams"] or key.as_posix() not in manifest["revisions"]:
                     raise ValueError("Discovered Goose conversation missing from revisions")
                 if key in entries:
-                    if key.as_posix() not in manifest.get("conversation_folders", {}):
+                    if not coverage.get("session_members") and key.as_posix() not in manifest.get("conversation_folders", {}):
                         raise ValueError("Missing Goose folder mapping")
                     with (root / key).open("rb") as stream:
                         if sum(1 for _ in stream) != count:
@@ -897,15 +1055,16 @@ def main() -> int:
     previous = None
     prior_retention = prior_mac = prior_coverage = None
     retry = set()
+    supports_delta = "codex_sessions" in rules or rules.get("session_members") is True
     if args.since is not None:
-        if args.since == Path("-") and "codex_sessions" in rules and sys.stdin.buffer.peek(2)[:2] == b"\x1f\x8b":
+        if args.since == Path("-") and supports_delta and sys.stdin.buffer.peek(2)[:2] == b"\x1f\x8b":
             with gzip.GzipFile(fileobj=sys.stdin.buffer, mode="rb") as stream:
                 checkpoint = json.load(stream)
         else:
             checkpoint = json.load(sys.stdin) if args.since == Path("-") else json.loads(args.since.read_bytes())
         if checkpoint.get("schema") != 1 or not isinstance(checkpoint.get("revisions"), dict):
             raise ValueError("Expected a previous capture manifest with revision digests")
-        delta = checkpoint.pop("accept_session_delta", False) is True and "codex_sessions" in rules
+        delta = checkpoint.pop("accept_session_delta", False) is True and supports_delta
         previous = checkpoint["revisions"]
         retry = set(checkpoint.get("deferred", []))
         prior_coverage = checkpoint.get("coverage", {})
@@ -927,14 +1086,26 @@ def main() -> int:
         manifest = capture(root, output, rules, previous, prior_retention=prior_retention, retry=retry,
                            prior_mac=prior_mac, prior_coverage=prior_coverage)
         require_space(output, reserve)
+        offsets = {}
         if delta:
             import session_delta
+            offsets = session_delta.append_offsets(output, manifest, checkpoint)
             manifest = session_delta.encode(manifest, checkpoint)
+            if offsets:
+                manifest["session_delta"]["log_offsets"] = offsets
             manifest["session_delta"]["read_chars"] = rchar() - start if start is not None else None
         (output / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
         with tarfile.open(fileobj=sys.stdout.buffer, mode="w|") as archive:
             for entry in manifest["files"]:
-                archive.add(output / entry["path"], arcname=entry["path"], recursive=False)
+                name = entry["path"]
+                if name in offsets:
+                    info = archive.gettarinfo(output / name, arcname=name)
+                    info.size -= offsets[name]
+                    with (output / name).open("rb") as src:
+                        src.seek(offsets[name])
+                        archive.addfile(info, src)
+                else:
+                    archive.add(output / name, arcname=name, recursive=False)
             archive.add(output / "manifest.json", arcname="manifest.json", recursive=False)
     return 0
 
@@ -942,6 +1113,6 @@ def main() -> int:
 if __name__ == "__main__":
     try:
         raise SystemExit(main())
-    except (Changed, OSError, ValueError, TypeError, KeyError, sqlite3.Error) as error:
+    except (RuntimeError, OSError, ValueError, TypeError, KeyError, sqlite3.Error) as error:
         print(f"Session file export failed: {type(error).__name__}", file=sys.stderr)
-        raise SystemExit(1) from None
+        raise SystemExit(export_exit(error)) from None

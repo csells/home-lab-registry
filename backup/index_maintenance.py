@@ -2,6 +2,8 @@
 from contextlib import closing, contextmanager
 import ctypes
 import errno
+import fcntl
+import hashlib
 import os
 from pathlib import Path
 import re
@@ -12,7 +14,7 @@ import sys
 import tempfile
 
 from archive_index import FOLDED, published_locations, extra_indexes, index_lock, segments
-from latest_search import finish_fold, path_list, recoll_files, retire_segments, sync_directory
+from latest_search import finish_fold, path_list, physical_locations, recoll_files, retire_segments, sync_directory
 
 
 def trigger(publication):
@@ -79,6 +81,29 @@ def workspace(parent):
         yield path
 
 
+def clone_segment(source, target):
+    """Make a private writable copy of a sealed Glass index when reflinks work."""
+    source = Path(source)
+    files = list(source.iterdir())
+    if not (source / "iamglass").is_file() or not all(
+            not p.is_symlink() and p.is_file() and
+            (p.name in {"iamglass", "flintlock"} or p.suffix == ".glass") for p in files):
+        return False
+    target.mkdir()
+    try:
+        for p in files:
+            if p.name == "flintlock":
+                continue
+            with p.open("rb") as original, (target / p.name).open("xb") as duplicate:
+                fcntl.ioctl(duplicate.fileno(), getattr(fcntl, "FICLONE", 0x40049409), original.fileno())
+    except OSError as exc:
+        if exc.errno not in (errno.EXDEV, errno.ENOTTY, errno.EINVAL, errno.EOPNOTSUPP, errno.ENOSYS):
+            raise
+        shutil.rmtree(target)
+        return False
+    return True
+
+
 def build(conf, scratch, indexes, obsolete, reserve, merge_root):
     settings = (conf / "recoll.conf").read_bytes()
     if re.search(rb"(?im)^\s*(?:\[|(?:dbdir|cachedir)\s*=)", settings):
@@ -98,7 +123,8 @@ def build(conf, scratch, indexes, obsolete, reserve, merge_root):
         with workspace(merge_root) as merge:
             configure(merge)
             interim = merge / "xapiandb"
-            execute(merge, reserve, ["xapian-compact", *indexes, interim])
+            if len(indexes) != 1 or not clone_segment(indexes[0], interim):
+                execute(merge, reserve, ["xapian-compact", *indexes, interim])
             execute(merge, reserve, ["recollindex", "-c", merge, "-e"], path_list(obsolete))
             execute(scratch, reserve, ["xapian-compact", "--no-renumber", interim, candidate])
     else:
@@ -112,7 +138,105 @@ def maintain(work, publication, reserve):
     reason = trigger(publication)
     if not reason:
         return dict(state="idle")
+    if reason == "segment count" and not publication["hidden_base_locations"]:
+        with closing(sqlite3.connect(work / "locations.db", timeout=60)) as db:
+            if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='seed'").fetchone():
+                return merge_smallest(work / "config", db, reserve)
     return consolidate(work, publication, reserve, reason)
+
+
+def install_segment(conf, db, packed, keys, paths):
+    """Commit the replacement before retiring any input. Caller holds the reader lock."""
+    new = hashlib.sha256(path_list(paths)).hexdigest()
+    dest = conf / "segments" / new
+    dest.mkdir()
+    packed.rename(dest / "xapiandb")
+    sync_directory(dest)
+    sync_directory(dest.parent)
+    with db:
+        db.executemany("DELETE FROM search_segments WHERE segment=?", ((k,) for k in keys))
+        db.executemany("INSERT INTO search_segments VALUES(?,?)", ((new, p) for p in paths))
+
+
+def merge_smallest(conf, db, reserve):
+    """Keep the verified seed in batches. Merge small updates without folding the entire archive."""
+    active = segments(db)
+    sizes = dict(db.execute("""
+        WITH members AS (SELECT local,bytes FROM search_files UNION SELECT local,bytes FROM search_versions)
+        SELECT segment,sum(bytes) FROM search_segments JOIN members USING(local) GROUP BY segment"""))
+    if sizes.keys() != active.keys():
+        raise ValueError("Incomplete segment inventory")
+    keys = sorted(sizes, key=lambda k: (sizes[k], k))[:8]
+    # Target one GiB of source per batch. Bound the number of open databases
+    # even if every new receipt is large.
+    if len(keys) < 8 or (len(active) < 112 and sum(sizes[k] for k in keys) > 1024**3):
+        return dict(state="idle")
+    paths = set().union(*(active[k] for k in keys))
+    indexes = [Path(p) for p in extra_indexes(conf, keys)]
+    size = sum(p.stat().st_size for index in indexes for p in index.glob("*.glass"))
+    report = dict(reason="incremental segments", input_bytes=size, required_free_bytes=reserve + size)
+    if shutil.disk_usage(conf).free < reserve + size:
+        return dict(report, state="deferred")
+    with workspace(conf) as scratch:
+        try:
+            packed = build(conf, scratch, indexes, set(), reserve, conf)
+        except OSError as exc:
+            if exc.errno == errno.ENOSPC:
+                return dict(report, state="deferred")
+            raise
+        if recoll_files(scratch) != paths:
+            raise ValueError("Merged postings differ from the selected segments")
+        for file in packed.iterdir():
+            with file.open("rb") as stream:
+                os.fsync(stream.fileno())
+        sync_directory(packed)
+        with index_lock(conf, exclusive=True):
+            install_segment(conf, db, packed, keys, paths)
+    current = segments(db)
+    retire_segments(conf, current)
+    return dict(report, state="completed", remaining_segments=len(current),
+                purged_locations=0, merged_segments=len(keys))
+
+
+def prune_segments(work, db, reserve):
+    """Remove obsolete postings in just the affected batches under the writer lock.
+
+    An interrupted attempt leaves the old pointers valid or an unreferenced
+    batch which cleanup() retires. Nothing reads the surviving transcripts.
+    """
+    conf = work / "config"
+    wanted = published_locations(db)
+    active = segments(db)
+    base = physical_locations(conf)
+    if not wanted or not wanted <= base.union(*active.values()):
+        raise ValueError("Incomplete search checkpoint")
+    for key, paths in [(None, base), *active.items()]:
+        obsolete = paths - wanted
+        if not obsolete:
+            continue
+        keep = paths - obsolete
+        if key is None and not keep:
+            # Leave an empty base replacement to the existing fold protocol.
+            continue
+        if not keep:
+            with db:
+                db.execute("DELETE FROM search_segments WHERE segment=?", (key,))
+            continue
+        source = Path(extra_indexes(conf, [key])[0]) if key else conf / "xapiandb"
+        with workspace(conf) as scratch:
+            packed = build(conf, scratch, [source], obsolete, reserve, conf)
+            if recoll_files(scratch) != keep:
+                raise ValueError("Pruning changed unrelated postings")
+            for file in packed.iterdir():
+                with file.open("rb") as stream:
+                    os.fsync(stream.fileno())
+            sync_directory(packed)
+            with index_lock(conf, exclusive=True):
+                if key is None:
+                    exchange(source, packed)
+                else:
+                    install_segment(conf, db, packed, [key], keep)
+    retire_segments(conf, segments(db))
 
 
 def consolidate(work, publication, reserve, reason):
