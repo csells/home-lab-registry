@@ -93,6 +93,8 @@ def replay(root):
                 resume = json.loads((pending / "replay.json").read_bytes())
             catalog = stack.enter_context(closing(sqlite3.connect(
                 (work / "locations.db").as_uri() + "?mode=ro", uri=True)))
+            if folder == target:
+                fleet.require_legacy_catalog(catalog)
             if (set(json.loads((folder / "policy.json").read_bytes())) != policy
                     or thread_purge.exclusions(catalog) != policy
                     or ((folder == source or resume is None) and thread_purge.indexed_scope(catalog, set()) is None)):

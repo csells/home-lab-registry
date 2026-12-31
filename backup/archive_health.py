@@ -3,7 +3,6 @@ import argparse
 from datetime import datetime, UTC
 import json
 from pathlib import Path
-import shutil
 import sys
 
 from archive_coverage import coverage
@@ -73,8 +72,9 @@ def check(config, *, now=None, scheduled=False):
     report = status(work)
     problems = []
     now = now or datetime.now(UTC)
-    free = shutil.disk_usage(work).free
-    if free < config["minimum_free_bytes"]:
+    space = fleet_inventory.archive_space(config)
+    free = space["free_bytes"]["work"]
+    if space["low"]:
         problems.append("low disk space")
     capture = report["capture"] or {}
     deferred = deferred_inputs(work, capture.get("capture"))
@@ -131,8 +131,8 @@ def check(config, *, now=None, scheduled=False):
         age = (now - observed).total_seconds()
         if not observed <= stamp <= now or age > config[f"max_{name}_age_seconds"]:
             problems.append(f"{name} outside freshness window")
-    return dict(problems=problems, maintenance=maintenance, streams=streams, producer_metrics=producer_metrics,
-                deferred=deferred, free_bytes=free, writer_busy=report["writer_busy"],
+    return dict(problems=problems, marks=session_files.coverage_marks(problems), maintenance=maintenance, streams=streams, producer_metrics=producer_metrics,
+                deferred=deferred, free_bytes=free, space=space, writer_busy=report["writer_busy"],
                 captured_sources=len(sources), unclassified=capture.get("unclassified", {}),
                 capture=capture.get("capture"), index=(report["index"] or {}).get("capture"),
                 backup=report["backup"], verified_restore=report["verified_restore"])

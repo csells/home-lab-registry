@@ -18,10 +18,30 @@ from latest_search import partition_segments
 from local_capture import run
 from restore_local_archive import output_path
 from exporters.archive_alert import delivery_problems, local_problems, notify, save, probe_status
+from exporters.fleet_inventory import archive_space
 from exporters.session_files import coverage_problems, require_space, required_reports
 
 
 class ReadinessTests(unittest.TestCase):
+    def test_monitor_each_archive_volume(self):
+        with TemporaryDirectory() as tmp:
+            work = Path(tmp)
+            (work / "config").mkdir()
+            library = work / "library"
+            library.mkdir()
+            settings = dict(work=tmp, library=str(library), minimum_free_bytes=1)
+            result = archive_space(settings)
+            self.assertEqual(set(result["free_bytes"]), {"work", "index", "library"})
+            self.assertFalse(result["low"])
+            settings["minimum_free_bytes"] = shutil.disk_usage(work).total + 1
+            self.assertEqual(set(archive_space(settings)["low"]), {"work", "index", "library"})
+            settings["minimum_free_bytes"] = 0
+            with self.assertRaises(ValueError):
+                archive_space(settings)
+            (work / "config").rmdir()
+            with self.assertRaises(FileNotFoundError):
+                archive_space(settings | {"minimum_free_bytes": 1})
+
     def test_reclaim_only_abandoned_work_before_reserve_check(self):
         with TemporaryDirectory() as tmp:
             work = Path(tmp).resolve()

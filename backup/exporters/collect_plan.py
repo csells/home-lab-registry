@@ -2,7 +2,7 @@
 """Prepare a complete verified session capture for one Backrest run."""
 
 import argparse
-from contextlib import contextmanager, redirect_stdout
+from contextlib import contextmanager, redirect_stdout, ExitStack
 from datetime import datetime, timezone
 import fcntl
 import gzip
@@ -333,34 +333,94 @@ def check(config: dict, staging: Path, max_age_hours: int) -> None:
     print(f"Verified freshness for {len(config['sources'])} sources ({age:.1f} hours old)")
 
 
+def legacy_export_reason(data):
+    """Older fixed SSH exporters report a single class line and exit 1."""
+    for prefix in (b"Session file export failed: ", b"Historical BB export failed: "):
+        if data.startswith(prefix):
+            for reason, classes in session_files.EXPORT_ERRORS.values():
+                for cls in classes if isinstance(classes, tuple) else (classes,):
+                    if data == prefix + cls.__name__.encode("ascii") + b"\n":
+                        return reason
+            if data == prefix + b"OperationalError\n":
+                return "sqlite"
+    return "unknown"
+
+
 @contextmanager
-def capture_stream(argv, incoming, checkpoint, reserve, name, timeout=3600, *, typed_status=False):
+def capture_stream(argv, incoming, checkpoint, reserve, name, timeout=3600, *, typed_status=False,
+                   witness=None, diagnostic=None):
     """Read directly into the unpublished generation. Bound even a stalled pipe."""
-    with tempfile.TemporaryFile(dir=incoming) as previous, selectors.DefaultSelector() as ready:
+    with tempfile.TemporaryFile(dir=incoming) as previous, selectors.DefaultSelector() as ready, ExitStack() as stack:
         if checkpoint is not None:
             session_files.require_space(incoming, reserve, len(checkpoint))
             previous.write(checkpoint)
             previous.seek(0)
         deadline = time.monotonic() + timeout
+        options = {}
+        if witness is not None:
+            # Local producer only. An SSH command cannot inherit this socket.
+            import socket
+            sender, receiver = socket.socketpair()
+            stack.enter_context(sender)
+            stack.enter_context(receiver)
+            options["pass_fds"] = (sender.fileno(),)
+            argv = [*argv, "--witness-fd", str(sender.fileno())]
         # Never surface the producer command, its diagnostics or private paths.
-        with subprocess.Popen(argv, stdin=previous, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+        # The legacy fallback is only for the relay. Drain both pipes under
+        # the same deadline. Never retain a transcript, even on exceptions.
+        classify = typed_status and diagnostic is not None and witness is None
+        with subprocess.Popen(argv, stdin=previous, stdout=subprocess.PIPE,
+                              stderr=subprocess.PIPE if classify else subprocess.DEVNULL,
                               env=dict(os.environ, SESSION_EXPORT_STATUS="1") if typed_status else None,
-                              start_new_session=True) as process:
+                              start_new_session=True, **options) as process:
             class Reader:
                 total = last_data = 0
+                diagnostic_line = b""
 
                 def read(self, size):
-                    remaining = deadline - time.monotonic()
-                    if remaining <= 0 or not ready.select(remaining):
-                        raise subprocess.TimeoutExpired([name], timeout)
-                    block = process.stdout.read1(size)
-                    if data := block.rstrip(b"\0"):
-                        self.last_data = self.total + len(data)
-                    self.total += len(block)
-                    return block
+                    if size == 0:
+                        return b""
+                    while ready.get_map():
+                        remaining = deadline - time.monotonic()
+                        if remaining <= 0 or not (events := ready.select(remaining)):
+                            raise subprocess.TimeoutExpired([name], timeout)
+                        for key, _ in events:
+                            stream = key.fileobj
+                            if stream is process.stderr:
+                                data = stream.read1(65536)
+                                if not data:
+                                    ready.unregister(stream)
+                                elif self.diagnostic_line is not None:
+                                    self.diagnostic_line = (self.diagnostic_line + data
+                                        if len(self.diagnostic_line) + len(data) <= 96 else None)
+                                continue
+                            block = stream.read1(size)
+                            if not block:
+                                ready.unregister(stream)
+                                continue
+                            if data := block.rstrip(b"\0"):
+                                self.last_data = self.total + len(data)
+                            self.total += len(block)
+                            return block
+                    return b""
 
             try:
+                if witness is not None:
+                    sender.close()
+                    ready.register(receiver, selectors.EVENT_READ)
+                    ready.register(process.stdout, selectors.EVENT_READ)
+                    events = ready.select(max(0, deadline - time.monotonic()))
+                    if not events:
+                        raise subprocess.TimeoutExpired([name], timeout)
+                    if any(event.fileobj is process.stdout for event, _ in events):
+                        raise ValueError("Producer returned data before independent custody")
+                    ready.unregister(receiver)
+                    ready.unregister(process.stdout)
+                    if not witness(receiver):
+                        raise ValueError("Independent custody failed")
                 ready.register(process.stdout, selectors.EVENT_READ)
+                if classify:
+                    ready.register(process.stderr, selectors.EVENT_READ)
                 reader = Reader()
                 try:
                     yield reader
@@ -382,6 +442,8 @@ def capture_stream(argv, incoming, checkpoint, reserve, name, timeout=3600, *, t
                 except subprocess.TimeoutExpired:
                     raise subprocess.TimeoutExpired([name], timeout) from None
                 if status:
+                    if classify and status == 1:
+                        diagnostic["reason"] = legacy_export_reason(reader.diagnostic_line or b"")
                     raise subprocess.CalledProcessError(status, [name])
             finally:
                 if process.poll() is None:
@@ -419,7 +481,8 @@ def verify_delta(manifest, previous, kind):
             raise ValueError("Changed conversation revision lacks a payload")
 
 
-def collect_one(source: dict, incoming: Path, checkpoint: bytes | None, *, reserve=0, objects=None, transport=capture_stream) -> dict:
+def collect_one(source: dict, incoming: Path, checkpoint: bytes | None, *, reserve=0,
+                objects=None, transport=capture_stream, inspect_manifest=None) -> dict:
     name, kind, argv = (source[key] for key in ("id", "kind", "command"))
     if not re.fullmatch(r"[A-Za-z0-9_-]+", name):
         raise ValueError("Invalid configured backup source ID")
@@ -468,7 +531,12 @@ def collect_one(source: dict, incoming: Path, checkpoint: bytes | None, *, reser
     if stream.total % 512 or stream.total < archive.offset + 1024 or stream.last_data > archive.offset:
         raise ValueError("Incomplete or trailing archive data")
     path = destination / "manifest.json"
-    manifest = json.loads(path.read_bytes())
+    transmitted = path.read_bytes()
+    if inspect_manifest is not None:
+        # Inspect the exact wire document before delta reconstruction rewrites it.
+        inspect_manifest(transmitted)
+    manifest = json.loads(transmitted)
+    del transmitted
     skipped = 0
     reused_blocks = 0
     if offers is not None:

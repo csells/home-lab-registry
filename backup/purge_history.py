@@ -446,19 +446,46 @@ class Sizes(dict):
         return super().__getitem__(hashlib.sha256(name.encode()).hexdigest())
 
 
+def hourly_snapshot(snapshot):
+    """Recognize the rehearsal layout even when the writer was interrupted."""
+    tags = {"hourly-originals", "verified-hourly", "incomplete-hourly-quarantine"}
+    return bool(tags.intersection(snapshot.get("tags") or ())) or any(
+        Path(path).name == "hourly" or path.startswith("/hourly/")
+        for path in snapshot.get("paths") or ())
+
+
+def hourly_hold():
+    # A clean successor alone does not erase a retained generation. Never
+    # send digest-named blobs to the legacy filename-based rewriter.
+    return dict(encrypted_history="partial", blocked={"hourly history requires verified removal": 1})
+
+
+def hourly_marker(marker):
+    return marker.get("kind") == "hourly-originals" or marker.get("schema") == 2
+
+
 def layout(command, sid, snapshot, physical, cache, tokens):
     """List each immutable tree once. Tags are part of the snapshot's Restic ID."""
-    with cache.lookup(["layout", sid], tokens) as (value, probe, record):
+    with cache.lookup(["layout-v3", sid], tokens) as (value, probe, record):
         if value is not None:
             return value
         paths = files(command, sid)
         tags = snapshot.get("tags") or []
         info = dict(sizes={hashlib.sha256(path.encode()).hexdigest(): n for path, n in paths.items()})
-        if paths.keys() == {"/archive-verified.json"} and "archive-verified:" + REPO in tags:
+        if any(path.startswith("/hourly/") for path in paths):
+            info.update(hourly=True)
+        elif paths.keys() == {"/archive-verified.json"}:
+            if not 0 < (paths["/archive-verified.json"] or 0) <= 16384:
+                raise ValueError("Invalid capture marker size")
             marker = json.loads(run(command, "dump", sid, "/archive-verified.json"))
-            if not HEX.fullmatch(marker["snapshot"]) or "archive-capture:" + marker["snapshot"] not in tags:
-                raise ValueError("Invalid capture marker")
-            info.update(marker=marker["snapshot"])
+            if hourly_marker(marker):
+                info.update(hourly=True)
+            elif "archive-verified:" + REPO in tags:
+                if not HEX.fullmatch(marker["snapshot"]) or "archive-capture:" + marker["snapshot"] not in tags:
+                    raise ValueError("Invalid capture marker")
+                info.update(marker=marker["snapshot"])
+            else:
+                info.update(foreign=foreign(paths, probe))
         elif paths.keys() == {"/" + search_checkpoint.NAME}:
             generation = next((v[17:] for v in tags if v.startswith("index-generation:")), "")
             if HEX.fullmatch(generation):
@@ -583,12 +610,18 @@ def erase(config, scope, key):
 
 
 def process(config, scope, tokens, locks):
+    # Split repositories never appear in the daily snapshot listing. Until
+    # retirement has its own proof, policy equality cannot clear a removal.
+    if "hourly_history" in config:
+        return hourly_hold()
     command = config["restic_command"]
     physical = Path(config["capture_root"])
     scratch = Path(config["scratch"]).resolve(strict=True)
     policy = Path(config["purge_policy"])
     current = committed(config)
     before = inventory(command)
+    if any(map(hourly_snapshot, before.values())):
+        return hourly_hold()
     if current not in before:
         raise ValueError("Missing committed capture")
     cache = Index(config)
@@ -612,6 +645,8 @@ def process(config, scope, tokens, locks):
     # can be rewritten in this pass, including the incremental checkpoint.
     requested = set(scope["tokens"])
     baseline = layout(command, current, before[current], physical, cache, requested)
+    if baseline.get("hourly"):
+        return hourly_hold()
     delivery = None
     if baseline.get("capture") and capture(current) == TARGET:
         applied = set(json.loads(run(config["receiver"], "status")))
@@ -634,6 +669,8 @@ def process(config, scope, tokens, locks):
 
     for sid, snapshot in before.items():
         info = baseline if sid == current else layout(command, sid, snapshot, physical, cache, requested)
+        if info.get("hourly"):
+            return hourly_hold()
         contents[sid] = Sizes(info["sizes"])
         if "marker" in info:
             markers[sid] = info["marker"]

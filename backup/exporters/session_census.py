@@ -100,6 +100,15 @@ def system_homes():
     roots = {Path("/root")}
     roots.update(Path(u.pw_dir) for u in pwd.getpwall() if 1000 <= u.pw_uid < 65534
                  and u.pw_dir.startswith("/home/"))
+    return dict(_inspect_homes(roots), system_scope=True)
+
+
+def login_home():
+    """Report a single login without claiming coverage of other accounts."""
+    return dict(_inspect_homes({Path.home()}), system_scope=False)
+
+
+def _inspect_homes(roots):
     reports = []
     for root in sorted(roots):
         if root.resolve(strict=True) != root or not root.is_dir():
@@ -110,17 +119,43 @@ def system_homes():
         reports.append(report)
     counts = {k: sum(r[k] for r in reports) for k in
               ("issues", "unmatched", "skipped", "unclassified_claude_sidecars")}
-    return dict(homes=len(roots), profiles=[row for r in reports for row in r["profiles"]], **counts)
+    states = Counter()
+    for report in reports:
+        states.update(report["states"])
+    return dict(homes=len(roots), states=dict(states),
+                home_counts=[len(r["profiles"]) for r in reports],
+                profiles=[row for r in reports for row in r["profiles"]], **counts)
 
 
-def reconcile(registry, reports):
-    """Account for missing machines separately from inspected, empty profiles."""
-    active = {row["id"] for row in registry["services"] if row["spec"]["lifecycle"] == "active"
-              and "machine" in row["spec"]["capabilities"]}
-    if not active or reports.keys() - active:
+def _fleet(registry, policy):
+    if policy is None:
+        return {row["id"]: dict(active=True, status="unknown") for row in registry["services"]
+                if row["spec"]["lifecycle"] == "active" and "machine" in row["spec"]["capabilities"]}
+    if policy.get("all_machines") is not True:
+        raise ValueError("Expected all-machine inventory")
+    if __package__:
+        from .fleet_inventory import registry_inventory
+    else:
+        from fleet_inventory import registry_inventory
+    return registry_inventory(dict(policy, census_bindings=True), registry["services"])
+
+
+def _eligible(row):
+    return row.get("active") is True and row["status"] in ("enrolled", "unknown")
+
+
+def reconcile(registry, reports, *, producer_inventory=None):
+    """Keep configured guests, exclusions and unexamined machines visible."""
+    inventory = _fleet(registry, producer_inventory)
+    eligible = {name for name, row in inventory.items() if _eligible(row)}
+    if not eligible or reports.keys() - eligible:
         raise ValueError("Missing fleet or unexpected producer report")
     result = {}
-    for machine in sorted(active):
+    for machine, row in sorted(inventory.items()):
+        if machine not in eligible:
+            status = row["status"] if row["status"] != "unknown" else "unexamined"
+            result[machine] = dict(status=status, action="review registry binding")
+            continue
         report = reports.get(machine)
         if report is None:
             result[machine] = dict(status="unexamined", action="collect a producer census")
@@ -131,9 +166,22 @@ def reconcile(registry, reports):
         else:
             gaps = (report["issues"] + report["unmatched"] + report["skipped"] +
                     sum(p["status"] not in ("observed", "no-matches") for p in report["profiles"]))
+            action = "review unclassified sources" if gaps else "compare with receipt"
+            if report.get("system_scope") is not True:
+                gaps += 1
+                action = "verify all eligible homes"
+            elif not gaps:
+                if __package__:
+                    from .fleet_inventory import census_measurement
+                else:
+                    from fleet_inventory import census_measurement
+                try:
+                    census_measurement(report)
+                except ValueError:
+                    gaps += 1
+                    action = "verify producer census"
             result[machine] = dict(status="incomplete" if gaps else "inspected", gaps=gaps,
-                                   action="review unclassified sources" if gaps else "compare with receipt",
-                                   profiles=len(report["profiles"]))
+                                   action=action, profiles=len(report["profiles"]))
     return result
 
 
@@ -143,15 +191,22 @@ if __name__ == "__main__":
     parser.add_argument("--config", type=Path)
     parser.add_argument("--registry-client", type=Path)
     parser.add_argument("--machine")
+    parser.add_argument("--producer-inventory", type=Path, help="Hourly producer inventory policy, without routes")
     parser.add_argument("--private", action="store_true", help="Include private profile roots and machine IDs")
     args = parser.parse_args()
     if bool(args.registry_client) != bool(args.machine):
         parser.error("Supply the registered machine with the registry client")
-    source = inspect_home(args.root.resolve(strict=True), json.loads(args.config.read_bytes()) if args.config else {})
+    if args.producer_inventory and not args.registry_client:
+        parser.error("Supply the registry client and machine for inventory reconciliation")
+    policy = json.loads(args.producer_inventory.read_bytes()) if args.producer_inventory else None
     if args.registry_client:
         import sys
         registry = json.loads(subprocess.check_output([sys.executable, args.registry_client, "list"], timeout=60))
-        fleet = reconcile(registry, {args.machine: source})
+        if not _eligible(_fleet(registry, policy).get(args.machine, {})):
+            parser.error("Producer is outside active census scope")
+    source = inspect_home(args.root.resolve(strict=True), json.loads(args.config.read_bytes()) if args.config else {})
+    if args.registry_client:
+        fleet = reconcile(registry, {args.machine: source}, producer_inventory=policy)
         source["machines"] = fleet if args.private else dict(Counter(row["status"] for row in fleet.values()))
     if not args.private:
         for profile in source["profiles"]:

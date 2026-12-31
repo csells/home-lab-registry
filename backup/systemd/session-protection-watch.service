@@ -1,0 +1,20 @@
+[Unit]
+Description=Verify the committed hourly archive backup from an independent machine
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=archive-watcher
+WorkingDirectory=/opt/agent-conversation-archive
+StateDirectory=session-protection-watch
+StateDirectoryMode=0700
+UMask=0077
+EnvironmentFile=/etc/session-fleet-watch/notify.env
+LoadCredential=sender:/etc/session-fleet-watch/alert-credential
+ExecStart=/usr/bin/python3 -E -s -B exporters/archive_alert.py --hourly-protection --config /etc/session-protection-watch/status.json --state /var/lib/session-protection-watch/alert.json --smtp-credential %d/sender --smtp-host ${SMTP_HOST} --recipient ${RECIPIENT}
+TimeoutStartSec=3m
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes

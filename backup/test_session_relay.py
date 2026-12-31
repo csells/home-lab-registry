@@ -14,6 +14,54 @@ import time
 import unittest
 
 
+@unittest.skipUnless(os.environ.get("SSH_CONNECTION"), "requires an SSH producer session")
+class RemoteExportStatus(unittest.TestCase):
+    def test_legacy_error_class_only(self):
+        exporters = Path(__file__).resolve().parent / "exporters"
+        sys.path.insert(0, str(exporters))
+        self.addCleanup(sys.path.pop, 0)
+        import collect_plan
+
+        with tempfile.TemporaryDirectory() as folder:
+            # A fixed command predating status codes returns only exit 1.
+            # Exercise the real exporters without opening producer stores.
+            for script, args, reason in (
+                ("session_files.py", ["--root", folder, "--config", folder + "/absent"], "missing"),
+                ("bb_legacy.py", ["--database", folder + "/absent", "--tar",
+                                  "--session-export", "--since=-"], "invalid_json"),
+            ):
+                for flags in ([], ["-v"]):
+                    command = ["/usr/bin/env", "-u", "SSH_CONNECTION", "-u", "SESSION_EXPORT_STATUS",
+                               sys.executable, "-E", "-s", "-B", *flags, exporters / script, *args]
+                    diagnostic = {}
+                    with self.assertRaises(subprocess.CalledProcessError) as caught:
+                        with collect_plan.capture_stream(command, folder, None, 0, "source", timeout=10,
+                                                         typed_status=True, diagnostic=diagnostic) as reader:
+                            self.assertEqual(reader.read(1), b"")
+                    self.assertEqual(caught.exception.returncode, 1)
+                    self.assertIsNone(caught.exception.stderr)
+                    self.assertEqual(caught.exception.cmd, ["source"])
+                    self.assertEqual(diagnostic, {"reason": "unknown" if flags else reason})
+
+    def test_status_survives_without_collector_environment(self):
+        exporters = Path(__file__).resolve().parent / "exporters"
+        env = os.environ.copy()
+        env.pop("SESSION_EXPORT_STATUS", None)
+        with tempfile.TemporaryDirectory() as folder:
+            # Fail before opening any live store. Empty stdin is a truncated
+            # checkpoint and the private directory contains no source policy.
+            for script, args, status in (
+                ("session_files.py", ["--root", ".", "--config", "absent", "--since", "-"], 43),
+                ("bb_legacy.py", ["--database", "absent", "--tar", "--session-export", "--since=-"], 45),
+                ("session_files.py", ["--root", ".", "--config", "absent"], 1),
+            ):
+                with self.subTest(script=script, status=status):
+                    proc = subprocess.run([sys.executable, "-E", "-s", "-B", exporters / script, *args],
+                                          cwd=folder, env=env, input=b"", capture_output=True, timeout=15)
+                    self.assertEqual(proc.returncode, status)
+                    self.assertEqual(len(proc.stdout), 0)
+
+
 def proof(rows):
     digest = hashlib.sha256()
     count = 0

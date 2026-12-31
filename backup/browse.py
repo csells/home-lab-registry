@@ -20,6 +20,7 @@ TEXT_LIMIT = 512 * 1024
 IMAGE_LIMIT = 8 * 1024 * 1024
 ARCHIVE_LIMIT = 128 * 1024 * 1024
 PAGE = 200
+HOURLY_PREFIX = "session-hourly-"
 ARCHIVES = (".tar", ".tar.gz", ".tgz", ".tar.bz2", ".tar.xz")
 
 
@@ -72,9 +73,16 @@ def page(rows, req):
     return {"entries": rows[offset:offset+PAGE], "total": len(rows)}
 
 
+def browsable(config):
+    """Keep hourly payloads and markers private before commit and after retirement."""
+    repos = config["repos"]
+    private = {r["uri"] for r in repos if r["id"].startswith(HOURLY_PREFIX)}
+    return [r for r in repos if not r["id"].startswith(HOURLY_PREFIX) and r.get("uri") not in private]
+
+
 def roots(config):
     rows = []
-    for repo in config["repos"]:
+    for repo in browsable(config):
         ident = repo["id"]
         plans = [p for p in config["plans"] if p["repo"] == ident]
         for p in plans:
@@ -265,7 +273,7 @@ def browse(req, config):
     op = req["op"]
     if op == "roots":
         return page(roots(config), req)
-    repo = next((r for r in config["repos"] if r["id"] == req.get("repo")), None)
+    repo = next((r for r in browsable(config) if r["id"] == req.get("repo")), None)
     if not repo:
         raise BrowseError("Unknown backup repository.")
     if op == "versions":
@@ -352,7 +360,9 @@ def write_session_member(request, config, dest):
     if not isinstance(sid, str) or not re.fullmatch("[0-9a-f]{64}", sid):
         raise BrowseError("Invalid snapshot.")
     path = absolute(request["path"])
-    repo = next(r for r in config["repos"] if r["id"] == request["repo"])
+    repo = next((r for r in browsable(config) if r["id"] == request["repo"]), None)
+    if repo is None:
+        raise BrowseError("Unknown backup repository.")
     node = next((n for n in nodes(repo, sid, path) if n["path"] == path), None)
     if not node or node["type"] != "file":
         raise BrowseError("Expected a regular archive member.")

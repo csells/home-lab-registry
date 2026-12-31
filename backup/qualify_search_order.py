@@ -9,25 +9,30 @@ import sys
 from urllib.parse import unquote, urlsplit
 
 from archive_coverage import audit
-from archive_index import extra_indexes, indexed, segments
+from archive_index import FOLDED, extra_indexes, indexed, segments
 from browse import PAGE
 
 
-def qualify(work, queries, library=None):
+def qualify(work, queries, library=None, *, history=False):
     from recoll import recoll
 
     database = work / "locations.db"
     config = work / "config"
     paths = defaultdict(list)
     with closing(sqlite3.connect(database.as_uri() + "?mode=ro", uri=True)) as db:
-        engine = recoll.connect(confdir=str(config), extra_dbs=extra_indexes(config, segments(db)))
-        for local, path, pin in db.execute("SELECT local,path,hash FROM search_files ORDER BY path"):
+        keys = () if (config / "xapiandb" / FOLDED).exists() else segments(db)
+        engine = recoll.connect(confdir=str(config), extra_dbs=extra_indexes(config, keys))
+        heads = dict(db.execute("SELECT path,hash FROM search_files"))
+        members = "SELECT local,path,hash FROM search_files"
+        if history:
+            members += " UNION ALL SELECT local,path,hash FROM search_versions"
+        for local, path, pin in db.execute(members + " ORDER BY path,hash"):
             paths[local].append((path, pin))
 
     def page(op, folder, query="", offset=0, provider=None):
         req = dict(op=op, path=folder, query=query, offset=offset)
         if op == "collection-search":
-            req.update(include_providers=True, provider=provider)
+            req.update(include_providers=True, provider=provider, history=history)
         # Match the one-request reader. On Recoll 1.43, consuming the last
         # hit can retain Xapian descriptors even after closing the query.
         return json.loads(subprocess.check_output(
@@ -42,10 +47,17 @@ def qualify(work, queries, library=None):
         query = engine.query()
         if query.execute(term) < 0:
             raise ValueError("Recoll query failed")
-        locations = dict.fromkeys(unquote(urlsplit(doc.url).path) for doc in query)
-        expected = [pair for local in locations for pair in paths[local]]
+        urls = (urlsplit(doc.url) for doc in query)
+        locations = dict.fromkeys(unquote(url.path) for url in urls if url.scheme == "file" and not url.netloc)
+        expected = [pair for local in locations for pair in paths.get(local, ())]
+        if term == "mime:*":
+            # Inventory order is independent of Xapian segment layout. Require
+            # a physical posting even for rows reachable via metadata filters.
+            if not paths.keys() <= locations.keys():
+                raise ValueError("Missing physical posting for a published revision")
+            expected.sort()
         if library and term == "mime:*":
-            report = audit(library, dict(expected))
+            report = audit(library, heads)
             if any(count["missing_or_stale"] for count in report.values()):
                 raise ValueError("Manifest has missing or stale native streams")
             print("Verified native streams against Recoll:", sum(c["required"] for c in report.values()))
@@ -68,7 +80,7 @@ def qualify(work, queries, library=None):
                 raise ValueError("Unexpected results past the last page")
             for provider in counts:
                 subset = [pair for pair in matches if pair[0].split("/")[2] == provider]
-                for offset in {0, PAGE, len(subset)}:
+                for offset in sorted({*range(0, len(subset), PAGE), PAGE, len(subset)}):
                     result = page("collection-search", scope, term, offset, provider)
                     actual = [(entry["path"], entry["pin"]) for entry in result["entries"]]
                     if (result.get("providers") != counts or result["total"] != len(subset)
@@ -86,4 +98,7 @@ if __name__ == "__main__":
         print(json.dumps(indexed(json.load(sys.stdin), work / "locations.db", None, work / "config")))
         sys.exit(0)
     cfg = json.loads(Path(sys.argv[1]).read_bytes())
-    qualify(Path(cfg["work"]), sys.argv[2:], Path(cfg["library"]) if "library" in cfg else None)
+    terms = sys.argv[2:]
+    history = terms[:1] == ["--history"]
+    qualify(Path(cfg["work"]), terms[1:] if history else terms,
+            Path(cfg["library"]) if "library" in cfg else None, history=history)

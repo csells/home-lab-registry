@@ -31,35 +31,46 @@ def checked(row):
     return path.relative_to("/")
 
 
-def inventory():
-    with open("manifest.jsonl", "rb") as manifest:
+def inventory(generation=None):
+    with ((generation or Path.cwd()) / "manifest.jsonl").open("rb") as manifest:
         for line in manifest:
             row = json.loads(line)
             checked(row)
             yield row
 
 
-def emit(request, output):
+def check_header(head):
+    if head.startswith((b"SQLite format 3", b"-----BEGIN ", b"bplist00", b"\x37\x7f\x06\x82",
+                        b"\x37\x7f\x06\x83")):
+        raise ValueError("Unexpected database or credential container")
+
+
+def _emit_member(generation, pin, size, relative, output):
+    file = generation / relative
+    if file.resolve(strict=True) != file or not file.is_file() or file.stat().st_size != size:
+        raise ValueError("Changed publication")
+    with file.open("rb") as stream:
+        head = stream.read(32)
+        check_header(head)
+        output.write((pin + "\n").encode())
+        output.write(head)
+        shutil.copyfileobj(stream, output, 1024 * 1024)
+
+
+def emit(request, output, *, generation=None):
+    generation = Path.cwd() if generation is None else generation
+    if generation.resolve(strict=True) != generation:
+        raise ValueError("Indirect generation")
     wanted = set(request)
     seen = set()
-    for row in inventory():
+    for row in inventory(generation):
         pin, name = row["hash"], row["path"]
         current = name not in seen
         seen.add(name)
         if pin not in wanted:
             continue
         root = Path("agent-sessions") if current else Path("history") / pin
-        file = Path.cwd() / root / checked(row)
-        if file.resolve(strict=True) != file or not file.is_file() or file.stat().st_size != row["bytes"]:
-            raise ValueError("Changed publication")
-        with file.open("rb") as stream:
-            head = stream.read(32)
-            if head.startswith((b"SQLite format 3", b"-----BEGIN ", b"bplist00", b"\x37\x7f\x06\x82",
-                                b"\x37\x7f\x06\x83")):
-                raise ValueError("Unexpected database or credential container")
-            output.write((pin + "\n").encode())
-            output.write(head)
-            shutil.copyfileobj(stream, output, 1024 * 1024)
+        _emit_member(generation, pin, row["bytes"], root / checked(row), output)
         wanted.remove(pin)
         if not wanted:
             return
@@ -67,9 +78,40 @@ def emit(request, output):
         raise ValueError("Requested pins no longer in published generation")
 
 
-def members():
+class Publication:
+    """Resolve the first eligible location per digest once for a pinned transfer."""
+
+    def __init__(self, generation, expected):
+        if generation.resolve(strict=True) != generation:
+            raise ValueError("Indirect generation")
+        self.generation = generation
+        self.locations = {}
+        self.sizes = {}
+        seen = set()
+        digest = hashlib.sha256()
+        with (generation / "manifest.jsonl").open("rb") as stream:
+            for line in stream:
+                digest.update(line)
+                row = json.loads(line)
+                relative = checked(row)
+                pin, size = row["hash"], row["bytes"]
+                if type(size) is not int or self.sizes.setdefault(pin, size) != size:
+                    raise ValueError("Inconsistent member size")
+                if pin not in self.locations:
+                    root = Path("history") / pin if row["path"] in seen else Path("agent-sessions")
+                    self.locations[pin] = root / relative
+                seen.add(row["path"])
+        if not self.sizes or digest.hexdigest() != expected:
+            raise ValueError("Changed publication")
+
+    def emit(self, batch, output):
+        for pin in batch:
+            _emit_member(self.generation, pin, self.sizes[pin], self.locations[pin], output)
+
+
+def members(generation=None):
     sizes = {}
-    for row in inventory():
+    for row in inventory(generation):
         if sizes.setdefault(row["hash"], row["bytes"]) != row["bytes"]:
             raise ValueError("Inconsistent member size")
     if not sizes:

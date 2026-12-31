@@ -12,7 +12,10 @@ import subprocess
 import sys
 import tempfile
 
-import collect_plan
+if __package__:
+    from . import collect_plan
+else:
+    import collect_plan
 import fleet_inventory
 from fleet_inventory import accepted_coverage, fresh, measure_profiles, producer_bindings
 import fleet_wire
@@ -25,11 +28,12 @@ def local_route(source, receiver):
     return dict(source, receiver=[sys.executable, "-E", "-s", "-B", str(script), receiver, source["id"]])
 
 
-def relay(source, scratch, *, diagnostic=None):
+def relay(source, scratch, *, diagnostic=None, witness=None):
     """Forward a delta without a producer-side archive or unverified success marker."""
     name = source["id"]
     if diagnostic is None:
         diagnostic = {}
+    diagnostic.pop("reason", None)
     diagnostic.update(stage="connect", forwarded=0)
     with subprocess.Popen(source["receiver"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                           stderr=subprocess.DEVNULL, start_new_session=True) as receiver:
@@ -40,7 +44,8 @@ def relay(source, scratch, *, diagnostic=None):
             if not request:
                 raise ValueError("Receiver refused the handoff")
             diagnostic.update(stage="export", checkpoint_bytes=len(request))
-            with collect_plan.capture_stream(source["command"], scratch, request, 0, name, typed_status=True) as export:
+            with collect_plan.capture_stream(source["command"], scratch, request, 0, name,
+                                             typed_status=True, witness=witness, diagnostic=diagnostic) as export:
                 while block := export.read(fleet_wire.BLOCK):
                     diagnostic["stage"] = "upload"
                     fleet_wire.send(receiver.stdin, block)
@@ -54,8 +59,8 @@ def relay(source, scratch, *, diagnostic=None):
                 raise ValueError("Receiver failed")
             return result
         except subprocess.CalledProcessError as exc:
-            diagnostic.update(export_exit=exc.returncode,
-                              reason=session_files.EXPORT_ERRORS.get(exc.returncode, ("unknown",))[0])
+            diagnostic["export_exit"] = exc.returncode
+            diagnostic.setdefault("reason", session_files.EXPORT_ERRORS.get(exc.returncode, ("unknown",))[0])
             raise
         finally:
             if receiver.poll() is None:
@@ -77,28 +82,21 @@ def census(policy, inventory):
     """Recheck empty hosts as well. Discovering a store always reopens enrollment."""
     reports = {}
     for machine, row in inventory.items():
-        command = policy["producers"].get(machine, {}).get("census_command")
-        if not command or row["status"] not in ("unknown", "enrolled"):
+        binding = policy["producers"].get(machine, {})
+        command = binding.get("census_command")
+        direct = "direct_census" in binding
+        if (not direct and not command) or row["status"] not in ("unknown", "enrolled"):
             continue
         try:
-            raw = subprocess.check_output(command, stderr=subprocess.DEVNULL, timeout=75)
-            data = json.loads(raw)
-            if data.get("homes", 1) < 1 or data["issues"] or data["unmatched"] or data["skipped"]:
-                raise ValueError("Incomplete census")
-            counts = Counter()
-            stamps = []
-            for item in data["profiles"]:
-                if item["status"] == "observed":
-                    n = item["files"] if "files" in item else item["sessions"]
-                    if type(n) is not int or n <= 0:
-                        raise ValueError("Invalid source count")
-                    counts[item["provider"]] += n
-                    stamps.append(item["inventory_stamp"])
-                elif item["status"] != "no-matches":
-                    raise ValueError("Inaccessible provider")
-            reports[machine] = dict(profiles=counts, stamps=sorted(stamps))
-            if not counts and not row["sources"] and row["status"] == "unknown" and row.get("active") is True:
-                row.update(status="inspected-empty", reason="No matching session sources")
+            if direct:
+                import guest_census
+                if "census_command" in binding:
+                    raise ValueError("Ambiguous census routes")
+                data = guest_census.direct_census(machine, binding["direct_census"])
+            else:
+                raw = subprocess.check_output(command, stderr=subprocess.DEVNULL, timeout=75)
+                data = json.loads(raw)
+            reports[machine] = fleet_inventory.record_census(row, data)
         except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
             row["reason"] = "Recheck read-only census route and permissions"
     return reports
@@ -172,14 +170,30 @@ def collect(config, folder, progress, *, resume=None):
         owner = owners[machine]
         if row["status"] == "enrolled" and (owner not in reports or measured.get(owner) != reports[owner]):
             gaps.append(f"{machine} needs an independent matching profile census")
+    return finish_collection(config, dict(progress, inventory=inventory, census=reports,
+                                          receipts=receipts, failures=failures, gaps=gaps), healthy)
+
+
+def finish_collection(config, report, healthy):
+    """Recheck scope before publishing the result of an otherwise finished round."""
+    inventory, receipts = report["inventory"], report["receipts"]
+    gaps = list(report["gaps"])
+    # A new machine or moved service during a long export invalidates this
+    # round's coverage. Keep the receipts and leave exports to the next timer.
+    if "local_receiver" in config:
+        try:
+            live = fleet_inventory.discover(dict(config["producer_inventory"], census_bindings=True))
+            if fleet_inventory.changed_bindings(inventory, live):
+                gaps.append("Registry producer bindings changed during collection")
+        except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
+            gaps.append("Registry producer bindings could not be rechecked")
     ready = False
     if any(not fresh(r, hourly="local_receiver" in config) for r in receipts.values()):
         gaps.append("Source receipts exceeded the freshness interval")
-    if healthy and not gaps and not failures:
+    if healthy and not gaps and not report["failures"]:
         fleet_inventory.require_fleet(inventory, healthy)
-        ready = True
-    return dict(progress, finished=now(), ready=ready, inventory=inventory, census=reports, receipts=receipts,
-                failures=failures, gaps=gaps)
+        ready = fleet_inventory.whole_fleet_evidence(config, receipts, inventory)
+    return dict(report, finished=now(), ready=ready, gaps=gaps)
 
 
 def save(folder, report):
@@ -195,6 +209,30 @@ def save(folder, report):
         os.close(descriptor)
 
 
+def current_discovery(config, health, before, report):
+    """Bind all hourly checks to the same registry and health observation."""
+    policy = config["producer_inventory"]
+    if "local_receiver" not in config or not policy.get("all_machines"):
+        raise ValueError("Expected an hourly all-machine collector")
+    live = fleet_inventory.discover(dict(policy, census_bindings=True))
+    review = fleet_inventory.discovery_review(config, report, live)
+    if health.read_bytes() != before:
+        raise ValueError("Collection changed during review")
+    return review
+
+
+def check_discovery(config):
+    """Read only the configured registry and one stable hourly health report."""
+    health = Path(config["state"]) / "fleet-health.json"
+    before = health.read_bytes()
+    report = json.loads(before)
+    if report.get("revision") != hashlib.sha256(json.dumps(config, sort_keys=True).encode()).hexdigest():
+        raise ValueError("Controller configuration changed")
+    review = current_discovery(config, health, before, report)
+    print(json.dumps(review))
+    return review["fleet_current"]
+
+
 def run(config, check=False, worker_source=None, reachable=False, resume_failed=False, hourly=False):
     if hourly or "local_receiver" in config:
         fleet_inventory.receiver_work(config)
@@ -202,9 +240,20 @@ def run(config, check=False, worker_source=None, reachable=False, resume_failed=
     revision = hashlib.sha256(json.dumps(config, sort_keys=True).encode()).hexdigest()
     health = folder / "fleet-health.json"
     if check or worker_source is not None or reachable:
-        report = json.loads(health.read_bytes())
+        if "local_receiver" in config:
+            settings = json.loads(Path(config["local_receiver"]).read_bytes())
+            if fleet_inventory.archive_space(settings)["low"]:
+                return False
+        before = health.read_bytes()
+        report = json.loads(before)
         if report.get("revision") != revision or not report.get("finished") or not report.get("receipts"):
             return False
+        if "local_receiver" in config:
+            review = current_discovery(config, health, before, report)
+            if worker_source is None:
+                return review["scoped_current" if reachable else "fleet_current"]
+            if not review["scoped_current"]:
+                return False
         if worker_source is not None:
             from worker_journal import final_proof
             source, = [s for s in config["sources"] if s["id"] == worker_source]
@@ -213,7 +262,9 @@ def run(config, check=False, worker_source=None, reachable=False, resume_failed=
                     and accepted_coverage(config, report))
         if reachable:
             return report.get("reachable_fresh") is True and accepted_coverage(config, report)
-        return report["ready"] and not report.get("gaps") and accepted_coverage(config, report)
+        return (report["ready"] and not report.get("gaps")
+                and fleet_inventory.whole_fleet_evidence(config, report["receipts"], report["inventory"])
+                and accepted_coverage(config, report))
     with (folder / "fleet.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         previous = json.loads(health.read_bytes()) if health.exists() else {}
@@ -228,10 +279,21 @@ def run(config, check=False, worker_source=None, reachable=False, resume_failed=
             progress.update(started=previous["started"], resumed=now(),
                             previous_diagnostics=previous.get("diagnostics", {}))
         else:
+            if "local_receiver" in config:
+                progress["prior_clocks"] = fleet_inventory.prior_clocks(previous, (s["id"] for s in config["sources"]))
             save(folder, progress)
         try:
             report = collect(config, folder, progress, resume=resume)
+            report.pop("prior_clocks", None)
+            if "local_receiver" in config:
+                settings = json.loads(Path(config["local_receiver"]).read_bytes())
+                report["space"] = fleet_inventory.archive_space(settings)
+                if report["space"]["low"]:
+                    report["ready"] = False
+                    report["gaps"].append("Low archive space on " + ", ".join(report["space"]["low"]))
             report["reachable_fresh"] = accepted_coverage(config, report)
+            if "local_receiver" in config and not report["reachable_fresh"]:
+                report["ready"] = False
         except Exception as exc:
             if not resume_failed or "receipts" in progress:
                 save(folder, dict(progress, finished=now(), error=type(exc).__name__, reachable_fresh=False))
@@ -249,6 +311,8 @@ if __name__ == "__main__":
     checks = parser.add_mutually_exclusive_group()
     checks.add_argument("--hourly", action="store_true", help="Pull on the archive VM and enforce the enrolled cohort")
     checks.add_argument("--check", action="store_true")
+    checks.add_argument("--check-discovery", action="store_true",
+                        help="Compare live registry bindings with the last round without collecting")
     checks.add_argument("--check-reachable", action="store_true", help="Recheck only the explicitly accepted cohort")
     checks.add_argument("--check-worker", metavar="SOURCE", help="Compare sealed journals before teardown")
     checks.add_argument("--resume-failed", action="store_true", help="Retry sources with no receipt in a fresh round")
@@ -256,7 +320,10 @@ if __name__ == "__main__":
     os.umask(0o077)
     signal.signal(signal.SIGALRM, expired)
     try:
-        sys.exit(0 if run(json.loads(args.config.read_bytes()), args.check, args.check_worker,
+        config = json.loads(args.config.read_bytes())
+        if args.check_discovery:
+            sys.exit(0 if check_discovery(config) else 1)
+        sys.exit(0 if run(config, args.check, args.check_worker,
                           args.check_reachable, args.resume_failed, args.hourly) else 1)
     except Exception as error:
         sys.exit(f"Fleet collection failed ({type(error).__name__})")

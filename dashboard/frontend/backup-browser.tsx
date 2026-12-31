@@ -11,10 +11,15 @@ const sessionFilters = {
 type SessionField = keyof typeof sessionFilters;
 const fields = Object.keys(sessionFilters) as SessionField[];
 type Location = Partial<Record<SessionField, string>> & { conversations?: string; revisions?: string; pin?: string; history?: string; collection?: string; query?: string; repo?: string; plan?: string; snapshot?: string; path?: string; member?: string; file?: string; chunk?: string };
-type Session = { machine: string; provider: string; id: string; current_fields: Partial<Record<SessionField, string[]>> };
+type SessionMetadata = Partial<Record<SessionField | 'reasoning_effort' | 'created_at' | 'updated_at', string[]>>;
+type Session = {
+  machine: string; provider: string; id: string; current_fields: SessionMetadata;
+  metadata_scope?: 'current' | 'revision'; revision_fields?: SessionMetadata;
+  started_day?: string | null; observed_at?: string;
+};
 type Row = { locations?: Omit<Session, "current_fields">[]; matches?: number; session?: Session; turn_offset?: number; turn_model?: string; turn_effort?: string; pin?: string; name: string; kind: string; repo?: string; plan?: string; id?: string; time?: string; tags?: string[]; root?: string; path?: string; bytes?: number };
 type Coverage = Record<string, { locations: number; with_turn_settings: number }>;
-type Result = { limitations?: { turn_streams?: number; non_text?: number; turn_coverage?: Coverage }; entries?: Row[]; total?: number; kind?: string; text?: string; more?: boolean; bytes?: number; data?: string; mime?: string; message?: string; error?: string };
+type Result = { limitations?: { unknown_start_files?: number; turn_streams?: number; non_text?: number; turn_coverage?: Coverage }; entries?: Row[]; total?: number; kind?: string; text?: string; more?: boolean; bytes?: number; data?: string; mime?: string; message?: string; error?: string };
 
 const archive = 'agent-conversation-archive';
 const collectionRoot = { collection: '1', path: '/' };
@@ -104,21 +109,28 @@ const relationships = {
 } as const;
 
 function SessionLinks({ session, collection, locations }: { session: Session; collection: string; locations?: Row["locations"] }) {
-  const { machine, provider, id, current_fields: metadata } = session;
+  const { machine, provider, id } = session;
+  const historical = session.metadata_scope === 'revision';
+  const values = historical ? session.revision_fields ?? {} : session.current_fields;
+  const metadata = { ...values, effort: values.reasoning_effort ?? values.effort };
   const link = (session_id: string) => href({ collection, path: '/', query: 'mime:*', machine, provider, session_id });
   const related = (Object.keys(relationships) as (keyof typeof relationships)[]).flatMap(field =>
     (metadata[field] ?? []).map(target =>
       <a key={field + ':' + target} href={link(target)} data-relation={field}>{relationships[field]} · {target}</a>));
   return <details className="session-links">
-    <summary>Session details{related.length > 0 && ` · ${related.length} related`}</summary>
+    <summary>{historical ? 'Earlier revision' : 'Session details'}{related.length > 0 && ` · ${related.length} related`}</summary>
     {(locations ?? [session]).map(origin => <a key={JSON.stringify([origin.machine, origin.provider, origin.id])} href={href({
       collection, path: '/', query: 'mime:*', machine: origin.machine, provider: origin.provider, session_id: origin.id,
     })}>{origin.machine} · {origin.provider} · {origin.id}</a>)}
     {locations && locations.length > 1 && <small>{provider === 'goose'
       ? 'Same Goose session ID, current records and retained file versions on each machine.'
       : 'Linked by the provider session ID recorded in BB events.'}</small>}
-    <dl>{fields.filter(field => !(field in relationships) && metadata[field]?.length).map(field =>
-      <div key={field}><dt>Current {sessionFilters[field].toLowerCase()}</dt><dd>{metadata[field]!.join(', ')}</dd></div>)}</dl>
+    <dl>
+      {session.started_day !== undefined && <div><dt>Started</dt><dd>{session.started_day ?? 'Unknown'}</dd></div>}
+      {session.observed_at && <div><dt>Last observed</dt><dd>{session.observed_at}</dd></div>}
+      {fields.filter(field => !(field in relationships) && metadata[field]?.length).map(field =>
+      <div key={field}><dt>{historical ? 'Recorded' : 'Current'} {sessionFilters[field].toLowerCase()}</dt><dd>{metadata[field]!.join(', ')}</dd></div>)}</dl>
+    {historical && !metadata.model?.length && <small>No model recorded for this revision.</small>}
     {related.length > 0 && <nav aria-label="Related sessions">{related}</nav>}
   </details>;
 }
@@ -233,8 +245,10 @@ export function BackupBrowser() {
         <span key={i}>{i > 0 && <span aria-hidden="true"> / </span>}{i + 1 === crumbs.length ? <strong>{label}</strong> : <a href={href(target)}>{label}</a>}</span>)}</div>
       <div role="status" aria-live="polite">{!result && <p className="snapshot-note">Reading backup…</p>}
         {result?.error && <p className="snapshot-note">{result.error} <button className="text-button" onClick={() => setRetry(v => v + 1)}>Retry</button></p>}</div>
-      {result?.limitations && (!!result.limitations.turn_streams || !!result.limitations.non_text || result.limitations.turn_coverage) &&
+      {result?.limitations && (!!result.limitations.unknown_start_files || !!result.limitations.turn_streams || !!result.limitations.non_text || result.limitations.turn_coverage) &&
         <details className="session-limitations"><summary>Archive search coverage</summary>
+          {!!result.limitations.unknown_start_files && <p>{result.limitations.unknown_start_files} indexed file revisions
+            have no known session start date. Date filters omit them.</p>}
           {result.limitations.turn_coverage && <>
             <p>Current session locations with at least one searchable turn that records a model or effort.
               Each machine and application counts separately. Other turns may lack settings.</p>

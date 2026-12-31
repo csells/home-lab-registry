@@ -16,6 +16,13 @@ from archive_index import indexed
 from archive_status import mark_dashboard, status
 
 
+def watch_status(summary):
+    """Only return the clocks and opaque warning marks needed by the watcher."""
+    return {"fleet": {k: summary[k] for k in ("state", "started", "finished", "reachable_fresh", "cohort",
+                                               "hourly_evidence", "failed_sources", "collecting",
+                                               "collecting_count") if k in summary}}
+
+
 def query(work, request, *, fleet_config=None):
     op = request["op"]
     if op == "collection-status":
@@ -43,13 +50,17 @@ if __name__ == "__main__":
         # Keep a separate channel for the operator's generic error message.
         with open(os.devnull, "wb") as sink:
             os.dup2(sink.fileno(), 2)
-        raw = sys.stdin.buffer.readline(16385)
-        if len(raw) > 16384 or len(sys.argv) != 1:
-            raise ValueError("Invalid query")
         config = Path("/etc/agent-conversation-archive/query.json")
         settings = json.loads(config.read_bytes())
         work = Path(settings["work"])
-        print(json.dumps(query(work, json.loads(raw), fleet_config=settings.get("fleet_config"))))
+        if sys.argv[1:] == ["--watch"]:
+            from archive_operator import fleet_status
+            print(json.dumps(watch_status(fleet_status(Path(settings["fleet_config"]), work=work))))
+        else:
+            raw = sys.stdin.buffer.readline(16385)
+            if len(raw) > 16384 or len(sys.argv) != 1:
+                raise ValueError("Invalid query")
+            print(json.dumps(query(work, json.loads(raw), fleet_config=settings.get("fleet_config"))))
     except Exception:
         # Do not disclose private paths, configuration or backend diagnostics.
         os.write(error, b"Archive query failed.\n")

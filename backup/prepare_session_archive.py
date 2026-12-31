@@ -142,7 +142,9 @@ def metadata(work):
         print(json.dumps(dict(heads=len(heads), fields=db.execute("SELECT count(*) FROM session_fields").fetchone()[0])))
 
 
-def prepare(work, workers, max_members=8000):
+def prepare(work, workers, max_members=8000, *, guard=None):
+    if guard is not None:
+        guard()
     work.mkdir(mode=0o700, exist_ok=True)
     conf = work / "config"
     mount = work / "mount"
@@ -163,6 +165,8 @@ def prepare(work, workers, max_members=8000):
     with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
         running = {}
         while batches or running:
+            if guard is not None:
+                guard()
             while batches and len(running) < workers:
                 batch = batches[0]
                 if any(not (Path("objects") / row["hash"]).is_file() for row in batch):
@@ -170,7 +174,11 @@ def prepare(work, workers, max_members=8000):
                 running[pool.submit(segment, work, [dict(row) for row in batch])] = batches.pop(0)
             if not running:
                 raise ValueError("Incomplete seed, retry after transfer")
-            completed, _ = concurrent.futures.wait(running, return_when=concurrent.futures.FIRST_COMPLETED)
+            completed, _ = concurrent.futures.wait(
+                running, timeout=5 if guard is not None else None,
+                return_when=concurrent.futures.FIRST_COMPLETED)
+            if guard is not None:
+                guard()
             for job in completed:
                 key, paths = job.result()
                 ready[key] = paths
@@ -182,9 +190,26 @@ def prepare(work, workers, max_members=8000):
     return ready
 
 
+def verify_exclusions(db, blocked):
+    """Verify the imported origin or the authenticated direct member for each observation."""
+    from thread_purge import excluded, source_token
+
+    for path, original, member, pin in db.execute("""
+            SELECT path,coalesce(original, CASE WHEN EXISTS(
+                SELECT 1 FROM attestations a WHERE a.snapshot=files.snapshot
+                AND a.manifest=files.snapshot AND substr(a.proof,1,9) IN ('sessions:', 'bb-delta:')
+                AND substr(a.proof,10) GLOB '/sessions/?*/'
+                AND instr(member,substr(a.proof,10))=1)
+                THEN member END),member,hash
+            FROM files LEFT JOIN origins USING(snapshot,member)"""):
+        if (not original or source_token(pin) in blocked or excluded(blocked, path, original, pin)
+                or excluded(blocked, path, member, pin)):
+            raise ValueError("Published history conflicts with policy")
+
+
 def import_exclusions(work, policy):
     """Carry forward the controller's denial set without importing case records."""
-    from thread_purge import excluded, exclusions
+    from thread_purge import exclusions
 
     values = json.loads(policy.read_bytes())
     if not isinstance(values, list) or any(not isinstance(t, str) or not archive_index.HEX.fullmatch(t)
@@ -195,16 +220,7 @@ def import_exclusions(work, policy):
         db.execute("BEGIN IMMEDIATE")
         if exclusions(db) - blocked:
             raise ValueError("Exclusion policy would regress")
-        for path, original, member, pin in db.execute("""
-                SELECT path,coalesce(original, CASE WHEN EXISTS(
-                    SELECT 1 FROM attestations a WHERE a.snapshot=files.snapshot
-                    AND a.manifest=files.snapshot AND substr(a.proof,1,9) IN ('sessions:', 'bb-delta:')
-                    AND substr(a.proof,10) GLOB '/sessions/?*/'
-                    AND instr(member,substr(a.proof,10))=1)
-                    THEN member END),member,hash
-                FROM files LEFT JOIN origins USING(snapshot,member)"""):
-            if not original or excluded(blocked, path, original, pin) or excluded(blocked, path, member, pin):
-                raise ValueError("Published history conflicts with policy")
+        verify_exclusions(db, blocked)
         db.execute("CREATE TABLE IF NOT EXISTS thread_exclusions(token TEXT PRIMARY KEY)")
         db.executemany("INSERT OR IGNORE INTO thread_exclusions VALUES(?)", ((v,) for v in blocked))
 

@@ -174,6 +174,30 @@ and its numeric device and inode pair as value. On macOS use
 Use the underlying store once for aliases. The template cannot certify a
 healthy scan with an empty enrollment. A database restore, inode change,
 path move or retirement needs explicit reconciliation against retained history.
+An observed root remains in `unreviewed_roots` until it appears in the
+independent enrollment. Prior observations still detect disappearances.
+They cannot approve a newly discovered profile or a different store inode.
+The exporter skips a store whose identity differs from its pin and
+reports the change even if a prior issue at that path was reviewed.
+A further change during export stops the round.
+
+On an unswapped disposable Linux guest, run
+[qualify_profile_replay.py](qualify_profile_replay.py) with a staging root
+containing `work/locations.db` and `objects/`. Run as an unprivileged user.
+The default check uses two retained Claude Code revisions of one profile. It
+withdraws access on a temporary copy, verifies the warning and rejects
+the changed suffix without its base. It then restores the complete file
+and checks that an idle retry sends no files. Use `--agent codex` to
+exercise both log suffixes and projected ranges, or `--agent pi` for Pi.
+If Pi has only repeated observations of an identical file, the check
+reports `append_verified=false` and tests access loss and idle retry only.
+
+For a guarded restore, call `exercise_omissions(root, library, guard)` on
+the disposable guest. It checks two retained revision pairs, takes the
+profile copies offline in turn and watches a private mailbox. Bringing an
+unreviewed profile back leaves its discovery warning open. Losing it
+again triggers another warning. The same check exercises launcher aliases,
+a moved profile and a linked session directory without following the link.
 
 For BB, independently inventory the complete thread ID set and distinct
 provider IDs in read-only SQLite. Set `require_thread_census` to true on the
@@ -247,6 +271,122 @@ Each warning carries a mark, such as `#1a2b3c4d5e6f`, for every item behind it.
 The monitor compares marks, so a new gap sends a new alert while an older one is
 still open. Marks are digests and reveal no private path. Look the item up in
 the private report.
+
+For hourly coverage, install the receiver, operator and probe together.
+Use `archive_alert.py --hourly` on a separate watcher with a dedicated
+state path. In its private config set `archive_status_command` to an argv
+array that runs the authenticated archive operator's read-only `status`.
+Set `expected_cohort` alongside that array using the independently reviewed
+source IDs from the hourly policy. With the archive code on the module path,
+compute it using `fleet_inventory.watch_cohort(fleet_inventory.watch_tag(s["id"]) for s in policy["sources"])`
+from `exporters.fleet_inventory`. Use the same IDs as the receiver. Do not
+learn the expected value from a status response. A missing or mismatched
+value fails the check without replacing the last accepted round or clearing
+open incidents. Update the watcher configuration when the approved source
+set changes. This check covers source IDs. Member and machine omissions
+within a source still depend on coverage evidence.
+
+The watcher compares the original observation and search times to its own
+clock. The operator sends a digest of the configured source set and a
+tag for each receipt, along with counts of clocks and distinct warning
+marks. The watcher requires each configured source exactly once, including
+during collection. A completed failure can name missing sources by opaque
+tag. The received and missing tags together must match the pinned cohort
+before a partial round can add member warnings. It cannot clear warnings
+or count as a successful collection. Missing counts, truncated lists,
+duplicate marks, more than 512 marks on one source or an unavailable
+endpoint fail the probe. A truncated warning list or inconsistent source
+tags leave the checkpoint unchanged, even on a failed collection. The
+watcher can then accept the complete report for that same attempt once.
+If every receipt is missing, a complete set of missing source tags can
+still raise source incidents. It cannot establish any member coverage.
+The watcher keeps open warnings through failed and stale checks. Older
+reports without counts cannot clear them. The next scheduled round supplies
+the new receipt fields. Never manufacture them from earlier green status.
+A departed producer member can remain searchable and still raise a source
+warning. A fresh search receipt cannot verify offsite protection.
+
+The independent watcher uses `systemd/session-fleet-watch.service` and
+`systemd/session-fleet-watch.timer`. Run it on a machine outside the
+archive VM as `archive-watcher` with a status-only SSH route, pinned host
+keys and no access to archive content. Restrict the watcher key to a
+fixed command running `/usr/bin/python3 -I -B /opt/agent-conversation-archive/archive_query.py --watch`
+as the archive writer with no forwarding, terminal or command substitution.
+This entry point ignores stdin and omits the inventory and source names.
+Put its private SSH command array in
+`/etc/session-fleet-watch/status.json` under `archive_status_command`,
+`SMTP_HOST` and `RECIPIENT` in the adjacent `notify.env`, and the
+registered sender JSON in `alert-credential`. Keep these outside home
+directories. Each five-minute check reads status only. A partial round
+gets up to 15 minutes while the writer holds the lock and the previous
+complete observations remain fresh. This leaves open incidents unchanged.
+A released lock, failed source or expired receipt ends that grace period.
+The status command must include the expected number of prior source clocks
+during collection. The watcher rejects a partial list and any progress
+report that predates a completion it has already seen.
+
+For a private two-guest rehearsal, use [qualify_session_watch.py](qualify_session_watch.py).
+Bind a disposable, restricted SSH key to `serve REVIEW` on the first guest.
+Use only a filtered completed-round review with its corresponding member
+evidence. The forced command accepts only `session-fleet-watch`. On the
+second guest, run `probe` as the dedicated watcher account with a private
+runtime directory preserved between timer invocations. Supply systemd
+credentials `reader` (new staging key), `known` (pinned host key), and
+`route` (JSON containing host, port, user, timeout and expected_cohort).
+Check the private mailbox and the aggregate `checks` log before, during
+and after withdrawing the staging key. A restart must preserve known
+warnings. This rehearsal sends no SMTP mail and cannot establish live
+collection cadence. Retire the listener, timer, identities and runtime
+directory after saving the aggregate evidence.
+
+Keep the watcher's `.last-fleet` file beside its alert state across restarts.
+It records the last successful completion and the completion time and
+digest of the most recent round, including a completed collection failure.
+The receiver must have received and indexed each item within the reported
+round. A resumed collection retains its original start. Successful rounds
+cannot overlap, even across a failed attempt. Two consecutive reports
+can both fall inside the 75-minute freshness window. An older completion
+or changed evidence for the same completion fails the probe and leaves
+existing warnings open. An identical report still ages from its original
+source observations. This checkpoint contains no session names or text.
+
+A completed round also identifies failed or missing sources with opaque
+marks, even when an exporter returned no bytes. A new omission triggers a
+coverage warning while a general failure is open. Repeated observations
+stay quiet. Only a verified subsequent round can clear the failure.
+
+### Watch the encrypted hourly backup separately
+
+Use [session-protection-watch.service](systemd/session-protection-watch.service)
+and [its timer](systemd/session-protection-watch.timer) on the independent
+watcher. These checks have their own incident state and reuse the registered
+notification settings. They never start a backup or delivery. Before
+enabling them, verify the private controller route and the actual interval
+between scheduled backups. The timer checks every five minutes.
+
+In `/etc/session-protection-watch/status.json`, set
+`hourly_protection_command` to the argv array for a pinned SSH route
+restricted to the installed controller's `hourly_inventory.py --watch`.
+Give the watcher no repository credentials. Set `max_age_seconds` to the
+permitted age of the oldest protected source receipt, including time for
+the scheduled copy to complete. Keep the identity and host key file
+outside home directories. The watcher needs read access to them.
+
+The controller compares both repository listings with its committed
+ledger and checks the latest encrypted marker, capture digest and
+current exclusions. Version 3 markers record the source clocks from
+verified readback. Older markers remain readable for recovery but cannot
+prove current coverage. The watcher requires both BB and native clocks
+and rejects a rollback. A replay ages from the older source clock.
+An idle receipt can advance that clock while the search publication
+stays unchanged. The marker upload time never refreshes it.
+
+While the controller holds its writer lock, a partial observation can
+defer a new alert only while the previous confirmed clocks remain fresh.
+It cannot clear an existing incident. A missing controller, unconfigured
+pair or incomplete response leaves protection unverified. A successful
+check confirms the committed references and receipt age. A separate
+isolated restore is required to verify recoverability.
 
 Inspect the private manifest's `coverage`, `deferred` and `missing_attachments` alongside the
 receiver's `unclassified` counts. Raw-only inputs can include databases and
@@ -501,7 +641,7 @@ Install [turn_index.py](turn_index.py) with the writer. Both reader and writer
 need SQLite with FTS5 and support for contentless delete, tested on 3.46.1.
 Turn searches support words, quoted phrases, AND and `mime:*`. They return
 matching response items with offsets relative to the pinned range. A phrase
-must occur in one item. Session filters use current thread metadata. Turn
+must occur in one item. Session filters use current thread metadata for current files and recorded revision metadata for earlier files. Turn
 filters use only observed context from the same turn and stream. Use history
 search separately for prior file pins. A full text hit can still be available
 when no native turn context exists.
@@ -541,6 +681,15 @@ Run [the census](exporters/session_census.py) on the enrolled producer with
 report omits paths and machine IDs. Keep `--private` output in protected
 storage. A missing report leaves the machine unexamined. The census
 checks known layouts. It cannot discover an arbitrary custom installation.
+The default registry comparison covers active machine records. For the
+hourly scope, supply `--producer-inventory` with a private projection of
+the sender's `producer_inventory` containing `all_machines`, capability
+lists and producer bindings. Keep source IDs, staging flags and exclusion
+reasons. Omit commands, routes and credentials. This includes configured
+guests and services without a machine capability. The comparison refuses
+reports for excluded or missing producers. A single home check can find
+sessions, but leaves machine coverage incomplete. Only a validated system
+census can report the machine inspected.
 
 Use a fresh scope. Set `session_members` to true in the native selector
 configuration and use the incremental collector with `session_delta`.
@@ -618,9 +767,93 @@ turn context. Text must match the same response item. The returned offset
 locates it in the pinned rollout range. Use `--history` for file-level searches including
 retained export revisions. Open results by their exact pin. The local operator
 includes machine, provider folder, ID, start day and known `current_fields`
-in each result's `session` object. These fields describe the current session
-even when the matching text is historical. Turn filters require the current
+in each result's `session` object. With the [revision index](revision_fields.py),
+`metadata_scope` identifies which fields matched. Earlier pins match
+`revision_fields` from the same publication and version directory. The
+`observed_at` time is the last observation of those bytes. A missing field
+on an earlier pin stays unknown, even if the current session supplies it.
+Date filters omit undated revisions. For searches returning metadata,
+`limitations.before_date_filter` reports `matching_revisions` and
+`undated_revisions` after the other filters, including provider and
+text. These counts use distinct path and pin pairs before grouping
+or paging, even when a file has multiple matching turns. The older
+`unknown_start_files` count covers the whole index. Turn filters require the current
 index and return settings for the matching event separately.
+
+Include the revision module with the writer. A normal publication upgrades
+an older index in the catalog transaction. Plan room and time for the first
+pass over retained native streams. The publisher caches parsed settings
+by source and digest. For native streams it also binds the observation
+and ownership evidence. A Pi bridge needs an explicit alias before its
+native session header can supply a start day. Changing a mapping retires
+its dependent links.
+Run [the comparison](qualify_revision_fields.py) with `WORK LIBRARY` against
+a private installation. Pass `--revisions` after those paths to
+[the browser check](qualify_archive_browser.py) to compare the operator
+results with the dashboard and inspect the details of older hits.
+Use `--streams` on a private index with retained Pi, Claude Code and Codex
+streams to compare text, model and date matches with the event records.
+The session model filter includes each model observed in a verified
+native Codex rollout. Use turn filters to bind settings to one response.
+Use `--providers` on the smaller provider subset to check T3 model and
+project filters, VS Code Chat dates, Gas City provider fields, Spork
+and worker-recorder results. Each mode runs the browser locally and
+returns aggregate counts. T3 model selection describes the thread.
+It cannot establish which model answered a specific turn.
+
+Run `qualify_revision_fields.qualify_policy(work, policy)` against the
+private review index with an independently verified denial set. It checks
+the imported origins, direct receipt paths, superseded shared sources and
+references from the revision metadata. Check encrypted history separately.
+
+#### Rehearse a metadata backfill with limited space
+
+Use [the private backfill check](qualify_revision_backfill.py) on an
+unswapped disposable guest. Under a continuous independent policy grant,
+reconstruct the admitted published catalog in an in-memory SQLite
+connection. Commit the reconstruction and set `row_factory` to `sqlite3.Row`.
+Call `review(db, sizes, caches, scratch, guard, fetch, progress)` with the
+reconstructed object sizes, private object directories, an empty private
+tmpfs directory and the grant check. The operator's read-only
+`fetch(digest, size)` must check current exclusions and membership against
+the same admitted observations and yield blocks of at most one MiB.
+Send only aggregate counts to `progress`. Discard the connection and
+scratch directory on exit, including on a failed check.
+
+The check uses the publication rules for file selection, metadata and
+revision links. For each stream path, it reads the longest needed revision
+first. At each earlier length it compares the running SHA-256 digest with
+the retained pin before parsing that prefix. A different prefix needs a
+separate read. Parsed settings carry forward only across complete JSONL
+records with the same path and ownership evidence. A second publication
+must need no inputs and make no row changes. This checks metadata
+reconstruction only. Validate full-text postings and offsite recovery
+separately.
+
+#### Check an incremental search update
+
+Use [the private delta check](qualify_revision_delta.py) with the same
+in-memory catalog, grant and member reader. Run it in a dedicated process
+on an unswapped guest with private scratch under `/dev/shm`. Call
+`review(db, sizes, count, guard, fetch, progress)` with the number of
+publications in the last independently identified update. The check
+requires an additive update with existing heads and retained revisions
+for each affected provider. It includes displaced heads, companion
+metadata and the preceding ranges of changed Codex streams. It rejects
+a subset if it changes which of those revisions are current.
+
+The check builds a temporary index for each affected provider, rolls back
+an interrupted catalog append, applies the update and retries it. It
+compares the visible timestamps with the admitted observations and checks
+physical postings, current and historical text results, metadata filters
+and catalog writes on retry. If the common search words miss a member,
+the check tries up to four complete words from its first MiB. These
+queries stay inside the guest. Keep tracing disabled and record only
+counts. A member without a usable match fails the check.
+Call `reobserve(db, sizes, guard, fetch, progress)`
+to check that a newer observation of identical metadata advances the
+search date without adding postings. These checks do not exercise an
+offsite restore or certify the rest of the full-text index.
 
 Use `--conversations` or **One result per conversation** to group results
 before paging. Each hit includes the best matching pin, match count and
@@ -964,7 +1197,7 @@ path to `--script`. The review service requires the browser bundle at startup.
 
 The dashboard **Backups** tab lists the plans in the controller’s current Backrest configuration. A repository with multiple plans has an additional folder for snapshots without a matching plan tag. A repository with one plan shows all its snapshots together, including manual backfills. Open a timestamp to browse the files captured in that snapshot. Incremental conversation captures contain the files emitted on that run. Earlier files remain in earlier snapshots.
 
-The dashboard authenticates the browser and sends one bounded JSON request to a fixed helper per navigation. On the controller, [browse.py](browse.py) reads Backrest’s local configuration and uses restic to list or dump immutable snapshots. After dashboard sign-in, the controller opens the selected repository using the credential already configured for scheduled Backrest jobs. The browser requests plans, snapshots and file contents. Repository credentials stay on the controller. Serve this tab through the dashboard’s existing Google SSO and trusted proxy handoff. A reader can see backed-up configuration and conversation content from every configured repository.
+The dashboard authenticates the browser and sends one bounded JSON request to a fixed helper per navigation. On the controller, [browse.py](browse.py) reads Backrest’s local configuration and uses restic to list or dump immutable snapshots. After dashboard sign-in, the controller opens the selected repository using the credential already configured for scheduled Backrest jobs. The browser requests plans, snapshots and file contents. Repository credentials stay on the controller. Serve this tab through the dashboard’s existing Google SSO and trusted proxy handoff. A reader can see backed-up configuration and conversation content from general repositories. Reserve Backrest IDs beginning with `session-hourly-` for private hourly recovery. The helper omits those repositories and exact URI aliases from listings and refuses direct snapshot requests for them. Keep the reserved IDs through retirement. This restriction applies to the helper only. Restrict access to Backrest and controller credentials separately.
 
 Install the helper on the controller with access to its private Backrest config and repository transport. Configure the dashboard’s private `backup-browser-command.json` with an argument array for a pinned SSH invocation. Give its dedicated key a forced command such as `/usr/bin/python3 /opt/backup-browser/browse.py`, with forwarding, shell and PTY disabled. Keep repository passwords and cloud credentials on the controller. Deploy the helper and dashboard changes together. With no helper configured, the existing backup health cards remain available.
 
@@ -1211,8 +1444,10 @@ primary provider streams and falls back to a surviving projection, rendered tran
 necessary. Inventory and folder browsing include all retained files. Follow
 the returned `file` with ordinary tools in `exec`. Keep the logical path
 and SHA-256 pin for citations or exact reads across updates. Search
-preserves Recoll's order, including across pages. Aliases sharing a posting
-are ordered by path. Directory listings keep their alphabetical order.
+preserves Recoll's relevance order across pages for text queries. Aliases
+sharing a posting are ordered by path and pin. The `mime:*` inventory uses
+path and pin order independently of the physical segment layout. Directory
+listings keep their alphabetical order.
 
 Local search includes a `providers` map of matching file counts across
 the entire requested path before paging. Use `search QUERY --provider NAME`
@@ -1230,7 +1465,10 @@ or locked. Compare the proposed paths and pins with `search_files`. Apply the ne
 This reuses unchanged postings and prunes excluded locations. Allow time
 for deletion on a large index. Compare search totals only for identical
 selection rules. Verify with `python3 qualify_search_order.py CONFIG TERM1 TERM2`
-using real terms with multiple pages and non-alphabetical results. Run
+using real terms with multiple pages and non-alphabetical results. Add
+`--history` immediately after `CONFIG` to include retained revisions.
+Include `'mime:*'` alongside a ranked query to check physical posting
+coverage and stable inventory order. Run
 `python3 backup/qualify_archive_client.py` on the operator Mac afterwards.
 
 Keep this tree on a private Linux filesystem with hard links and Python 3.11
@@ -1622,6 +1860,53 @@ saved generation by restoring it without the legacy manifest. Do not
 enroll a disposable guest for backup or schedule another collection job
 on a Drive-backed receiver.
 
+#### Check what Drive can recover
+
+Use [drive_inventory.py](drive_inventory.py) for a read-only comparison
+before a recovery drill. Use the registered controller and reader routes
+and a disposable private verifier. Set `umask 077` and enable pipe failure
+propagation. The two inventories contain private digests. Keep them in
+restricted temporary storage outside the repository.
+
+1. On the controller, run `python3 -B drive_inventory.py controller`.
+   Stream stdout into the verifier's private `drive` file. The controller
+   checks each encrypted marker, capture and source manifest and checks
+   the snapshot list again before writing the completion record.
+2. On the indexed reader, run
+   `python3 -B drive_inventory.py reader WORK LIBRARY` with the configured
+   archive paths. Stream stdout into the verifier's private `reader` file.
+   A busy writer or pending publication blocks this read.
+3. On the verifier run
+   `python3 -B drive_inventory.py compare PRIVATE/reader PRIVATE/drive`.
+   Run `DRIVE_INVENTORY_REVIEW=PRIVATE python3 -B -m unittest test_drive_inventory`
+   to exercise the rejection checks on these same inputs.
+
+The comparison counts distinct whole-file hashes and sizes declared in
+the verified daily increments. A newer file can contain an older revision
+as a prefix. Unmatched hashes alone cannot establish lost text. Matching
+hashes also leave the actual bytes, original handoffs, authorization,
+exclusions and searchable metadata to verify. An hourly reference counts
+only a marker and its matching capture descriptor. The comparison never
+certifies a restore.
+
+Use [qualify_drive_sample.py](qualify_drive_sample.py) for a separate
+daily recovery check. On the controller run
+`python3 -B qualify_drive_sample.py --policy POLICY` with the current
+controller exclusion file. Pipe stdout directly through the authenticated
+private channel into `python3 -B qualify_drive_sample.py --scratch PRIVATE`
+on the isolated verifier. **The stream contains session content.** Never
+tee, log or persist it. Keep credentials on the controller. Run the
+receiver unprivileged with a loopback-only network namespace, private
+temporary storage on tmpfs, swap and core dumps off, and the deployed
+Recoll and Xapian dependencies. Require successful exits on both ends.
+The drill verifies a bounded BB and native sample from the latest verified
+daily increment, builds a fresh index and tests positive and negative
+queries. Check the returned provider list. It does not cover providers
+absent from the sample. For a historical drill add `--capture-time STAMP`
+on the controller, using the exact timestamp of a daily payload in the
+private inventory. Discard the temporary inventories after saving
+aggregate results.
+
 #### Hourly session collection on the indexed archive VM
 
 Start with a verified [session library](prepare_session_archive.py) and its
@@ -1634,10 +1919,44 @@ review routes, accounts and checkpoints separate.
    `timeout_seconds`. Use the [inventory policy](exporters/fleet_inventory.py)
    with `all_machines` enabled. The registry list and census commands are
    argument arrays. Enroll each source exactly once. Give each producer a
-   `census_command` that combines [observations](exporters/session_census.py)
+   `census_command` or the direct Linux route below. Each census combines
+   [observations](exporters/session_census.py)
    from every eligible home and reports failures. A colocated service can
    set `census_owner` to another enrolled record on the same registry host.
    Record explicit exclusions and recheck empty homes every cycle.
+
+   For an enrolled Linux machine, install [guest_census.py](exporters/guest_census.py),
+   `session_census.py`, `mac_conversations.py`, `session_tree.py` and
+   `session_files.py` together in a root-owned directory outside user homes.
+   Bind a dedicated key to the controller address with `restrict`, `from=`
+   and a forced command. Limit sudo to that exact command with the machine's
+   fixed registry ID, for example
+   `sudo -n /usr/bin/python3 -I -B /opt/session-reader/guest_census.py --serve MACHINE_ID`.
+   Verify the host key independently and pin it under the registry ID.
+   In that producer's private binding, set only `direct_census` for the census
+   route, with `address` (numeric IP), `user`, `identity` and `known_hosts`
+   (both file paths absolute). Install `guest_census.py` beside the sender.
+   Verify the returned ID and home count from the archive VM. Install the
+   census reader and sender together. Each direct poll sends a fresh
+   32-character hexadecimal request ID on standard input to the fixed
+   command. End input after the ID. The reader runs the inspection and
+   returns that ID with the result. A cached reply or a missing ID fails
+   the check, even when the last inspection found no sessions. This binds
+   a response to a poll. It cannot establish the origin of the sessions.
+   Each census includes `states`, the
+   producer's totals by profile status, summed across the inspected homes.
+   An empty profile list needs explicit empty totals. Missing or contradictory
+   totals leave coverage unverified. On Linux, `home_counts` gives the
+   number of consecutive profile rows for each inspected home, including
+   zero for empty homes. Multi-home reports require these counts. This lets
+   the receiver reject repeated stamps within each home without learning
+   account names. Home-relative paths can legitimately repeat across
+   accounts. Only the Linux system reader sets `system_scope` to true.
+   A report limited to one login can identify sessions that need enrollment.
+   It cannot establish that a machine is empty. The controller records
+   `inspected_homes` only after validating a system report with explicit
+   per-home counts. Older empty reports lack that evidence and require a
+   fresh census for whole-fleet readiness. This route supplies inventory only.
 2. Install the controller on the indexed VM as `archive-writer`. Use the
    private file `/etc/agent-conversation-archive/fleet.json`. Set
    `local_receiver` to the absolute path of the receiver JSON for this
@@ -1645,6 +1964,9 @@ review routes, accounts and checkpoints separate.
    stay with the archive. Keep the same source IDs and binding fields
    (`machine`, `kind`, `scope`) to retain checkpoints. Changing selectors
    requires a fresh binding. Omit per-source `receiver` commands.
+   Health checks compare the reserve separately against free space at
+   `work`, `library` and `work/config`. A low reading on any volume
+   invalidates scoped health even between scheduled runs.
 3. On the VM, give the registry client its own read-only access. Run the
    registry list there each round, independently of any workstation. Provide
    a pinned census route per eligible machine and export routes per enrolled
@@ -1679,6 +2001,30 @@ review routes, accounts and checkpoints separate.
    `--check`. The latter fails for any gap. A receipt may be at most
    75 minutes old, with at most 15 minutes from observation to search.
    Failed, incomplete and stale rounds cannot certify coverage.
+   The saved inventory must account for every configured producer,
+   including machines whose last census found no sessions. A partial
+   inventory and matching partial census cannot establish coverage.
+
+   Use `python3 -B exporters/fleet_sender.py CONFIG --check-discovery`
+   to compare the last completed round with the live registry. This
+   reads the health report and registry only. It prints counts, including
+   distinct census owners, configured direct routes and unverified empty
+   machines. A configured route still needs a successful census.
+   `scoped_current` allows declared gaps. Only `fleet_current` returns
+   exit code zero. A new or missing record, host move, lifecycle change
+   affecting eligibility or changed source binding invalidates coverage.
+   Unrelated revision changes do not. The hourly controller's `--check`,
+   `--check-reachable` and `--check-worker` require the same live comparison.
+   If the registry read fails or the health report changes during the read,
+   a check cannot certify coverage. The hourly collector also rechecks
+   membership before finishing. If that read fails or scope changes, keep
+   the receipts and let the next scheduled round collect again.
+
+   For a failed exporter, check the stage, byte count, exit code and
+   reason in private controller diagnostics. Some earlier SSH exporters
+   return exit code 1. The relay recognizes a single exact error class
+   line from those exporters and discards all other diagnostics. It
+   never stores stderr. The reason is a troubleshooting hint only.
 
    In the isolated VM, run the [hourly checks](test_hourly_collection.py)
    from the installed backup directory as the writer after a completed round.
@@ -1724,8 +2070,27 @@ schedules together. Check encrypted off-host protection separately.
 Keep explicit `accepted_gaps` in the private sender policy. A fresh
 `reachable_fresh` result covers only enrolled producers with matching
 independent censuses. Any unknown beyond that named set, source failure
-or late receipt fails the check. Whole-fleet `ready` stays false while
-any gap remains. Use `--check-reachable` to recompute the scoped check
+or late receipt fails the check. Each inspected empty host needs a fresh
+empty census. A configured host missing from both reports fails the check.
+For a completed round with fresh receipts the watcher tracks each failed
+census separately. A new machine gap triggers a warning even while other
+warnings remain open. The watcher receives opaque identifiers and the
+email contains no machine names or identifiers.
+If an accepted gap reports sessions, review its enrollment before counting
+the reachable cohort as covered. Whole-fleet `ready` stays false while
+any gap remains. Hourly readiness also requires a fresh census and an
+explicit empty warning list from every sender. A missing or truncated
+list cannot establish coverage. A file retained in the index can still
+carry a warning about its disappearance from the producer.
+For completed hourly rounds, the operator's collection status includes
+`fleet.coverage`. Count configured sources separately from enrolled registry
+records and distinct census owners. Two sources can share one host.
+`fresh_receipts` measures age, while `matched_sources` requires a successful
+scoped comparison and is null when that comparison is unverified.
+`empty_unverified` counts empty claims without valid per-home evidence.
+Accepted unknowns remain in the required record count. These figures
+describe the recorded round and do not clear member warnings.
+Use `--check-reachable` to recompute the scoped check
 against the current clock and sender configuration. The sender records
 verification, transfer, storage and
 index counters separately. Typed row bytes measure logical verification
@@ -2315,3 +2680,822 @@ unmapped files, manifests, published history, profiles, reference, receipts,
 SQLite snapshot and index checkpoint in the recovery scope. A null verified
 restore means no independent restore has been recorded. Never infer off-host
 protection from a passing preflight or a matching index receipt.
+
+### Private recovery inventory and original handoff rehearsal
+
+Use [drive_inventory.py](drive_inventory.py) over the registered read-only
+routes. Pipe stdout into private files on the disposable verifier. Keep all
+digest inventories, locators and receipts out of logs and Git. Stop on any
+failed command. Never infer deletion, coverage or successful restoration
+from a missing or matching digest.
+
+1. Run `reader WORK LIBRARY --provenance` on the published reader and
+   `controller --provenance` on the repository controller. Use a single
+   immutable reader cut. If the writer holds the lock, wait for completion.
+2. Pass only the sorted unique snapshot IDs from reference rows with an
+   original member (column six) as a private JSON array on stdin to
+   `recovery_provenance.py controller`. It reads historical manifests and
+   catalogs from the same encrypted repository. It never uses a local
+   receipt as a substitute for a missing Drive snapshot.
+3. On the verifier run `recovery_provenance.py compare READER DAILY HISTORY`.
+   It checks the complete snapshot set and separates matching historical
+   receipts from matching file declarations with a different publication
+   pin. Objects with multiple observations count once in the origin totals.
+   Roles can overlap. A longer stream at the same path requires a separate
+   prefix check. Keep projected prompts separate from shared inputs.
+4. For a bounded daily readback, pipe [qualify_drive_sample.py](qualify_drive_sample.py)
+   with `--policy POLICY` to the same script with `--scratch DIR` on an
+   unprivileged, network-isolated, unswapped verifier using private tmpfs.
+   The sample rebuilds search only for the selected members. A full restore
+   requires an independent hourly marker, source originals and admissions,
+   complete objects, policy reconciliation and search parity.
+
+For a reader without a producer journal, the private
+[file export](published_files.py) keeps the latest direct publication for
+each source as the recovery point. During an idle hour the
+[collector](session_fleet.py) retains the prior publication digest and
+inventory commitment alongside the current checkpoint. The exporter checks
+the idle receipt, exclusion policy and membership against those commitments
+and checks each member against the latest archive observations. A quiet
+hour leaves the publication time unchanged.
+
+The receiver compares the complete filtered membership with the last
+checkpoint inside the write transaction. An empty delta with a missing
+profile fails before the receiver replaces its last good checkpoint.
+An exact retry must still match the stored receipt, publication,
+manifest, inventory and current exclusion policy.
+
+Run [the native idle rehearsal](qualify_native_idle.py) in a private
+unswapped guest with a guarded restored library. Call `run` with the
+restored work directory, library, current exclusions and live policy guard.
+It uses two real revision pairs in temporary memory, takes one profile
+offline, checks stale and repeated receipts, then restores the profile and
+applies both edits. This exercises the receiver locally. A scheduled idle
+hour across both sources still requires independent evidence.
+
+For a separate [encrypted idle rehearsal](qualify_dual_idle.py), pass
+`approved_bb=packet, encrypted=True` to the same `run` call. The packet
+must contain the enrolled profile, two independently approved BB originals
+(publication and idle successor) and the screened publication payload.
+Use an isolated guest process with private tmpfs for its home, temporary
+directory and Restic cache. Verify that `/dev/shm`, `/tmp` and the user's
+`/run/user/UID` are three distinct tmpfs mounts. Keep the policy grant live throughout. The
+rehearsal pairs these BB exports with the two native revision pairs.
+It creates temporary local encrypted payload and witness repositories,
+commits the initial publication, the two idle receipts together and the
+subsequent native changes. Between commits it replaces the scratch ledger
+using the saved receipt bytes and chain head. It checks which object bodies
+required readback. After removing the writer ledger, it puts the portable
+history and trusted head in separate private directories on the other
+two mounts. The mounted input check stays active while the existing local
+Restic handles audit the three generations and stream the final one.
+The rehearsal restores into a fresh reader and compares current and historical index
+entries. It queries every text revision in this small rehearsal and
+checks session identities, dates, links and available metadata filters.
+The mounts share one guest. This verifies local continuity and leaves
+the controller's cloud connection, scheduled Drive interval, independent
+key custody and native producer origin unverified.
+
+An older idle checkpoint that already lost its publication proof needs a
+new direct publication from that source. Never manufacture a receipt or
+force a collection to fill the gap. File recovery exports digest commitments
+only for these checkpoints. The recovered library stays read-only and cannot
+serve as evidence of producer originals or as a collector restart point.
+
+For a bounded comparison, use [qualify_archive_sample.py](qualify_archive_sample.py)
+on both sides of a published-files recovery. Call `inspect_objects` with
+the admitted catalog, object directory, independently pinned receipt and
+current policy guard. Keep its selection digest outside the recovery guest.
+Pass the same digest and receipt to `inspect_search` after rebuilding.
+Run both sides with the same Python and sampler versions.
+
+The default draw chooses 299 machine, provider and session identities
+without replacement, or all identities for a smaller catalog. It selects
+one distinct member and revision per identity. With no failures in 299
+random trials the one-sided 95% upper bound is about 1% for defects
+detectable by that draw. Mirrors may be separate identities. Report
+supplemental provider, link and revision checks separately. The bound
+does not apply to individual providers, every revision, or excluded files.
+Keep the complete storage integrity, receipt and exclusion checks in place.
+
+For a separate targeted check after restoring search, run
+[qualify_recovered_sessions.py](qualify_recovered_sessions.py) on the
+private reader. Pass `qualify(work, library, db, guard)` the restored work
+and library directories, an open read-only transaction on `locations.db`
+with `query_only` enabled, and the live exclusion and receipt guard.
+Keep the process private. Save aggregate counts only.
+
+The check uses pinned downloads to compare Goose messages with their
+retained source rows and tool outputs, then searches for text in a hidden
+output from before compaction. It verifies a BB attachment against the
+digest in its session export. It also looks for an edit that preserves
+event IDs and sequence numbers, then checks that the superseded text
+is searchable only in history. A wrong path and digest pairing must
+return no bytes. The check limits downloaded session data to 64 MiB.
+A missing example leaves that case unverified. These selected cases
+provide no statistical estimate or independent proof of producer origin.
+
+To check a shortfall against earlier daily backups, use
+[qualify_gap_recovery.py](qualify_gap_recovery.py). Run `project` once
+on the original private comparison bundle. Keep its canonical digest
+outside the recovery guest. Under the current exclusion guard, call
+`unpack` with that digest and open a read-only transaction on the cold
+index. `compare` checks every original publication and locator, including
+whether the object was in the shortfall. It reports both direct and
+imported mappings and counts missing source aggregates separately.
+This step reads metadata only.
+
+Use `qualify` with the independently pinned recovery receipt for content
+checks. It samples up to 299 distinct gap objects without replacement,
+rehashes each and tests one indexed reference per sampled text object.
+It checks nontext objects separately. Repeating the same draw adds no
+independent statistical evidence. For a new increment check its parent,
+changed members and exclusions before reusing earlier results. A verified
+published copy does not establish that its original producer supplied
+a signed envelope.
+
+For targeted text checks, call `inspect_terms(work, objects, receipt, guard)`
+on the isolated rebuilt index. It compares exact current and historical
+hit sets with words selected from verified bytes. It checks up to four
+small sessions per provider label, including labels found only in history.
+Compare `text_providers` with `providers` before claiming text coverage.
+An inventory match alone cannot prove that a term was indexed. Revisions
+with only numeric changes may share every tested word. Check their distinct
+digests through the pinned reader. Keep the words and paths private.
+
+The private [hourly writer](hourly_writer.py) expects an exclusively
+managed spool under a single controller directory shared by all invocations
+for a repository pair. Keep each capture in its own private `hourly`
+directory. Use read-only regular files. Only `capture.json`, `cut.z`,
+`objects/` and `manifests/` belong there. The last directory must be
+empty for the published-files profile. Never use a live library or a
+producer-controlled directory as the spool.
+
+Supply the independently observed capture digest, current exclusion
+reader, prior controller head, retained receipt sequence and dedicated
+repository handles to `protect`. It takes a nonblocking lock, verifies
+the exact catalog and file set before the first append, checks encrypted
+readback and writes a separate verification marker. The controller
+records the exact snapshot, marker, capture and prior head as pending
+before checking both repositories. Confirming the pair advances the
+ledger and clears the pending record in one transaction. Install the
+writer and its ledger client together. The writer can reuse its own in-memory
+file identities for an unchanged private cache. Discard that cache evidence
+on process loss. An interrupted operation can leave uncommitted repository
+data. Stop for reconciliation if either inventory differs from the ledger.
+The staging harness supplies temporary repository handles only.
+
+The central controller entry point is `protect_configured(expected, prior)`.
+Provide the externally pinned capture digest and previous chain head.
+It reads the controller's private history and Backrest settings. Under
+`hourly_history`, the writer requires `writer_scope` set to
+`published-files`, an absolute private `spool`, a separate `ledger`,
+and distinct `payload` and `witness` repositories. Each role identifies
+its Backrest entry by `name` and its pinned Restic repository by `id`.
+Both Backrest entry names must begin with `session-hourly-`. Install
+the matching [backup reader](browse.py) before attaching the repositories.
+Each must have its own Drive location and password, with no competing
+Backrest plan. The controller owns the transport credentials. The writer
+does not create a repository, initialize a ledger or enable a schedule.
+
+The default `writer_input` is `spool`. The controller reads
+`<spool>/<expected>/hourly`. Budget space for the complete eligible
+file set on encrypted private storage in this mode.
+
+To group incremental readback requests, set `hourly_history.readback_scratch`
+to an absolute, owner-only directory on encrypted storage or unswapped
+private memory outside the incoming payload. Allow 512 MiB per batch plus
+filesystem overhead. The writer restores up to 1,024 changed objects per
+batch and checks each digest, size and file type before committing the
+marker. Larger objects stream individually. Omit the setting for streaming
+readback without temporary files. No object bodies are read on an idle
+increment with unchanged blob identities.
+
+The optional `bounded` input uses [a temporary read-only view](hourly_view.py)
+on Linux with FUSE 3, pyfuse3 and Trio. Keep `objects/` empty and place the
+admitted catalog and capture document in the same private layout. Set
+`hourly_history.source` in the private controller settings to the registered
+`host`, `port`, `user`, absolute paths to the dedicated SSH `identity` and
+pinned `known_hosts` file, and an integer `timeout` in seconds (1 to 3600).
+The [transport](hourly_transport.py) opens one SSH connection per transfer.
+The deadline applies separately to the initial handshake, each batch
+including its receipt, and the final acknowledgement with EOF and clean
+SSH exit. A failed connection ends the attempt. The writer accepts no
+remote path or command from a request.
+
+The `stream` input uses the same bounded view and SSH roles. It creates
+a fresh private directory under the locked spool. On the same connection,
+the source regenerates the published catalog and checks the capture against
+the previously approved document before sending either file. The controller
+limits the capture to 8 MiB and the compressed catalog to 385 MiB. It checks
+the file digests and reconstructs the inventory before exposing the object
+view. On exit it unmounts the view and removes its two files and empty
+directories. A leftover mount or unconfirmed snapshot needs investigation.
+
+On the source, restrict the dedicated key to a forced command invoking
+`/usr/bin/python3 -B /opt/archive/hourly_transport.py WORK LIBRARY CAPTURE AUTHORITY`.
+Use absolute paths from the source installation. Disable forwarding,
+interactive access, PTYs and user startup commands. The source expects the
+SSH operation `hourly-batch-v3`. Update the controller and forced command
+together. Use the already approved capture document
+and a fresh independent [policy grant](policy_witness.py) bound to its digest.
+The grant must remain current across the [handoff](export_source.py). A
+changed epoch or expired grant invalidates the transfer. The source checks
+the current publication and policy at open, before and after each batch,
+and at close, even on an idle transfer. On the first batch it builds an
+in-memory lookup from the pinned manifest. Only the selected object files
+are opened. The source still checks the manifest digest on each handoff.
+No source lock spans a network transfer. Each request and receipt carries
+a sequence number. The writer requires confirmation of the final batch
+count and clean SSH exit before it can write the verification marker. Keep the
+grant issuer independent of the sender. Leave the route disabled until the
+source, grant renewal and controller have been verified together.
+
+For both `bounded` and `stream`, set `hourly_history.grant` to the separate SSH
+`user` and private key path `identity` for the [grant relay](hourly_grant.py).
+The controller uses the same pinned host and port for both connections.
+Restrict the grant key to the operation `hourly-grant-v1`. Its forced
+command runs the installed relay with three fixed arguments, a dedicated
+runtime directory, the approved capture document and the registered
+controller hostname's SHA-256 digest. The pinned SSH key authenticates the
+controller. The digest checks that the intended controller was selected.
+Install the relay and its imports in a root-owned, read-only location.
+The relay runs as root with write access confined to its runtime directory.
+Keep the directory, capture and all parent directories root-owned and
+unwritable by group or others. The file reader needs read access to
+`CAPTURE` and `AUTHORITY`, which is the runtime directory's `current` file.
+
+The relay locks the directory for one job. The controller answers fresh
+challenges with the live exclusion digest at startup, every 30 seconds
+during active checks, and before the verification marker and ledger commit.
+Each grant expires after 120 seconds. All batches must match the same
+grant epoch. Disconnecting the relay withdraws
+the grant. A broken connection, stale grant or changed policy stops the
+operation. Check the controller head and both repositories before starting
+again. If a crashed relay left a grant behind, verify ownership and reconcile
+that interruption before clearing it. Never extend the old grant manually.
+
+The controller verifies the receipt, member set, sizes, headers and hashes
+before exposing any bytes from a batch. It keeps a single anonymous file
+in the private capture directory and discards it when the next batch starts.
+Allow 256 MiB per batch plus 65 bytes per member (at most 256 members).
+A larger object travels alone and needs up to 3 GiB plus 65 bytes.
+Budget separately for catalog data, Restic working space and memory.
+Use encrypted scratch or unswapped private memory. Run the reader under
+the writer account and keep the mount private. A missing transport,
+incomplete read or failed unmount stops verification before the marker.
+After an interruption, verify that the view is unmounted and reconcile
+any pending snapshot before reusing the directory.
+
+Restic uses the previous committed
+payload snapshot as its explicit parent. A policy or configuration change
+interrupts the operation. On a lost response, compare the independently
+retained head with both repository inventories and the ledger before
+continuing. Submitting the same capture again cannot advance the chain.
+
+The optional [timer](systemd/session-hourly-protect.timer) invokes the
+[controller service](systemd/session-hourly-protect.service) at 15 minutes
+past each hour and catches up once after downtime. Keep it disabled until
+the dedicated repositories, recovery material, independent admission feed,
+source route and monitoring have been verified together. Installing the unit
+files alone does not schedule any transfers. Keep daily protection in place.
+
+The scheduled entry point requires `writer_input` set to `stream` and
+`scheduled_request` set to an absolute controller file outside the spool
+in a private directory. Independent custody must atomically supply a
+controller-owned, mode 0400 regular file. Use the compact JSON encoding
+from `hourly_recovery.canonical`, without a newline. In order, supply
+`version` (integer 1), `payload` and `witness` (repository IDs), `policy`
+(current exclusion digest), `previous` (trusted prior chain head) and
+`capture` (independently approved capture digest). Keep it stable until the
+run finishes. The timer cannot issue its own approval or select a capture
+from the source listing.
+
+For automatic delivery, the independent custodian can call
+[`hourly_admission.send`](hourly_admission.py) after verifying the capture
+and prior head. Pass the custodian's pinned SSH route, the tuple of payload
+ID, witness ID and current policy digest, the prior chain head, the approved
+capture digest and a guard that raises if custody changes. Use the same
+route fields as the file transport with a separate identity restricted to
+this operation. Supply `custody=` with the absolute path of the custodian's
+own private [receipt ledger](hourly_ledger.py) on a separate machine. Initialize
+it once for a new repository pair with the same policy digest. For an existing
+pair, restore it from the independently verified receipt history. A missing
+or pending predecessor prevents the custodian from sending the next request.
+Never give this key to the publication or file sender.
+
+Both `send` and `collect` require `recovery=` pointing to the same absolute,
+private directory on separately protected recovery storage. Use a dedicated
+directory per pair, owned by the custodian with mode 0700. The filesystem
+must support locking, atomic rename and directory sync. The client refuses
+the custody ledger's own filesystem. Verify independent failure domains
+and encryption when provisioning the mount. A different filesystem alone
+cannot prove either. Start empty for a new pair. For an existing pair,
+install the independently verified portable history as `receipts.json`
+with mode 0400 and check it against the separately held chain head.
+
+Supply `anchor=` to both calls. This is a second private 0700 directory
+on a third filesystem with the same locking and sync requirements. Maintain
+it in a separate failure domain under trusted custody. Protect it against
+rollback independently of the portable history. A filesystem check can
+detect shared storage in some configurations but cannot prove independence.
+Provision `head.json` once, mode 0400, using the exact output of
+`hourly_admission.anchor_bytes(authority, head, capture)`. For a new pair
+use `hourly_inventory.start_chain(*authority)` and `None` for the capture.
+For an existing pair use the independently confirmed head and approved
+capture. Never initialize a missing record automatically. Upgrade the
+custodian and its caller together.
+
+Restrict the controller side to the forced command
+`/usr/bin/python3 -E -s -B /opt/agent-conversation-archive/hourly_admission.py`
+under the controller account. Disable forwarding, PTYs, interactive access
+and user startup commands. Only `hourly-admit-v1` is accepted. The controller
+chooses the request path from its private configuration. The handoff checks
+the policy and ledger under the writer lock and atomically installs the
+request. It neither opens the repositories nor starts the writer.
+
+An acknowledgement covers only delivery of the request. After a lost reply,
+resend the identical pins. A pending request must be resolved before another
+one can replace it. If the writer lock is busy, let that job finish and check
+the ledger again. Keep the independent pins through reconciliation.
+
+After the scheduled job finishes, use a second identity restricted to
+`/usr/bin/python3 -E -s -B /opt/agent-conversation-archive/hourly_admission.py --receipt`
+with the same SSH restrictions. This read-only handler accepts only
+`hourly-receipt-v1` for the exact current request. It returns the request
+digest, snapshot and marker IDs and committed chain head. It refuses
+uncommitted generations, replaced requests and a busy writer.
+
+Call `hourly_admission.collect(route, custody, authority, prior, expected, guard, recovery=directory, anchor=trusted)`
+with this second route and the same custody path and independently held pins.
+The custodian checks the response against the request, recomputes the chain
+head, commits one receipt and reopens its ledger. Under a directory lock,
+it verifies the previous portable history, atomically replaces it with
+the extended history, syncs the directory and reads back the exact bytes.
+Only then does it atomically advance the separate trusted head, sync its
+directory and verify the result. Before admitting another generation,
+`send` verifies both copies against the custody ledger. Keep the approved
+capture digest independently available even if both mounts are lost.
+After an interruption, repeat collection with the same pins. A repeated
+confirmation adds no rows. If an earlier generation is missing, recover
+the verified predecessor before retrying. Receipt collection alone cannot prove that the
+encrypted data is still readable or that recovery material survived offsite.
+
+Under the same nonblocking writer lock, a new request at the current
+ledger head selects `append`. A matching durable pending pair selects
+`reconcile`. An exact replay of the committed head selects `confirm`.
+The latter two use read-only repository handles and require a fresh grant.
+Neither advances the source clock. A stale, missing, replaced or conflicting
+request stops the service without falling back to a new transfer. Check the
+independent protection monitor for freshness even after successful confirmation.
+
+For a lost reply after marker creation, use the controller's
+`reconcile_configured(expected, prior)` with the same independently
+retained capture digest and previous chain head. While a pair is pending,
+the ledger withholds the current head, receipt export and permission to
+begin another backup. Reconciliation takes the normal writer lock, opens
+both repositories read-only and checks their membership, receipt binding,
+publication order and exclusions. Bounded transfers require a fresh
+grant for the same capture. If the original transaction already committed,
+the controller confirms its result without appending anything. Otherwise
+only the exact pending pair can finish. Neither path transfers session
+files or creates another snapshot.
+
+If the interruption preceded the durable pending record, or a marker,
+payload or independent pin is missing, keep the material quarantined.
+Do not reconstruct a pending record from repository listings or retry the
+capture. A changed exclusion policy also requires separate reconciliation.
+
+For an interrupted verifier, use the controller-side
+[incremental readback](hourly_readback.py). Supply the independently
+retained chain head and latest capture digest to `resume_configured` with
+the configured history and explicit `files_only` scope. It checks the
+[ledger](hourly_ledger.py), both repository inventories and the latest
+marker. It reconstructs prior file and blob identities from that exact
+encrypted snapshot and checks the marker, inventories, policy and head
+again. An unpaired snapshot stops the next run. Preserve it for
+reconciliation.
+
+The returned predecessor can only guide the next `verify` call. A
+successor must retain earlier observations and receipts, preserve source
+bindings and keep each source checkpoint current. New or changed blob
+lists require byte verification. Reusing prior identities does not test
+whether old data is still readable. A [cold restore](hourly_stream.py)
+checks the complete receipt sequence and reads all required bytes again.
+
+#### Recover after losing the controller ledger
+
+After each confirmed commit, retain the exact bytes returned by
+[`hourly_ledger.export_receipts`](hourly_ledger.py) in private recovery
+storage outside the controller. The export contains ordered snapshot,
+marker and capture digests. Keep the trusted chain head, latest capture
+digest, repository identities and current exclusion digest under
+independent custody. Keep the credentials and current exclusions available
+through the recovery procedure. A copy of the digest list alone cannot
+establish which generation was last committed.
+
+On an isolated recovery controller, configure read access to the dedicated
+Backrest repositories. Leave scheduled writers disabled. Supply the
+independently recovered current exclusion file as `purge_policy` or use
+the independent recovery grant below. Mount the receipt and anchor
+directories separately and keep private scratch outside both. Use
+[`hourly_stream.send_mounted`](hourly_stream.py) for recovery from these mounts.
+
+```python
+send_mounted(history, scratch, recovery, anchor, authority, approved_capture,
+             guard, sink, files_only=files_only, grant=grant, retention=retention)
+```
+
+Supply the trusted `(payload_id, witness_id, policy_digest)` tuple as
+`authority` and a private output pipe as `sink`. Obtain the approved capture
+from the operator decision outside both mounts so that rolling both back
+cannot silently select a stale generation. The guard must raise if that
+approval changes. The sender checks the full history against the trusted
+head once and rechecks both directories and files at each policy check,
+including before each transfer block. If a file disappears or is replaced,
+discard the incomplete transfer and revalidate the recovery mounts.
+
+For independently authenticated detached bytes, `hourly_stream.send_recovered`
+requires the portable history and a separately supplied chain head.
+It cannot observe changes to the original mounts on its own. The recovery
+settings need no ledger path. The temporary ledger is removed when the
+stream finishes or fails. No repository listing can replace the export.
+The recovery sender verifies the portable ledger before loading repository
+credentials or opening either store. For a receipt-only drill use
+`hourly_stream.recovery_ledger(current_policy, scratch, raw, authority, chain, approved_capture)`
+as a context manager. This verifies the operator inputs and checks the
+policy again on exit. It cannot attest to repository contents.
+
+For a persistent ledger rebuild, call
+`hourly_ledger.restore_receipts(path, raw, authority, chain, current_policy, capture=approved_capture)`
+on a new path in a private directory. Supply the approved capture from
+the operator's separate record. Reading it from the last row of the export
+would allow an older export and its matching historical head to pass
+without checking the intended recovery point. Verify the restored head and
+exact exported bytes before using it. Keep the original ledger untouched.
+
+If the exclusion file is unavailable on the recovery controller, the
+independent custodian must still have the current exclusion policy and
+the confirmed receipt ledger. Use separate pinned SSH identities for the
+recovery controller and reader. On each host restrict the grant key to
+`hourly-recovery-grant-v1` with the fixed command
+`python3 -B /path/to/hourly_grant.py --recovery RUNTIME CAPTURE_DIGEST POLICY_DIGEST CUSTODIAN_DIGEST`.
+Use the same ownership and confinement rules as the transfer relay.
+Set these three digests from independent custody, including the SHA-256
+of the custodian hostname. No source capture document is required.
+
+On the custodian, hold
+`hourly_grant.recovery_channel(route, custody, authority, chain, expected, current)`
+open for each host through the operation. Pass the confirmed ledger path
+as `custody` and a callback that rereads the current policy digest as
+`current`. Poll the live recovery job and call each lease's `current()`
+at least every 30 seconds. A renewal checks the chain head and latest
+receipt against custody. Any pending commit, changed head, mismatched
+policy or lost grant stops verification. Pass the controller relay's
+`RUNTIME/current` path as `grant` to the recovery sender. Omit `purge_policy`
+only when using this grant. If both are supplied both must agree.
+Keep all output private on any error, including a failed final renewal.
+
+Send the pipe to `hourly_stream.receive_bound` on a fresh private reader
+with its own current grant for the expected capture and matching scope.
+For a replacement after an exclusion change, supply the independently
+verified `retention=(proof, trusted_digest)` to the reader as well as the
+sender. The reader compares the incoming catalog with the surviving history
+before creating its output directory or accepting the first object.
+Require both sides to finish successfully and check the rebuilt index
+before using the result. Neither side enables collection. To check
+incremental continuity separately, use the pairs and head callback from
+`hourly_stream.rebuilt_history` inside its context with
+`hourly_readback.resume`. Keep the resulting predecessor separate from
+the controller's writable state.
+
+[Private recovery](recover_index.py) checks current and historical file
+owners, related sessions and original file references against exclusions
+before accepting session bytes. For journal restores it also checks the
+latest producer checkpoints and rejects retired receipts before transfer.
+Historical manifest contents still require verification in quarantine.
+During local hashing, the reader rechecks its grant every 8 MiB or 256
+files, whichever comes first. A failed check stops recovery. Treat any
+partial output as private quarantine and never serve it.
+
+Before retiring a backup, use `hourly_readback.audit_configured` with
+the configured history, independently retained chain head and explicit
+`files_only` scope. It checks every retained snapshot against the current
+exclusions, including owners, original file references, related sessions
+and producer receipts. It checks the encrypted file listings without
+reading session bodies. If the policy changes or a snapshot is missing,
+stop and reconcile the discrepancy. This audit cannot verify physical
+erasure, close a removal case or replace a cold restore.
+
+#### Check preserved history after an exclusion change
+
+Use [the private retention comparison](hourly_retention.py) while the old
+published-files cut is still eligible. Only an operator already handling
+an approved case can supply the original library plan. Under the library
+lock, use the freshly computed plan that matched the approved digest and
+the admitted catalog for that same state. Call
+`freeze(view, tokens, expected, current_policy, approved=(job, approved_digest))`
+with the existing exclusions, trusted capture digest and independent
+policy reader. Without a case, omit `approved` to require preservation of
+all earlier records. A shared prompt rewrite needs separate evidence and
+stops this comparison.
+
+Keep the resulting private bytes outside the repository being replaced.
+Keep their SHA-256 digest under independent custody. Never reopen an
+ineligible catalog to generate a missing baseline. For the dedicated
+replacement pair, set `hourly_history.retention` to an object with an
+absolute private file `path` and the independently held `sha256`. Keep
+the setting with recovery configuration. Verification stops on a missing
+file or conflicting proof. In isolated checks the same bytes and digest
+can be passed together as `retention=(proof, trusted_digest)`.
+
+For a pack-based restore, first audit the committed sequence with
+`hourly_readback.audit_configured`. Pass the same proof and digest to
+`hourly_readback.restore_published` on the controller and
+`recover_index.rebuild_published` on the isolated reader. Both require
+the `retention` keyword. Use `None` only for a pair with no retention
+baseline. Resolve a configured proof with `hourly_retention.configured`
+before calling the restore. Never substitute `None` if the file is
+missing or fails verification. The controller checks the admitted catalog
+before materializing objects. The reader repeats the comparison from its
+own catalog reconstruction before opening restored object files. Neither
+single-snapshot operation verifies earlier encrypted generations.
+
+To exercise both checks, use the admitted `PUBLISHED_REVIEW` catalog
+and its live `HOURLY_AUTHORITY` grant on an isolated Linux guest with
+Restic and unswapped tmpfs. In [test_hourly_stream.py](test_hourly_stream.py)
+run `PublishedStream.test_rebuild_requires_witness_and_all_restored_files`
+and, with `HOURLY_PACK_REVIEW=1`,
+`PublishedStream.test_pack_restore_checks_survivors_before_objects`.
+The second test writes a temporary encrypted catalog with no object bodies.
+An incomplete publication history must fail before the missing files are
+examined. An intact history must still fail on those missing files.
+
+With a retention proof configured, the writer checks the committed
+predecessor before opening the next transfer. This catches an earlier
+omission even if the new catalog restores the missing reference. The
+writer checks the new catalog before requesting object bodies and
+checks encrypted readback before creating a marker. The retained-history
+audit compares every generation before recovery. Earlier publications,
+attestations and surviving observations must match, including ownership,
+links and origins. Shared objects must retain the other references. An
+object unique to the removed rows must stay absent even under a new name.
+After a removal, both sources must have a direct publication outside the
+frozen baseline, newer than their respective last accepted receipts.
+A later idle receipt may follow a fresh publication. An idle receipt alone
+cannot carry an old publication across a removal. The [native idle
+rehearsal](qualify_native_idle.py) checks this rule without modifying
+exclusions. A successful comparison cannot authorize deletion, prove
+erasure of the old repository or clear the legacy removal hold.
+
+For a fast regression check, use two scheduled collections in which both
+sources published changes under the same policy. In a private temporary
+directory, save the two digest-only projections as `prior` and `current`.
+Each contains `receipts`, the local `attestations` for the two heads,
+`checkpoint_pins`, any `idle_pins` and `policy_digest`. Supply the
+independently checked exclusion digest as `policy`. From this directory
+of source code, run
+`PUBLISHED_PINS=PRIVATE_DIR python3 -B -m unittest test_published_files.PublishedPins`
+under the policy guard. Discard the temporary projections afterward.
+This check reads no session bodies. It tests publication continuity and
+refusal of incomplete advances. It cannot certify storage or removal.
+
+The BB session and native session exporters can require an independent
+custodian by passing `--witness-fd FD` from a trusted local launcher. Use a
+fresh anonymous Unix socket pair per invocation. Pass only the producer end
+to the exporter. In the independent custodian process use
+[producer_witness.journal_original](exporters/producer_witness.py) with
+the other end, the private R3 journal, its authenticated request and the
+current exclusion set. Preserve the independent declaration and binding
+outside the receiver. An unavailable declaration, changed policy, wrong
+source or failed commit stops the witnessed export before tar delivery.
+The regular hourly schedule has no automatic witness enrollment.
+
+[The rehearsal](qualify_producer_witness.py) requires the separately
+verified private R3 runtime on the import path, a fresh controller grant,
+root-owned enrollment and declaration, and two independently approved BB
+originals supplied privately. The default rehearsal exercises the first
+journal write, retry, reopen and refusal paths without advancing the source.
+
+With a private `replay` packet, the [pair check](qualify_witness_pair.py)
+also runs the BB exporter, framed fleet relay and collector locally. A
+refusal must stop the relay before it forwards a tar block. The packet supplies the
+enrolled profile, the screened member payloads in manifest order and a
+dedicated operator control socket. The operator receives the first receipt
+on that socket and replies with `+` only after installing the independently
+approved successor declaration bound to that receipt. The collector screens
+the transmitted manifest before reconstructing deltas. The check compares
+the original, transmitted and admitted documents separately, builds a new
+index, verifies member bytes and confirms a publication followed by an idle
+acknowledgment in a disposable journal. This checks historical BB replay.
+Live delivery, independently enrolled native evidence and a complete hourly
+recovery cut still need separate verification. An inherited local witness
+socket does not cross SSH.
+
+For SSH producers, install [producer_gate.py](exporters/producer_gate.py)
+at the producer with a fixed, operator-owned command and route. The
+restricted SSH command runs `python3 -I -B producer_gate.py ROUTE` with
+absolute paths. The route has `argv` (the local exporter command),
+`kind`, `binding`, `endpoint` (a local Unix socket), `custodian_uid`
+and `scratch`. Keep the route and its parent directories under root
+ownership. Never derive the route or command from the SSH request.
+
+Under a separate non-root account on that producer, open `listener` in
+a dedicated directory owned by the custodian. Allow producer traversal,
+without directory write access. Call `serve_once` with the enrolled
+producer UID, independent journal, kind, sequence and current exclusions.
+Both peers check the other's OS identity. The custodian checks the
+controller grant and independent declaration before authorizing export.
+Only the local anonymous socket descriptor passes to the custodian.
+Journal confirmation still needs the separate receiver admission proof.
+An unavailable custodian, declaration or grant must stop collection.
+Deploying these helpers alone does not enroll a scheduled source.
+
+For a bounded controller-side check of historical attachments and projected
+prompt histories, use [verify_drive_members.py](verify_drive_members.py).
+Run `select READER DAILY HISTORY` on the verifier and retain its private
+output as `REQUESTS`. Pipe those exact bytes to `controller POLICY` over the
+authenticated operator route. Pipe the output to `check READER REQUESTS`.
+Shared prompt files stay in controller memory. The verifier compares the
+hash and length of each eligible ordered projection. The check refuses
+policy changes and incomplete streams. Passing this check establishes
+member readback only. It does not authenticate an unrelated publication
+receipt or authorize a new import.
+
+Use [checkpoint_proofs.py](checkpoint_proofs.py) for older publication
+pins. Keep all intermediate streams private and check every process exit.
+
+1. Run `reader WORK` on the archive reader. Save the hashed inventory as
+   `PUBLISHED` on the verifier. Give `controller POLICY` a private JSON
+   request on stdin with the independently selected full snapshot ID in
+   `checkpoint`. Save its output as `ARCHIVED`. Only the first SQLite member
+   is inspected in controller memory. The database stays on the controller.
+2. Run `compare PUBLISHED ARCHIVED REQUEST` with that same request. The
+   aggregate counts separate matching publication pins and member mappings
+   from receipts that exist only locally. Comparison requires identical
+   exclusions and complete input streams.
+3. To verify member bytes, add a `select` array of full historical snapshot
+   IDs to the comparison request. Pipe the resulting private plan to
+   `readback POLICY` on the controller. Use small provider backfills only.
+   Each selected snapshot streams in full and must be under 160 MiB.
+   For a single backfill or rollout catchup under 1 GiB, the operator
+   can explicitly select `readback POLICY --bounded-cut`.
+   Require successful exit, a result for every requested snapshot and the
+   completion record. Count unique object digests across overlapping
+   selections only once. Neither operation verifies the whole checkpoint,
+   proves all hourly objects recoverable or authorizes publication.
+
+For larger histories, [checkpoint_batches.py](checkpoint_batches.py)
+reads individual members. Use a private verifier directory and authenticated
+operator pipes. Keep results in the same private environment as the plan.
+
+1. Give `select PUBLISHED ARCHIVED REQUEST JOURNAL` the comparison request
+   with all relevant legacy snapshots in `select` and the one to read in
+   `snapshot`. Save stdout privately as `PLAN`. The default selection limits
+   are 32 distinct objects and 1 GiB per invocation. Set `count` or `budget`
+   (bytes) to lower either limit. A large single member can use an explicit
+   budget up to 1,152 MiB. An empty selection stops before a controller read.
+2. Pipe the exact plan to `controller POLICY` on the controller and pipe
+   its output to `record PUBLISHED ARCHIVED REQUEST JOURNAL PLAN` on the
+   verifier. Never expose this operator interface as an untrusted service.
+   Run one batch at a time and check all exit codes.
+3. A failed batch can contain complete, independently rehashed members.
+   Rerun selection against the same private journal. The verifier checks
+   policy, snapshot, path digest, file digest and length for every row
+   before skipping a verified digest across snapshots. Use
+   `summary PUBLISHED ARCHIVED REQUEST JOURNAL` to count distinct results.
+   For objects checked by a separate procedure, an optional `defer` in
+   the request holds the matching `policy` digest and an `objects` list of
+   distinct in-scope file digests. Selection skips them. The summary
+   counts them separately from verified journal rows. The journal tracks
+   operator observations and cannot authorize a restore.
+
+For multiple individual reads from one snapshot, pass `--series` to
+both `select` and `record`. The controller accepts up to eight batches
+sharing one verified listing. Each read still checks the exclusion
+policy, original size, digest and repository exit. On interruption
+reselect from the durable journal before retrying.
+
+Use [checkpoint_groups.py](checkpoint_groups.py) to verify complete eligible
+directories with one reader. Use the same private inputs and exclusive
+journal as the individual member procedure.
+
+1. Run `pending PUBLISHED ARCHIVED REQUEST JOURNAL` and pipe the result to
+   `inventory POLICY` on the controller. Keep the returned hashed topology
+   as `TREE` on the verifier. This path accepts up to four pending snapshots.
+2. Save `select PUBLISHED ARCHIVED REQUEST JOURNAL TREE` privately as
+   `PLAN`. Every file in a directory must be requested and outstanding.
+   Verify each path even when multiple files share a digest. Record each
+   distinct digest once. The limits of 512 files and 1 GiB per directory,
+   256 directories and 8 GiB per pass apply before deduplication.
+3. Pipe the plan to `controller POLICY` and the reply to
+   `record PUBLISHED ARCHIVED REQUEST JOURNAL PLAN`. Check every process
+   exit. The controller independently resolves and screens all members,
+   streams file hashes and requires a clean repository exit for each
+   directory. Reselect from the journal after interruption. Use individual
+   reads for leftovers. These results establish byte readback only.
+
+For a local receipt without an identical archived file, use
+[checkpoint_prefixes.py](checkpoint_prefixes.py) on private operator pipes.
+Build `candidates` from the published inventory and the authenticated
+checkpoint. Use `select` to group targets by declared source and supply
+only selected physical member hashes, source hashes, lengths and target
+lengths keyed by digest to `measure` on the controller. Recompute the
+selection independently and call `checked` after a clean controller exit.
+Keep matches separate from the exact-member journal.
+
+For direct observations, also run `reader WORK --direct-through STAMP`
+with the exact timestamp from the original comparison, including its
+time zone. Keep this private output separate and pass it to `candidates`
+as `direct`. The reader checks the source prefix, local receipt and
+exclusions. These observations can identify more targets for comparison.
+They cannot stand in for missing producer originals. To consider a daily
+capture outside the shared publication set, supply `captures` keyed by
+snapshot with independently verified capture digests. The checkpoint
+must attest the same digests.
+
+The comparison hashes the entire source even for a short prefix. It can
+also reproduce the BB event array with environment data suppressed or
+the two absent BB override fields set to null. It accepts only exact
+length and digest matches. A match demonstrates reproducible bytes.
+Original delivery evidence and a working restore require separate checks.
+
+Use [checkpoint_daily.py](checkpoint_daily.py) to reconcile the exact
+snapshot listing, daily manifests and publication counts before applying
+any of those matches to a daily comparison. Keep one controller reader.
+Journal the primary selection first. Then select alternatives only for
+unresolved digests and skip each previously tested target and input pair.
+Verify a full response trailer even when all requested hashes appeared.
+
+For Codex, [checkpoint_codex.py](checkpoint_codex.py) accepts only
+index entries or byte ranges bound to observed members. It splits the
+shared index in original order and screens each group before returning
+hashes. Rollout checks require the original path key, session identity,
+recorded offsets and complete source digest. Runtime stores stay outside
+this check. Run `python3 -B checkpoint_summary.py PRIVATE` in the isolated
+verifier to replay the journals and separate previously documented checks
+from newly witnessed reads. The input directory contains sensitive
+inventory hashes. Keep it private and retain the aggregate separately.
+
+To check whether an hourly file catalog covers the remaining daily gaps,
+use [checkpoint_coverage.qualify](checkpoint_coverage.py) in private
+staging. Supply the comparison directory, independent watcher directory,
+scheduled operation number, reviewed catalog directory and current grant.
+The check replays the daily journals and matches every earlier observation
+by publication, original member, path, digest and size. It rejects a lost
+reference even when another session still uses the same bytes.
+
+Read `full_scope` for the entire reviewed cut. It distinguishes journal
+matches, separately held evidence, manifest declarations and unresolved
+objects. Objects added since the baseline are counted separately, including
+those with no daily match. Each group counts shared bytes once and splits
+current from historical-only objects. The first publication time relative
+to the daily cut helps distinguish collection lag from older gaps.
+Neither a declaration nor a local readback proves a Drive-only restore.
+
+For new hourly revisions, use [added_prefixes](checkpoint_supplement.py)
+with the admitted cut and the same authenticated daily inventory. Screen
+the matching members under the current exclusion policy. Require the
+original session owner and member digest before reading a candidate.
+Use the positive selections to read the encrypted members serially.
+Keep the request, screening result and complete readback journal under
+`extraPrefix`, `extraHints` and `extraJournal`, each followed by the
+operation number, in the private comparison directory. Pass
+`verify_additions=True` to `qualify` to replay this evidence. Only exact
+matches from complete batches count toward `new_projection`. Keep
+unmatched versions visible, including those newer than the daily cut.
+
+For a partial encrypted rehearsal, pass a fresh private `scratch` directory
+on unswapped tmpfs and the approved `caches` of session objects. Remove
+that scratch directory after the run. Count the rehashed subset separately.
+It cannot reduce the daily recovery shortfall or qualify as an offsite
+restore. No producer database is needed for this comparison.
+
+For the remaining files, pass [a private transfer](qualify_checkpoint_batches.py)
+as `transfer` instead of `scratch`, keeping the same approved cache set.
+The transfer needs its own empty private tmpfs directory and a trusted
+operator pipe. The operator must check the requested receipt, policy,
+exact sizes and observation hashes against the authorized scope and pin
+the published generation before supplying bytes. Keep the pipe private.
+Never print its requests or acknowledgments.
+
+Each batch uses a fresh local encrypted repository. The guest discards
+its plaintext input before restoring, verifies every digest and removes
+the temporary repository before acknowledging the batch. The operator
+retains the request digest and acknowledgments outside the guest. Only
+resume after checking every earlier acknowledgment against the same
+request and generation. The resumed run reports only its own reads.
+Use `reconcile` with the independently recomputed request, final summary
+and ordered acknowledgments to check the combined result. This tests
+recovery from temporary copies and creates no durable backup.
+
+For a scheduled originals run, use [daily_witness.py](daily_witness.py)
+over a restricted operator pipe. Its controller observes a specific
+successful Backrest operation and checks the committed snapshot, capture
+digest, encrypted verification marker and acknowledgement from the
+receiver configured by the delivery service. On the private observer
+use `publish` with a dedicated Ed25519 signer and a private, single-writer
+directory. On the watcher use `verify` with a separately pinned public key,
+expected operation and independent clock. The age limit runs from the
+original snapshot time. This signature attests to the observer's checks.
+It provides no authority for a new capture, restoration or removal.

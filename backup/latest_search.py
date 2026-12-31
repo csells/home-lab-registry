@@ -17,6 +17,7 @@ from urllib.parse import unquote, urlsplit
 from archive_index import FOLDED, HEX, extra_indexes, index_lock, search_paths, segments, session_key, published_locations
 from prompt_history import VIRTUAL, location
 import searchable_text
+import revision_fields
 import turn_index
 from exporters.session_tree import primary_stream
 
@@ -120,7 +121,8 @@ def select_latest(rows):
             # streams. Only alternate names for the same main file compete.
             if prompt_projection:
                 leaf = "@prompt"
-            elif single or (agent in {"pi", "codex", "claude-code"} and
+            elif single or (agent in {"vscode-chat", "spork"} and leaf in {"session.json", "session.jsonl"}) or (
+                    agent in {"pi", "codex", "claude-code"} and
                     leaf in {"latest.jsonl", "session.jsonl", "rollout.jsonl"}):
                 leaf = "@primary"
         physical_parts = Path(physical).parts
@@ -201,7 +203,8 @@ def search_members(rows):
             tail = tail[2:]
         leaf = "/".join(tail)
         if exported(row) and (provider, leaf) in {
-                ("goose", "session.json"), ("bb", "thread.json"), ("claude-code", "precompact.json")}:
+                ("goose", "session.json"), ("bb", "thread.json"), ("claude-code", "precompact.json"),
+                ("t3-code", "threads.jsonl")}:
             yield row
             continue
         if exported(row) and leaf.startswith(("tool-results/", "outputs/", "attachments/", "workflows/", "subagents/")):
@@ -472,51 +475,6 @@ def prepare_segments(confdir, base, active, wanted, added, survivors, flush_mb, 
 
 
 
-def publish_native_fields(db, row, by_hash, agent, identity):
-    path = row["path"]
-    if db.execute("SELECT 1 FROM session_fields WHERE source=? LIMIT 1", (path,)).fetchone():
-        return
-    owner = session_key(path)
-    data = json.loads(Path(by_hash[row["hash"]]).read_bytes())
-    if agent == "bb":
-        record = data["thread"]
-        prefix = ""
-        fields = {"providerId": "application", "modelOverride": "model",
-                  "reasoningLevelOverride": "reasoning_effort", "projectId": "project_id"}
-        links = {"parentThreadId": ("parent_thread_id", "child_thread_id"),
-                 "lifecycleOwnerThreadId": ("lifecycle_owner_thread_id", "owned_thread_id"),
-                 "sourceThreadId": ("source_thread_id", "fork_thread_id")}
-    else:
-        record = data["session"]
-        # Early Goose exports kept the model name inside a JSON column.
-        # Index only the same settings exposed by the current exporter.
-        if isinstance(record.get("model_config_json"), str) and record["model_config_json"]:
-            config = json.loads(record["model_config_json"])
-            if isinstance(config, dict):
-                for field in ("model_name", "reasoning_effort"):
-                    if isinstance(config.get(field), str):
-                        record.setdefault(field, config[field])
-        prefix = identity[:-len(identity.split(".")[-1])]
-        fields = {"provider_name": "model_provider", "model_name": "model",
-                  "reasoning_effort": "reasoning_effort", "project_id": "project_id",
-                  "working_dir": "working_dir"}
-        links = {"parent_session_id": ("parent_thread_id", "child_thread_id")}
-    if prefix + record["id"] != identity:
-        raise ValueError("Session metadata owner mismatch")
-    values = [(path, owner, target, record[key]) for key, target in fields.items()
-              if isinstance(record.get(key), str) and record[key]]
-    for key, (forward, inverse) in links.items():
-        parent = record.get(key)
-        if parent is None:
-            continue
-        if not isinstance(parent, str) or not re.fullmatch(r"[A-Za-z0-9_-]+", parent):
-            raise ValueError("Invalid related session ID")
-        parent = prefix + parent
-        values.extend([(path, owner, forward, parent),
-                       (path, owner.rsplit("/", 1)[0] + "/" + parent, inverse, identity)])
-    db.executemany("INSERT OR IGNORE INTO session_fields VALUES(?,?,?,?)", values)
-
-
 def publish_fields(db, heads, by_hash):
     """Update metadata and inverse edges in the same transaction as the visible files."""
     db.execute("""CREATE TABLE IF NOT EXISTS session_fields(
@@ -533,38 +491,30 @@ def publish_fields(db, heads, by_hash):
     db.execute("""CREATE TRIGGER IF NOT EXISTS remove_turns AFTER DELETE ON search_files
                   BEGIN DELETE FROM turn_settings WHERE source=OLD.path; END""")
     turn_index.publish(db, heads, by_hash)
+    if (not revision_fields.up_to_date(db)
+            and db.execute("SELECT 1 FROM sqlite_master WHERE name='turn_ranges'").fetchone()):
+        for path, in db.execute("""SELECT r.source FROM turn_ranges r
+                JOIN search_files f ON f.path=r.source AND f.hash=r.pin
+                WHERE r.stream=r.source AND r.source LIKE '%/codex/%'"""):
+            if path.split("/")[2] == "codex":
+                turn_index.rollout_settings(db, path)
     for row in heads:
         path = row["path"]
-        parts = path.strip("/").split("/")
-        if len(parts) != 6 or parts[4] != "current":
-            continue
-        if exported(row) and (parts[1], parts[5]) in {("bb", "thread.json"), ("goose", "session.json")}:
-            publish_native_fields(db, row, by_hash, parts[1], parts[3])
-            continue
-        if parts[1] != "codex" or parts[5] != "metadata.json":
+        if not revision_fields.document(row):
             continue
         if db.execute("SELECT 1 FROM session_fields WHERE source=? LIMIT 1", (path,)).fetchone():
             continue
-        data = json.loads(Path(by_hash[row["hash"]]).read_bytes())
-        owner = session_key(path)
-        thread = data.get("thread", {})
-        if thread and thread["id"] != parts[3]:
-            raise ValueError("Session metadata has a different owner")
-        fields = [(path, owner, key, str(thread[key])) for key in
-                  ("model_provider", "model", "reasoning_effort", "project_id", "agent_role")
-                  if thread.get(key) is not None]
-        for edge in data.get("parents", []):
-            if edge["child_thread_id"] != parts[3]:
-                raise ValueError("Session edge has a different child")
-            parent = edge["parent_thread_id"]
-            fields.extend([(path, owner, "parent_thread_id", parent),
-                           (path, owner.rsplit("/", 1)[0] + "/" + parent, "child_thread_id", parts[3])])
+        fields = revision_fields.metadata(path, Path(by_hash[row["hash"]]), path.split("/")[2])
         db.executemany("INSERT OR IGNORE INTO session_fields VALUES(?,?,?,?)", fields)
 
 
 def reconcile_catalog(db, table, rows):
     """Keep unchanged mappings in place. Retire changed heads through the usual triggers."""
+    links = ("path", "pin", "source", "digest", "owner")
     columns, key = {
+        "revision_info": (("path", "pin", "observed", "started_day"), ("path", "pin")),
+        "revision_stream_inputs": (("path", "pin", "snapshot", "proof"), ("path", "pin")),
+        "revision_links": (links, links),
         "search_files": (("path", "hash", "bytes", "local"), ("path",)),
         "search_versions": (("path", "hash", "bytes", "local"), ("path", "hash")),
         "search_segments": (("segment", "local"), ("local",)),
@@ -590,6 +540,27 @@ def reconcile_catalog(db, table, rows):
         slots = ",".join("?" for _ in columns)
         db.executemany(f"INSERT INTO {table}({names}) VALUES({slots})", sorted(pending))
     return len(retire) + len(pending)
+
+
+def observations_unchanged(db):
+    # Older indexes must refresh once before taking the retry shortcut.
+    return (db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='revision_ready'").fetchone()
+            and db.execute("SELECT 1 FROM revision_ready WHERE id=1").fetchone())
+
+
+def track_observations(db):
+    """Invalidate metadata even when a receipt reuses every indexed byte."""
+    # These triggers and the ready row commit atomically with the search view.
+    # Location repairs alone do not change observation or attribution evidence.
+    db.execute("CREATE TABLE IF NOT EXISTS revision_ready(id INTEGER PRIMARY KEY CHECK(id=1))")
+    for table in ("files", "publications", "attestations", "session_objects"):
+        update = "UPDATE OF path,hash,snapshot,member,bytes" if table == "files" else "UPDATE"
+        for event in ("INSERT", "DELETE", update):
+            name = f"refresh_{table}_{event.split()[0].lower()}"
+            db.execute(f"""CREATE TRIGGER IF NOT EXISTS {name} AFTER {event} ON {table} BEGIN
+                DELETE FROM revision_ready WHERE id=1;
+                END""")
+    db.execute("INSERT OR IGNORE INTO revision_ready VALUES(1)")
 
 
 def publish_latest(database, confdir, mount, *, objects=None, segmented=None, flush_mb=None, rebuild=False,
@@ -697,6 +668,9 @@ def publish_latest(database, confdir, mount, *, objects=None, segmented=None, fl
                 raise ValueError("Recoll skipped a latest text member")
         unchanged = (segmented and db.execute("SELECT 1 FROM sqlite_master WHERE name='session_fields'").fetchone()
                      and db.execute("SELECT 1 FROM sqlite_master WHERE name='search_versions'").fetchone()
+                     and db.execute("SELECT 1 FROM sqlite_master WHERE name='revision_facts'").fetchone()
+                     and revision_fields.up_to_date(db)
+                     and observations_unchanged(db)
                      and db.execute("SELECT 1 FROM sqlite_master WHERE name='turn_settings'").fetchone()
                      and db.execute("SELECT 1 FROM sqlite_master WHERE name='session_objects'").fetchone()
                      and db.execute("SELECT count(*) FROM session_objects").fetchone()[0] == len(rows)
@@ -721,6 +695,7 @@ def publish_latest(database, confdir, mount, *, objects=None, segmented=None, fl
             from thread_purge import index_owners
             index_owners(db, rows, by_hash)
             publish_fields(db, heads, by_hash)
+            revision_fields.publish(db, rows, heads, historical, by_hash)
             if seeded:
                 import session_context
                 session_context.publish(db, by_hash)
@@ -728,6 +703,7 @@ def publish_latest(database, confdir, mount, *, objects=None, segmented=None, fl
                            [(loc, h, loc) for h, loc in by_hash.items() if loc in added or loc in repacked])
             if session_seed and segmented and (published_locations(db) != wanted or segments(db) != active):
                 raise ValueError("Stored search mappings differ from the verified segment inventory")
+            track_observations(db)
             db.commit()
         if previous or segmented:
             retire_segments(confdir, active)

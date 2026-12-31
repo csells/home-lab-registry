@@ -163,6 +163,18 @@ def upgrade_messages(db, by_hash):
     return upgraded
 
 
+def rollout_settings(db, path):
+    """Expose the settings recorded in a verified native rollout at session scope."""
+    from archive_index import session_key
+
+    owner = session_key(path)
+    fields = {(path, owner, key, value)
+              for model, effort in db.execute("SELECT DISTINCT model,effort FROM turn_settings WHERE source=?", (path,))
+              for key, value in (("model", model), ("reasoning_effort", effort))
+              if isinstance(value, str) and value and "\x00" not in value}
+    db.executemany("INSERT OR IGNORE INTO session_fields VALUES(?,?,?,?)", sorted(fields))
+
+
 def native_rollout(db, row, local):
     from archive_index import session_key
     from thread_purge import identity
@@ -192,6 +204,7 @@ def native_rollout(db, row, local):
             fields.extend([(path, owner, forward, prefix + parent), (path, scope + "/" + prefix + parent, inverse, child)])
     db.executemany("INSERT OR IGNORE INTO session_fields VALUES(?,?,?,?)", fields)
     last = index_span(db, path, local, (None, None, None))
+    rollout_settings(db, path)
     db.execute("INSERT INTO turn_ranges(source,stream,pin,last_turn,model,effort) VALUES(?,?,?,?,?,?)",
                (path, path, row["hash"], *last))
 

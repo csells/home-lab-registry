@@ -131,7 +131,14 @@ def search_page(result, args):
     result["entries"] = result["entries"][:args.limit]
     end = args.offset + len(result["entries"])
     result["next_offset"] = end if result["entries"] and end < result["total"] else None
-    if args.provider and not result["total"]:
+    dates = result.get("limitations", {}).get("before_date_filter")
+    if not result["total"] and dates and dates["matching_revisions"]:
+        missing = dates["undated_revisions"]
+        outside = dates["matching_revisions"] - missing
+        result["hint"] = (f"Of {dates['matching_revisions']} matching file revisions, "
+                          f"{missing} lack a start date and {outside} fall outside the requested dates. "
+                          "Remove the start-date filters to inspect them.")
+    elif args.provider and not result["total"]:
         result["hint"] = "No matches for that exact provider. Check providers and inventory --summary."
     elif not result["total"] and '"' in args.query:
         result["hint"] = ("JSON escapes can change word boundaries. Try a shorter fragment, "

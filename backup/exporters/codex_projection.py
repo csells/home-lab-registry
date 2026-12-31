@@ -16,7 +16,7 @@ import sqlite3
 import sys
 import tempfile
 
-from session_files import verify
+from session_files import UnsupportedStore, verify
 
 TABLE_ORDER = {
     "thread_history_projection_state": "thread_id",
@@ -24,6 +24,26 @@ TABLE_ORDER = {
     "thread_items": "rollout_ordinal, turn_id, item_id",
     "thread_realtime_items": "rollout_ordinal, item_id",
 }
+
+# These tables are serialized in full. Unknown columns need review before
+# a session export can include them, even if every thread looks unchanged.
+PROJECTION_FIELDS = {
+    "thread_history_projection_state": "thread_id next_rollout_byte_offset next_rollout_ordinal "
+                                       "items_revision items_revision_byte_offset",
+    "thread_turns": "thread_id turn_id rollout_ordinal status error_json started_at completed_at duration_ms "
+                    "first_user_item_id final_agent_item_id rollout_byte_offset rollout_end_ordinal "
+                    "rollout_end_byte_offset root_turn_id client_turn_id",
+    "thread_items": "thread_id turn_id item_id rollout_ordinal created_at_ms item_json item_type "
+                    "updated_at_ordinal started_at_ms completed_at_ms",
+    "thread_realtime_items": "thread_id item_id rollout_ordinal created_at_ms item_type item_json",
+}
+
+
+def check_schema(db):
+    for table, fields in PROJECTION_FIELDS.items():
+        actual = {r[1] for r in db.execute(f"PRAGMA table_xinfo({table})")}
+        if actual != set(fields.split()):
+            raise UnsupportedStore(f"Unreviewed Codex {table} schema")
 
 
 def encode_blob(value):
@@ -68,16 +88,31 @@ def fingerprint(db, thread, counts):
     return digest.hexdigest()
 
 
-def export(db, output, previous=None, *, prior_fingerprints=None):
-    db.row_factory = sqlite3.Row
-    db.execute("BEGIN")
-    identities = set()
+def source_counts(db):
+    """Independent of the per-thread cursors used for hashing and serialization."""
+    identities = {}
     expected = {}
     for table in TABLE_ORDER:
         expected[table] = db.execute(f"SELECT count(*) FROM {table}").fetchone()[0]
-        identities.update(row[0] for row in db.execute(f"SELECT DISTINCT thread_id FROM {table}"))
+        for thread, count in db.execute(f"SELECT thread_id, count(*) FROM {table} GROUP BY thread_id"):
+            if not isinstance(thread, str):
+                raise ValueError("Unassigned Codex projection row")
+            identities.setdefault(thread, Counter())[table] = count
     if not identities:
         raise ValueError("The captured Codex projection contains no conversations")
+    return identities, expected
+
+
+def census_digest(identities):
+    return hashlib.sha256(json.dumps(identities, sort_keys=True).encode()).hexdigest()
+
+
+def export(db, output, previous=None, *, prior_fingerprints=None):
+    db.row_factory = sqlite3.Row
+    db.execute("BEGIN")
+    if prior_fingerprints is not None:
+        check_schema(db)
+    identities, expected = source_counts(db)
     files, revisions, counts = [], {}, Counter()
     fingerprints = {}
     for number, thread in enumerate(sorted(identities), 1):
@@ -87,7 +122,11 @@ def export(db, output, previous=None, *, prior_fingerprints=None):
         if prior_fingerprints is not None:
             key = (folder / "projection.jsonl").relative_to(output).as_posix()
             sibling = (folder / "transcript.md").relative_to(output).as_posix()
-            fingerprints[key] = fingerprint(db, thread, counts)
+            scanned = Counter()
+            fingerprints[key] = fingerprint(db, thread, scanned)
+            if scanned != identities[thread]:
+                raise ValueError("Codex thread fingerprint count differs from the source")
+            counts.update(scanned)
             if (prior_fingerprints.get(key) == fingerprints[key] and previous
                     and key in previous and sibling in previous):
                 revisions.update({key: previous[key], sibling: previous[sibling]})
@@ -97,6 +136,7 @@ def export(db, output, previous=None, *, prior_fingerprints=None):
         folder.mkdir(parents=True, exist_ok=prior_fingerprints is not None)
         if folder.resolve() != folder.absolute():
             raise ValueError("Unexpected linked projection directory")
+        written = Counter()
         with ((folder / "projection.jsonl").open("x", encoding="utf-8") as events,
               (folder / "transcript.md").open("x", encoding="utf-8") as transcript):
             transcript.write(f"# Codex conversation {thread}\n\n"
@@ -107,8 +147,11 @@ def export(db, output, previous=None, *, prior_fingerprints=None):
                     events.write(json_line({"table": table, "row": dict(row)}))
                     if table == "thread_items":
                         add_message(transcript, row)
-                    if prior_fingerprints is None:
-                        counts[table] += 1
+                    written[table] += 1
+        if written != identities[thread]:
+            raise ValueError("Codex projection row counts differ from the source scan")
+        if prior_fingerprints is None:
+            counts.update(written)
         entries = []
         for path in (folder / "projection.jsonl", folder / "transcript.md"):
             with path.open("rb") as stream:
@@ -133,6 +176,7 @@ def export(db, output, previous=None, *, prior_fingerprints=None):
     coverage = {"codex-projection": len(identities)}
     if prior_fingerprints is not None:
         coverage["codex_fingerprints"] = fingerprints
+        coverage["codex_row_census"] = census_digest(identities)
     return {"schema": 1, "files": files, "sqlite_databases": [],
             "revisions": revisions,
             "coverage": coverage, "projection_rows": expected}

@@ -8,7 +8,10 @@ from pathlib import Path
 import re
 import sqlite3
 
-from session_files import FileState, read_exact, sqlite_source_copy
+if __package__:
+    from .session_files import FileState, read_exact, sqlite_source_copy
+else:
+    from session_files import FileState, read_exact, sqlite_source_copy
 
 
 def encode(record):

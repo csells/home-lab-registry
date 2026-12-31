@@ -84,10 +84,13 @@ def generation(work):
         for table in ("publications", "attestations", "files", "search_files"):
             for row in db.execute(f"SELECT * FROM {table} ORDER BY rowid"):
                 h.update(json.dumps(row, separators=(",", ":")).encode() + b"\n")
-        for table in ("session_fields", "search_versions", "turn_settings", "session_objects", "turn_ranges", "turn_events"):
+        for table in ("session_fields", "search_versions", "turn_settings", "session_objects", "turn_ranges", "turn_events",
+                      "revision_format", "revision_info", "revision_links", "revision_facts", "revision_stream_inputs"):
             if db.execute("SELECT 1 FROM sqlite_master WHERE name=?", (table,)).fetchone():
                 h.update(table.encode())
-                for row in db.execute(f"SELECT * FROM {table} ORDER BY 1,2,3,4"):
+                order = {"revision_links": "1,2,3,4,5", "revision_facts": "1,2,3,4,5",
+                         "revision_format": "1"}.get(table, "1,2,3,4")
+                for row in db.execute(f"SELECT * FROM {table} ORDER BY {order}"):
                     h.update(json.dumps(row, separators=(",", ":")).encode() + b"\n")
         for token in sorted(exclusions(db)):
             h.update(b"excluded:" + token.encode() + b"\n")

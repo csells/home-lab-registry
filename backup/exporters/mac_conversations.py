@@ -247,7 +247,16 @@ def unmatched(root, profiles, known, issues):
     for profile in profiles:
         for folder in SESSION_DIRS.get(profile["agent"], ()):
             holders = TRANSCRIPT_FOLDERS.get(profile["agent"])
-            for parent, _, names in os.walk(root / profile["root"] / folder, onerror=unreadable):
+            start = root / profile["root"] / folder
+            # os.walk follows its top argument even when followlinks is false.
+            try:
+                if start.is_symlink():
+                    issues.append(str(start.relative_to(root)))
+                    continue
+            except OSError as error:
+                unreadable(error)
+                continue
+            for parent, _, names in os.walk(start, onerror=unreadable):
                 if holders and not holders & set(Path(parent).relative_to(root).parts):
                     continue
                 for name in names:
@@ -285,6 +294,9 @@ def outstanding(report):
     """What a person still has to look at, after the reviewed list."""
     reviewed = report.get("reviewed", {})
     result = {kind: sorted(set(report.get(kind, ())) - set(reviewed.get(kind, ()))) for kind in EXACT}
+    # A reviewed path issue cannot approve a different database at that path.
+    if report.get("changed_stores"):
+        result["issues"] = sorted(set(result["issues"]) | set(report["changed_stores"]))
     result.update({kind: sorted(n for n in report.get(kind, ()) if not accepted(n, reviewed.get(kind, ())))
                    for kind in PATTERNS})
     return {kind: names for kind, names in result.items() if names}

@@ -358,7 +358,12 @@ EXPORT_ERRORS = {
 
 
 def export_exit(error):
-    if os.environ.get("SESSION_EXPORT_STATUS") == "1":
+    # The collector's environment stops at SSH. Fixed remote commands take
+    # the checkpoint on stdin and return only a class code across that hop.
+    remote_stream = os.environ.get("SSH_CONNECTION") and (
+        "--since=-" in sys.argv or any(arg == "--since" and value == "-"
+                                       for arg, value in zip(sys.argv, sys.argv[1:])))
+    if os.environ.get("SESSION_EXPORT_STATUS") == "1" or remote_stream:
         return next((n for n, (_, cls) in EXPORT_ERRORS.items() if isinstance(error, cls)), 1)
     return 1
 
@@ -473,6 +478,10 @@ def capture(root: Path, output: Path, rules: dict, previous: dict | None = None,
         }
         if any(path.is_relative_to("goose/sessions") for path in required):
             raise ValueError("Goose projection overlaps native files")
+        active = {p["root"] for p in coverage["agent_profiles"] if p["status"] == "readable"}
+        observed_stores = mac_store_pins(root, goose)
+        report.update(mac_preflight(active, observed_stores, prior_mac, rules.get("expected_mac", {})))
+        report["issues"].extend(report["changed_stores"])
     if len({path.parent for path in goose}) != len(goose):
         raise ValueError("Goose databases must have distinct session directories")
     for db in goose:
@@ -597,6 +606,8 @@ def capture(root: Path, output: Path, rules: dict, previous: dict | None = None,
         else:
             import goose_sessions
     for db in sorted(goose):
+        if mac and not mac_store_allowed(root, db, report):
+            continue
         if sparse:
             census = {}
             if mac:
@@ -628,7 +639,6 @@ def capture(root: Path, output: Path, rules: dict, previous: dict | None = None,
         manifest["revisions"].update(projected["revisions"])
         coverage.update(projected["coverage"])
     if mac:
-        active = {p["root"] for p in coverage["agent_profiles"] if p["status"] == "readable"}
         report["profiles"] = sorted(active)
         matchers = session_tree.matchers({}, "native")
         report["unclassified"] = []
@@ -688,34 +698,9 @@ def capture(root: Path, output: Path, rules: dict, previous: dict | None = None,
                     report["streams"].append(name)
         report["unclassified"] = sorted(set(report["unclassified"]) |
                                         (set(prior_mac.get("unclassified", ())) - set(report["members"]) - classified))
-        # Carry an unresolved loss until the producer returns or an operator
-        # reconciles the baseline. A single empty scan must not erase the alert.
         baseline = prior_mac or {}
-        enrollment = rules.get("expected_mac", {})
-        # Must be supplied from a separately reviewed, pre-capture inventory.
-        expected = set(baseline.get("expected", ())) | set(enrollment.get("profiles", []))
-        enrolled = enrollment.get("stores", {})
-        report["preflight"] = bool(enrolled and enrollment.get("profiles"))
-        if not isinstance(enrolled, dict) or not isinstance(enrollment.get("profiles", []), list):
-            raise ValueError("Invalid independent Mac inventory")
-        for name, pin in enrolled.items():
-            if (relative_path(name).name != "sessions.db" or not isinstance(pin, list)
-                    or len(pin) != 2 or not all(type(value) is int for value in pin)):
-                raise ValueError("Invalid store enrollment")
-        expected.update(enrolled)
-        pins = dict(baseline.get("store_pins", {}))
-        # A reviewed replacement of a store supersedes the pin seen before it.
-        pins.update(enrolled)
-        for db in goose:
-            st = (root / db).lstat()
-            pin = [st.st_dev, st.st_ino]
-            if pins.setdefault(str(db), pin) != pin:
-                report["issues"].append(str(db))
-        report["store_pins"] = pins
-        expected.update(active)
-        expected.update(report["stores"])
-        report["expected"] = sorted(expected)
-        report["missing"] = sorted(expected - active - report["stores"].keys())
+        if mac_store_pins(root, goose) != observed_stores:
+            raise ValueError("Goose store changed during export")
         counts = {key: n for sessions in report["stores"].values() for key, n in sessions.items()}
         peaks = dict(baseline.get("message_peaks", {}))
         for key, count in counts.items():
@@ -786,6 +771,51 @@ def required_reports(source):
     return required
 
 
+def mac_store_pins(root, paths):
+    pins = {}
+    for path in paths:
+        info = (root / path).lstat()
+        if not stat.S_ISREG(info.st_mode):
+            raise ValueError("Goose store is no longer a regular file")
+        pins[path.as_posix()] = [info.st_dev, info.st_ino]
+    return pins
+
+
+def mac_store_allowed(root, path, report):
+    """Skip known replacements and stop on a swap since discovery."""
+    name = path.as_posix()
+    if name in report["changed_stores"]:
+        return False
+    if mac_store_pins(root, [path])[name] != report["store_pins"][name]:
+        raise ValueError("Goose store changed during discovery")
+    return True
+
+
+def mac_preflight(active, stores, baseline, enrollment):
+    """Keep observed roots separate from an independently reviewed enrollment."""
+    profiles = enrollment.get("profiles", [])
+    enrolled = enrollment.get("stores", {})
+    if (not isinstance(enrolled, dict) or not isinstance(profiles, list)
+            or not all(isinstance(p, str) and str(relative_path(p)) == p for p in profiles)
+            or len(set(profiles)) != len(profiles) or set(profiles).intersection(enrolled)):
+        raise ValueError("Invalid independent Mac inventory")
+    for name, pin in enrolled.items():
+        if (str(relative_path(name)) != name or relative_path(name).name != "sessions.db"
+                or not isinstance(pin, list) or len(pin) != 2 or not all(type(v) is int for v in pin)):
+            raise ValueError("Invalid store enrollment")
+    # A reviewed replacement supersedes the old pin. Discovery never does.
+    pins = stores | baseline.get("store_pins", {}) | enrolled
+    present = set(active) | stores.keys()
+    expected = set(baseline.get("expected", ())) | set(profiles) | enrolled.keys() | present
+    # Temporary absence changes availability, never enrollment. Otherwise a
+    # return would send a second discovery alert for the same outstanding root.
+    pending = set(baseline.get("unreviewed_roots", ())) - set(profiles) - enrolled.keys()
+    unreviewed = pending | (set(active) - set(profiles)) | (stores.keys() - enrolled.keys())
+    return dict(preflight=bool(profiles and enrolled), store_pins=pins, expected=sorted(expected),
+                changed_stores=sorted(name for name, pin in stores.items() if pins[name] != pin),
+                missing=sorted(expected - present), unreviewed_roots=sorted(unreviewed))
+
+
 class Problem(str):
     """A warning, with a mark for each item behind it. A new gap can be told
     from a known one without its private path leaving the archive."""
@@ -803,6 +833,10 @@ def discovery_gaps(source, gaps):
     counts = ", ".join(f"{kind} {len(items)}" for kind, items in sorted(gaps.items()))
     return Problem(f"{source} has unresolved conversation discovery gaps ({counts})",
                    [f"{kind}/{item}" for kind, items in gaps.items() for item in items])
+
+
+def coverage_marks(problems):
+    return sorted({mark for p in problems if isinstance(p, Problem) for mark in p.marks})
 
 
 def coverage_problems(source, manifest):
@@ -833,7 +867,10 @@ def coverage_problems(source, manifest):
     if gaps:
         problems.append(discovery_gaps(name, gaps))
     if "mac_conversations" in coverage:
-        import mac_conversations
+        if __package__:
+            from . import mac_conversations
+        else:
+            import mac_conversations
         report = coverage["mac_conversations"]
         gaps = mac_conversations.outstanding(report | {"protected_files": raw.get("protected_files", [])})
         for metric in ("blocked_selectors", "excluded_selectors"):
@@ -841,6 +878,8 @@ def coverage_problems(source, manifest):
                 gaps[metric] = raw[metric]
         if not report["preflight"] or not report["expected"]:
             gaps["enrollment"] = ["missing"]
+        if report.get("unreviewed_roots"):
+            gaps["unreviewed_roots"] = report["unreviewed_roots"]
         if gaps:
             problems.append(discovery_gaps(name, gaps))
     closed = [profile["root"] for profile in coverage.get("agent_profiles", [])
@@ -1035,7 +1074,10 @@ def main() -> int:
     parser.add_argument("--since", type=Path, help="previous durable manifest, or - for stdin")
     parser.add_argument("--verify", type=Path, help="verify an extracted capture")
     parser.add_argument("--scratch", type=Path, help="existing disk-backed directory for SQLite verification")
+    parser.add_argument("--witness-fd", type=int, help="Inherited private session custodian socket")
     args = parser.parse_args()
+    if args.witness_fd is not None and (args.verify or not args.config):
+        parser.error("Witnessing requires a session export configuration")
     os.umask(0o077)
     if args.scratch is not None and args.verify is None:
         parser.error("--scratch requires --verify")
@@ -1056,6 +1098,8 @@ def main() -> int:
     prior_retention = prior_mac = prior_coverage = None
     retry = set()
     supports_delta = "codex_sessions" in rules or rules.get("session_members") is True
+    if args.witness_fd is not None and rules.get("session_members") is not True:
+        parser.error("Witnessing requires session members")
     if args.since is not None:
         if args.since == Path("-") and supports_delta and sys.stdin.buffer.peek(2)[:2] == b"\x1f\x8b":
             with gzip.GzipFile(fileobj=sys.stdin.buffer, mode="rb") as stream:
@@ -1086,6 +1130,11 @@ def main() -> int:
         manifest = capture(root, output, rules, previous, prior_retention=prior_retention, retry=retry,
                            prior_mac=prior_mac, prior_coverage=prior_coverage)
         require_space(output, reserve)
+        if args.witness_fd is not None:
+            import producer_witness
+            if manifest.get("sqlite_databases") or manifest["coverage"].get("session_members") is not True:
+                raise ValueError("Only session manifests can be witnessed")
+            producer_witness.offer(args.witness_fd, "native", (json.dumps(manifest, indent=2) + "\n").encode())
         offsets = {}
         if delta:
             import session_delta

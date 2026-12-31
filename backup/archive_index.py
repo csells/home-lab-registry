@@ -239,6 +239,9 @@ def limitations(db):
     """Archive-wide coverage limits. Never attribute missing settings to a default."""
     tables = {t for t, in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
     counts = {}
+    if "revision_info" in tables:
+        counts["unknown_start_files"], = db.execute(
+            "SELECT count(*) FROM revision_info WHERE started_day IS NULL").fetchone()
     coverage = turn_coverage(db, tables)
     if coverage:
         counts["turn_coverage"] = coverage
@@ -356,6 +359,7 @@ def describe_sessions(db, entries):
     """Report current metadata separately from evidence about an individual turn."""
     if not entries or not db.execute("SELECT 1 FROM sqlite_master WHERE name='session_fields'").fetchone():
         return
+    revisions = db.execute("SELECT 1 FROM sqlite_master WHERE name='revision_info'").fetchone()
     fields = {session_key(row["path"]): {} for row in entries}
     placeholders = ",".join("?" for _ in fields)
     for owner, field, value in db.execute(
@@ -368,9 +372,23 @@ def describe_sessions(db, entries):
         if len(parts) == 3 and all(parts):
             row["session"] = dict(machine=parts[0], provider=parts[1], id=parts[2],
                                   started_day=session_day(row["path"]), current_fields=fields[key])
+            if revisions:
+                pair = row["path"], row["pin"]
+                info = db.execute("""SELECT observed,started_day,
+                    EXISTS(SELECT 1 FROM search_files f WHERE f.path=r.path AND f.hash=r.pin)
+                    FROM revision_info r WHERE path=? AND pin=?""", pair).fetchone()
+                if not info:
+                    raise BrowseError("Missing revision metadata")
+                revision = {}
+                for field, value in db.execute("""SELECT DISTINCT field,value FROM revision_fields
+                        WHERE path=? AND pin=? ORDER BY field,value""", pair):
+                    revision.setdefault(field, []).append(value)
+                row["session"].update(observed_at=info[0], started_day=info[1], revision_fields=revision,
+                                      metadata_scope="current" if info[2] else "revision")
 
 
-def restrict_sessions(db, req, where, args):
+def restrict_sessions(db, req, where, args, *, deferred_dates=None):
+    revisions = db.execute("SELECT 1 FROM sqlite_master WHERE name='revision_info'").fetchone()
     for key, op in (("started_from", ">="), ("started_through", "<=")):
         value = req.get(key)
         if value is None:
@@ -380,9 +398,15 @@ def restrict_sessions(db, req, where, args):
                 raise ValueError
         except (TypeError, ValueError):
             raise BrowseError("Use a UTC date in YYYY-MM-DD format.") from None
-        db.create_function("session_day", 1, session_day, deterministic=True)
-        where += f" AND session_day(f.path){op}?"
-        args.append(value)
+        if not revisions:
+            db.create_function("session_day", 1, session_day, deterministic=True)
+        day = ("(SELECT started_day FROM revision_info WHERE path=f.path AND pin=f.hash)"
+               if revisions else "session_day(f.path)")
+        if deferred_dates is not None:
+            deferred_dates.append((day, op, value))
+        else:
+            where += f" AND {day}{op}?"
+            args.append(value)
     fields = ("machine", "model_provider", "model", "effort", "reasoning_effort",
               "parent_thread_id", "child_thread_id", "project_id", "working_dir", "agent_role", "session_id",
               "application", "lifecycle_owner_thread_id", "owned_thread_id", "source_thread_id", "fork_thread_id")
@@ -402,9 +426,40 @@ def restrict_sessions(db, req, where, args):
         else:
             if not db.execute("SELECT 1 FROM sqlite_master WHERE name='session_fields'").fetchone():
                 raise BrowseError("Publish the metadata index before using session filters")
-            where += " AND session_key(f.path) IN (SELECT owner FROM session_fields WHERE field=? AND value=?)"
-            args.extend(("reasoning_effort" if field == "effort" else field, value))
+            predicate = "session_key(f.path) IN (SELECT owner FROM session_fields WHERE field=? AND value=?)"
+            condition = ("reasoning_effort" if field == "effort" else field, value)
+            args.extend(condition)
+            if req.get("history"):
+                if not revisions:
+                    raise BrowseError("Publish revision metadata before filtering history")
+                predicate = f"""((EXISTS (SELECT 1 FROM search_files h WHERE h.path=f.path AND h.hash=f.hash)
+                                   AND {predicate})
+                              OR (EXISTS (SELECT 1 FROM search_versions v WHERE v.path=f.path AND v.hash=f.hash)
+                                  AND EXISTS (SELECT 1 FROM revision_fields r WHERE r.path=f.path AND r.pin=f.hash
+                                              AND r.field=? AND r.value=?)))"""
+                args.extend(condition)
+            where += " AND " + predicate
     return where
+
+
+def date_coverage(db, sql, args, day, provider):
+    """Count matching pins before date bounds, once per revision even for turn hits."""
+    extra = []
+    if provider is not None:
+        if not isinstance(provider, str) or not provider or "/" in provider:
+            raise BrowseError("Use one provider folder name.")
+        db.create_function("provider_of", 1, provider_of, deterministic=True)
+        sql += " AND provider_of(f.path)=?"
+        extra.append(provider)
+    total, dated = db.execute(f"""SELECT count(*),count({day}) FROM (
+        SELECT DISTINCT path,pin AS hash FROM ({sql})
+    ) f""", [*args, *extra]).fetchone()
+    return dict(matching_revisions=total, undated_revisions=total - dated)
+
+
+def provider_of(member):
+    parts = member.split("/", 3)
+    return parts[2] if len(parts) == 4 else "unknown"
 
 
 def turn_matches(db, req, query, args, where):
@@ -494,8 +549,12 @@ def indexed(req, database, reader, confdir=None):
         offset = req.get("offset", 0)
         if type(offset) is not int or not 0 <= offset < 2**60:
             raise BrowseError("Invalid page.")
-        args = [prefix, prefix]
-        where = "substr(f.path,1,length(?))=?"
+        # Paths use SQLite's BINARY order. The byte after "/" is "0",
+        # so this half-open interval contains exactly the descendants.
+        # Both current and historical tables can seek by their path keys.
+        args = [prefix, prefix[:-1] + "0"]
+        dates = []
+        where = "f.path>=? AND f.path<?"
         if req["op"] == "collection-search":
             query = req.get("query")
             if not isinstance(query, str) or not 2 <= len(query.strip()) <= 256:
@@ -508,9 +567,9 @@ def indexed(req, database, reader, confdir=None):
                 db.execute("BEGIN")
                 db.create_function("session_key", 1, session_key, deterministic=True)
                 prefix_args = len(args)
-                where = restrict_sessions(db, req, where, args)
+                where = restrict_sessions(db, req, where, args, deferred_dates=dates)
                 turns = any(req.get(k) is not None for k in ("turn_id", "turn_model", "turn_effort"))
-                metadata_only = query == "mime:*" and (len(args) > prefix_args or req.get("conversations")
+                metadata_only = query == "mime:*" and (dates or len(args) > prefix_args or req.get("conversations")
                                                        or req.get("provider") is not None)
                 if turns:
                     sql = turn_matches(db, req, query, args, where)
@@ -569,14 +628,20 @@ def indexed(req, database, reader, confdir=None):
             if not db.in_transaction:
                 db.execute("BEGIN")
             metadata = {}
+            coverage = None
+            if dates:
+                if req.get("include_providers") or req.get("include_sessions") or req.get("conversations") is True:
+                    coverage = date_coverage(db, sql, args, dates[0][0], req.get("provider"))
+                for day, op, value in dates:
+                    sql += f" AND {day}{op}?"
+                    args.append(value)
             if req["op"] == "collection-search" and req.get("conversations") is True:
-                return grouped_hits(db, req, sql, order, args, offset)
+                result = grouped_hits(db, req, sql, order, args, offset)
+                if coverage:
+                    result["limitations"]["before_date_filter"] = coverage
+                return result
             if req["op"] == "collection-search" and (req.get("include_providers") or req.get("provider") is not None):
                 # Count paths across machines before narrowing or paging.
-                def provider_of(member):
-                    parts = member.split("/", 3)
-                    return parts[2] if len(parts) == 4 else "unknown"
-
                 db.create_function("provider_of", 1, provider_of, deterministic=True)
                 counts = dict(db.execute(
                     f"SELECT provider_of(path), count(*) FROM ({sql}) GROUP BY 1 ORDER BY 2 DESC, 1", args
@@ -601,7 +666,10 @@ def indexed(req, database, reader, confdir=None):
             entries = [dict(row) for row in rows]
             if req["op"] == "collection-search" and (req.get("include_providers") or req.get("include_sessions")):
                 describe_sessions(db, entries)
-                if limits := limitations(db):
+                limits = limitations(db)
+                if coverage:
+                    limits["before_date_filter"] = coverage
+                if limits:
                     metadata["limitations"] = limits
             return {**metadata, "entries": entries, "total": total}
 

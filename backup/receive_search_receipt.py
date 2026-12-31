@@ -290,6 +290,27 @@ def reconcile(dbpath, library, inventory):
         raise ValueError("Conversation census differs from published library or search pins")
 
 
+class ProtectedReceiver(ValueError):
+    """The legacy receiver cannot authenticate a recovered source."""
+
+
+def require_legacy_catalog(db):
+    # A files-only restore deliberately has empty checkpoints. A journal
+    # restore requires witnessed writes. Neither is a fresh legacy seed.
+    if db.execute("""SELECT 1 FROM sqlite_master
+            WHERE (type='trigger' AND name GLOB 'prevent_admission_*')
+               OR (type='table' AND name IN
+                   ('fleet_history','fleet_policy','fleet_commitments','fleet_resume'))
+            LIMIT 1""").fetchone():
+        raise ProtectedReceiver("Recovered catalogs require authenticated admission")
+
+
+def require_legacy_writer(work):
+    uri = (work / "locations.db").resolve(strict=True).as_uri() + "?mode=ro"
+    with closing(sqlite3.connect(uri, uri=True)) as db:
+        require_legacy_catalog(db)
+
+
 def local_library(config):
     work = Path(config["work"])
     library = Path(config["library"]).resolve(strict=True)
@@ -311,6 +332,9 @@ def local_library(config):
 
 def apply(config, stream):
     p = Path(config["work"])
+    # Reject before consuming a header. Recheck under the writer lock in
+    # case a restore switched the catalog while the sender was connecting.
+    require_legacy_writer(p)
     header = json.loads(stream.readline(65536))
     marker, mid = header["marker"], header["id"]
     sid, pin = marker["snapshot"], marker["capture_sha256"]
@@ -325,6 +349,7 @@ def apply(config, stream):
     profiles = json.loads((p / "profiles.json").read_bytes())
     with (p / "locations.lock").open("r" if "library" in config else "a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
+        require_legacy_writer(p)
         require_idle(p)
         if (p / "fleet-pending").exists():
             raise ValueError("Finish pending session export first")
@@ -494,6 +519,7 @@ def maintain(config):
     pointer = work / "drive-index.json"
     with (work / "locations.lock").open("r") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
+        require_legacy_writer(work)
         require_idle(work)
         library = local_library(config)
         retire_generations(library)

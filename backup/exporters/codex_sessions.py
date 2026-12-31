@@ -71,6 +71,14 @@ def reader(root, rel):
         raise session_files.Changed("Codex store replaced during export")
 
 
+def check_metadata_counts(db, records, fields):
+    for table, key in fields.items():
+        expected = db.execute(f"SELECT count(*) FROM {table}").fetchone()[0]
+        observed = sum((key in r) if key == "thread" else len(r.get(key, ())) for r in records.values())
+        if observed != expected:
+            raise ValueError(f"Codex {table} count differs from the source")
+
+
 def metadata(root, stores):
     records = defaultdict(dict)
     with reader(root, stores["state"]) as db:
@@ -91,12 +99,16 @@ def metadata(root, stores):
             FROM thread_attachments ORDER BY thread_id, id
         """):
             records[row["thread_id"]].setdefault("attachments", []).append(dict(row))
+        check_metadata_counts(db, records, {"threads": "thread", "thread_spawn_edges": "parents",
+                                            "thread_attachments": "attachments"})
     with reader(root, stores["goals"]) as db:
+        db.execute("BEGIN")
         for row in db.execute("""
             SELECT thread_id, goal_id, objective, status, created_at_ms, updated_at_ms
             FROM thread_goals ORDER BY thread_id, goal_id
         """):
             records[row["thread_id"]].setdefault("goals", []).append(dict(row))
+        check_metadata_counts(db, records, {"thread_goals": "goals"})
     return records
 
 
@@ -124,16 +136,30 @@ def history_generation(root, rel):
     return hashlib.sha256(repr(sorted(group.items())).encode()).hexdigest()
 
 
+def verify_history_census(db, checkpoint):
+    codex_projection.check_schema(db)
+    identities, _ = codex_projection.source_counts(db)
+    digest = codex_projection.census_digest(identities)
+    keys = {f"codex-projection/{k}/projection.jsonl" for k in identities}
+    if digest != checkpoint["codex_row_census"] or keys != checkpoint["codex_fingerprints"].keys():
+        raise session_files.Changed("Codex source census differs from the checkpoint")
+    return digest
+
+
 def history(root, output, store, previous, checkpoint):
     before = history_generation(root, store)
     old = checkpoint.get("codex_fingerprints", {})
     members = {name: pin for name, pin in previous.items()
                if Path(name).name in {"projection.jsonl", "transcript.md"}}
-    if (old and before == checkpoint.get("codex_generation")
+    if (old and checkpoint.get("codex_row_census") and before == checkpoint.get("codex_generation")
             and len(members) == 2 * len(old)
             and all(key in members and str(Path(key).with_name("transcript.md")) in members for key in old)):
+        with reader(root, store) as db:
+            db.execute("BEGIN")
+            digest = verify_history_census(db, checkpoint)
         return dict(files=[], revisions=members, coverage={
             "codex-projection": len(old), "codex_fingerprints": old, "codex_generation": before,
+            "codex_row_census": digest,
         })
     with reader(root, store) as db:
         result = codex_projection.export(db, output, previous, prior_fingerprints=old)
@@ -183,7 +209,9 @@ def capture(root, output, selected, previous, checkpoint, reserve):
         for identity, record in metadata(root, stores).items():
             yield identity, "metadata.json", codex_projection.json_line(record).encode()
 
-    group("metadata.json", lambda: [history_generation(root, stores[k]) for k in ("state", "goals")], records)
+    # Recheck any metadata checkpoint predating the source count comparisons.
+    group("metadata.json", lambda: ["counted-v1", history_generation(root, stores["state"]),
+                                    history_generation(root, stores["goals"])], records)
     for rel in sorted(aggregates):
         group(HISTORIES[str(rel)][1], lambda: history_generation(root, rel), lambda: split_history(root, rel))
     return result

@@ -160,6 +160,14 @@ def event_data(kind, raw, session_export):
     return None if session_export and kind == "provider.env-resolved" else json.loads(raw)
 
 
+def check_event_count(db, thread, ledger):
+    # Use the covering index, independently of EVENTS, while this thread's
+    # WAL window is still open. A later fleet census can race a new append.
+    expected = db.execute("SELECT count(*) FROM events WHERE thread_id=?", (thread,)).fetchone()[0]
+    if type(ledger.get("events")) is not int or ledger["events"] != expected:
+        raise ValueError("BB thread event count differs from the source")
+
+
 def revision(db, metadata: tuple, tables: set[str], ledger, session_export=False, metrics=None) -> str:
     thread = metadata[0]
     digest = hashlib.sha256()
@@ -248,6 +256,9 @@ def export(database: Path, output: Path, attachments: list[Path], previous: dict
         '''
         threads = db.execute(thread_query + ' ORDER BY t.created_at, t.id').fetchall()
         if session_export:
+            expected_threads = db.execute("SELECT count(*) FROM threads WHERE deleted_at IS NULL").fetchone()[0]
+            if len(threads) != expected_threads or len({row[0] for row in threads}) != expected_threads:
+                raise ValueError("BB thread census differs from the source")
             # Never spend an unchanged generation after a racing write.
             unchanged = unchanged and generation == session_files.settled_store(database)
         rolling = session_export and not unchanged and db.execute("PRAGMA journal_mode").fetchone()[0] == "wal"
@@ -337,6 +348,8 @@ def export(database: Path, output: Path, attachments: list[Path], previous: dict
                     [revision(db, metadata, local_tables, None if session_export else ledger, session_export, metrics),
                      attachments_before], ensure_ascii=False).encode("utf-8")).hexdigest()
             if reusable and previous[thread] == current:
+                if session_export:
+                    check_event_count(db, thread, prior_ledgers[thread])
                 ledgers[thread] = prior_ledgers[thread]
                 pins[thread] = old_pins[thread]
                 revisions[thread] = current
@@ -388,6 +401,8 @@ def export(database: Path, output: Path, attachments: list[Path], previous: dict
                 if missing:
                     transcript.write(f'\n{len(missing)} recorded attachments could not be recovered.\n')
             ledgers[thread] = ledger.receipt()
+            if session_export:
+                check_event_count(db, thread, ledgers[thread])
             if not ledger.continuous:
                 gaps.add(f"{thread} after {ledger.previous['events']} {ledger.previous['sha256'][:12]}")
             write_json(folder / 'assets.json', links)
@@ -436,6 +451,18 @@ def export(database: Path, output: Path, attachments: list[Path], previous: dict
     print(f'{omitted_assets} historical attachment references lack source bytes')
 
 
+def send_export(root, previous, witness_fd, output):
+    if witness_fd is not None:
+        import producer_witness
+        producer_witness.offer(witness_fd, "bb", (root / "manifest.json").read_bytes())
+    if "accept_prefix" in previous:
+        bb_history.send_suffixes(root, previous)
+    with tarfile.open(fileobj=output, mode="w|") as archive:
+        for path in sorted(root.rglob("*")):
+            if path.is_file():
+                archive.add(path, arcname=path.relative_to(root), recursive=False)
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--database', type=Path, required=True)
@@ -447,7 +474,10 @@ def main() -> int:
     parser.add_argument('--thread', action='append', default=[])
     parser.add_argument("--session-export", action="store_true",
                         help="Read each conversation consistently and retain explicit thread settings")
+    parser.add_argument("--witness-fd", type=int, help="Inherited private session custodian socket")
     args = parser.parse_args()
+    if args.witness_fd is not None and not (args.session_export and args.tar and not args.thread):
+        parser.error("Witnessing requires an unfiltered session export over tar")
     os.umask(0o077)
     previous = {'schema': 1, 'revisions': {}}
     if args.since is not None:
@@ -463,12 +493,7 @@ def main() -> int:
         root = Path(directory) / 'bb'
         with redirect_stdout(sys.stderr):
             export(database, root, attachments, previous['revisions'], set(args.thread), previous, session_export=args.session_export)
-            if args.session_export and "accept_prefix" in previous:
-                bb_history.send_suffixes(root, previous)
-        with tarfile.open(fileobj=sys.stdout.buffer, mode='w|') as archive:
-            for path in sorted(root.rglob('*')):
-                if path.is_file():
-                    archive.add(path, arcname=path.relative_to(root), recursive=False)
+        send_export(root, previous if args.session_export else {}, args.witness_fd, sys.stdout.buffer)
     return 0
 
 

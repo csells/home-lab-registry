@@ -107,7 +107,8 @@ provisional. Check mirrors, aliases and tied revisions before counting sessions.
 
 ## Find and read evidence
 
-Search returns files in Recoll relevance order. Inspect promising files
+Text searches return files in Recoll relevance order. The `mime:*`
+inventory uses stable path and pin order. Inspect promising files
 before refining the query.
 Paths alone cannot tell you who asked, what changed or whether work finished.
 For a large file, locate matching records on the VM and inspect their neighbors.
@@ -128,6 +129,13 @@ Counts describe matching files, not sessions. A session can match in its main
 file and again in saved output under `outputs`, `tool-results` or `attachments`.
 Sometimes a prompt or rendering is all that survives. Use `list` or `exec` for
 binary attachments, sidecars and older revisions. A prompt alone establishes a request.
+
+Use `--started-from` and `--started-through` for inclusive UTC start dates.
+When present, `limitations.before_date_filter` counts matching file
+revisions after all other filters, before grouping or paging. Its
+`undated_revisions` are omitted by date filters. Remove the bounds to
+inspect them. Older readers can report only the archive-wide
+`unknown_start_files`, which cannot explain a specific empty result.
 
 For chronology, the date in a path describes when a session started. A
 request may arrive months later. Locate the original message, confirm its

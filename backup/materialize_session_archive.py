@@ -63,7 +63,8 @@ def inventory(db, *, indexed=False):
     }
     result = {}
     if indexed:
-        projections.update(search_files="path,hash,bytes", search_versions="path,hash,bytes",
+        projections.update(revision_format="*", revision_info="*", revision_links="*", revision_facts="*", revision_stream_inputs="*",
+                           search_files="path,hash,bytes", search_versions="path,hash,bytes",
                            session_fields="*", turn_settings="*", session_context_inputs="*", session_media="*")
         result.update(turn_inventory(db))
     for table, columns in projections.items():
@@ -71,6 +72,9 @@ def inventory(db, *, indexed=False):
             "origins": "snapshot,member", "attestations": "snapshot,proof",
             "files": "path,snapshot,member", "session_objects": "path,snapshot,member",
             "fleet_sources": "source", "search_versions": "path,hash",
+            "revision_info": "path,pin", "revision_links": "path,pin,source,digest,owner",
+            "revision_facts": "source,digest,owner,field,value",
+            "revision_stream_inputs": "path,pin",
             "session_fields": "source,owner,field,value", "turn_settings": "source,offset",
         }.get(table, "1")
         digest = hashlib.sha256()

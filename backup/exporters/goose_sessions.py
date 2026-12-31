@@ -79,6 +79,18 @@ def export_message(folder: Path, row: sqlite3.Row, transcript: list[str], assets
             "created_at": message["created_timestamp"], "content": content, "source": message}
 
 
+def check_message_counts(db, store, observed):
+    """Compare each session, including empty sessions and reused revisions."""
+    prefix = hashlib.sha256(store.encode()).hexdigest() + "." if store else ""
+    expected = {prefix + row[0]: 0 for row in db.execute("SELECT id FROM sessions")}
+    for owner, count in db.execute("SELECT session_id, count(*) FROM messages GROUP BY session_id"):
+        if not isinstance(owner, str) or prefix + owner not in expected:
+            raise ValueError("Goose message without a session")
+        expected[prefix + owner] = count
+    if expected != observed or any(type(count) is not int for count in observed.values()):
+        raise ValueError("Goose per-session message counts differ from the source")
+
+
 def capture(db_path: Path, output: Path, prefix: Path, previous: dict, *, store=None, census=None,
             continuity=None, reserve=0, sparse=False, checkpoint=None, metrics=None) -> tuple:
     if db_path.resolve(strict=True) != db_path or not db_path.is_file():
@@ -235,6 +247,8 @@ def capture(db_path: Path, output: Path, prefix: Path, previous: dict, *, store=
                     print(f"[{number}/{len(sessions)}] Goose sessions checked", file=sys.stderr, flush=True)
         if observed != expected:
             raise ValueError("Goose source message count differs from export")
+        if sparse:
+            check_message_counts(db, store, census)
     if assets:
         directory = data / "attachments"
         try:
@@ -276,10 +290,13 @@ def incremental(path, output, previous, store, census, current, prior, coverage,
     receipts = coverage.setdefault("goose_stores", {})
     if (before and coverage["member_pass"] and old and old.get("format") == 2 and old["generation"] == before
             and old["members"].items() <= previous.items() and generation(path) == before):
+        counts = {owner: item["count"] for owner, item in old["rows"].items()}
+        with readonly_store(path) as db:
+            check_message_counts(db, store, counts)
         metrics["reused_stores"] += 1
         receipts[key] = old
         current["rows"].update(old["rows"])
-        census.update({owner: item["count"] for owner, item in old["rows"].items()})
+        census.update(counts)
         return [], old["members"], {}, len(census)
     issues = len(current["issues"])
     per_owner = {}

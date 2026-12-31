@@ -18,11 +18,12 @@ import local_archive
 import thread_purge
 from collections import Counter
 from exporters import fleet_wire, mac_conversations, purge_filter, session_members, session_tree, worker_journal
-from exporters.session_files import inventory_stamp
+from exporters.session_files import coverage_marks, coverage_problems, inventory_stamp
 from index_archive_receipts import component, file_digest
 from latest_search import publish_latest, sync_directory
 from local_capture import capture_scratch, cleanup_capture, collect_one
 from receive_search_receipt import local_library, register_sources, reconcile, save, require_populated_index
+from receive_search_receipt import require_legacy_catalog, require_legacy_writer
 
 
 def now():
@@ -43,6 +44,7 @@ def binding(config, name):
 
 def checkpoint(database, name, profile):
     with closing(sqlite3.connect(database)) as db, db:
+        require_legacy_catalog(db)
         db.execute("""CREATE TABLE IF NOT EXISTS fleet_sources(
                    source TEXT PRIMARY KEY, binding TEXT, receipt TEXT, stamp TEXT, manifest BLOB)""")
         row = db.execute("SELECT binding,manifest FROM fleet_sources WHERE source=?", (name,)).fetchone()
@@ -60,6 +62,7 @@ def sync_tree(folder):
 
 
 def finish(work, library, config, *, checkpoint_stamp=None):
+    require_legacy_writer(work)
     pending = work / "fleet-pending"
     cap = json.loads((pending / "receipt.json").read_bytes())
     name, = cap["sources"]
@@ -110,11 +113,97 @@ def finish(work, library, config, *, checkpoint_stamp=None):
                 stored_bytes=result["stored_bytes"], members=len(inventory), changed=result["changed"])
 
 
-def remember(database, name, profile, sid, data, *, stamp=None):
+def member_digest(doc, kind):
+    """Bind the whole inventory, including members absent from an idle delta."""
+    if kind == "bb":
+        return digest([doc["member_pins"], doc["attachment_ledgers"]])
+    return digest(doc["revisions"])
+
+
+def source_receipt(name, kind, bound, stamp, checksum):
+    return digest(dict(stamp=stamp, binding=bound, sources={name: dict(kind=kind, sha256=checksum)}))
+
+
+def publication_time(db, sid):
+    row = db.execute("""SELECT p.stamp FROM publications p JOIN attestations a USING(snapshot)
+                        WHERE p.snapshot=? AND p.manifest=p.snapshot AND a.proof='local'
+                        AND a.manifest=p.snapshot""", (sid,)).fetchone()
+    return row[0] if row else None
+
+
+def store_checkpoint(db, name, profile, sid, data, stamp, *, idle=False):
+    """Keep one digest-only publication anchor across consecutive idle hours."""
+    if not db.in_transaction:
+        raise ValueError("Checkpoint needs a transaction")
+    bound = digest(profile)
+    db.execute("""CREATE TABLE IF NOT EXISTS fleet_idle(
+               source TEXT PRIMARY KEY, binding TEXT, publication TEXT, checkpoint_stamp TEXT,
+               manifest_digest TEXT, inventory_digest TEXT, policy_digest TEXT, current_receipt TEXT)""")
+    if idle:
+        kind = profile["kind"]
+        checksum = hashlib.sha256(data).hexdigest()
+        if sid != source_receipt(name, kind, bound, stamp, checksum):
+            raise ValueError("Unbound idle checkpoint")
+        prior = db.execute("SELECT binding,receipt,stamp,manifest FROM fleet_sources WHERE source=?",
+                           (name,)).fetchone()
+        incoming = json.loads(data)
+        if incoming["files"]:
+            raise ValueError("Idle checkpoint includes changes")
+        if prior and prior[0] != bound:
+            raise ValueError("Source binding changed")
+        saved = db.execute("""SELECT binding,current_receipt,inventory_digest,policy_digest,
+                                     publication,checkpoint_stamp,manifest_digest
+                              FROM fleet_idle WHERE source=?""", (name,)).fetchone()
+        if saved and not (prior and prior[3]):
+            raise ValueError("Stale idle anchor")
+        if prior and prior[3]:
+            _, old, when, raw = prior
+            # Reconciliation checks the reported pins, so a strict subset
+            # can pass. Compare with the last accepted membership inside the
+            # writer transaction, before replacing either checkpoint.
+            doc = json.loads(raw)
+            members = member_digest(doc, kind)
+            policy = digest(sorted(thread_purge.exclusions(db)))
+            previous = hashlib.sha256(raw).hexdigest()
+            if saved:
+                publication, start, checksum = saved[4:]
+                published = publication_time(db, publication)
+                if (saved[:4] != (bound, old, members, policy) or doc["files"] or not published
+                        or source_receipt(name, kind, bound, when, previous) != old
+                        or source_receipt(name, kind, bound, published, checksum) != publication
+                        or not datetime.fromisoformat(published) <= datetime.fromisoformat(start)
+                        < datetime.fromisoformat(when)):
+                    raise ValueError("Stale idle anchor")
+            if member_digest(incoming, kind) != members:
+                raise ValueError("Idle checkpoint changed membership")
+            if old == sid:
+                if when != stamp or raw != data:
+                    raise ValueError("Inconsistent idle replay")
+                return
+            if datetime.fromisoformat(stamp) <= datetime.fromisoformat(when):
+                raise ValueError("Idle checkpoint did not advance")
+            # Only a directly attested publication can start the chain. A
+            # legacy idle or scrubbed checkpoint remains a delta hint alone.
+            if saved:
+                db.execute("UPDATE fleet_idle SET current_receipt=? WHERE source=?", (sid, name))
+            else:
+                published = publication_time(db, old)
+                if published and source_receipt(name, kind, bound, published, previous) == old:
+                    if not doc["files"] or datetime.fromisoformat(when) < datetime.fromisoformat(published):
+                        raise ValueError("Invalid idle publication")
+                    db.execute("INSERT INTO fleet_idle VALUES(?,?,?,?,?,?,?,?)",
+                               (name, bound, old, when, previous, members, policy, sid))
+    else:
+        db.execute("DELETE FROM fleet_idle WHERE source=?", (name,))
+    db.execute("INSERT OR REPLACE INTO fleet_sources VALUES(?,?,?,?,?)", (name, bound, sid, stamp, data))
+
+
+def remember(database, name, profile, sid, data, *, stamp=None, idle=False):
     with closing(sqlite3.connect(database)) as db, db:
         db.execute("PRAGMA secure_delete=ON")
-        db.execute("INSERT OR REPLACE INTO fleet_sources VALUES(?,?,?,?,?)",
-                   (name, digest(profile), sid, stamp or now(), data))
+        db.execute("BEGIN IMMEDIATE")
+        require_legacy_catalog(db)
+        store_checkpoint(db, name, profile, sid, data, stamp or now(), idle=idle)
 
 
 def verify_idle(database, library, name, kind, manifest):
@@ -211,12 +300,13 @@ def retained_only(database, library, name, machine, manifest, previous):
 
 def collect(config, name, *, command=None):
     work = Path(config["work"]).resolve(strict=True)
-    profile = binding(config, name)
-    kind = profile["kind"]
     reserve = config.get("minimum_free_bytes", 1024**3)
     database = work / "locations.db"
     with (work / "locations.lock").open("r") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
+        require_legacy_writer(work)
+        profile = binding(config, name)
+        kind = profile["kind"]
         thread_purge.require_idle(work)
         library = local_library(config)
         if (work / "drive-pending.json").exists() or (work / "pending").exists():
@@ -252,6 +342,11 @@ def collect(config, name, *, command=None):
             manifest = json.loads(data)
             if manifest["coverage"].get("purge_unresolved"):
                 raise ValueError("Unresolved ownership in replay")
+            # Keep a source disappearance visible even when the receiver
+            # can still serve its last pin. Use the exclusion-filtered scope.
+            marks = coverage_marks(coverage_problems({"id": name}, manifest))
+            stats["coverage_marks"] = marks[:512]
+            stats["coverage_overflow"] = len(marks) > 512
             stats.update(deferred=len(manifest.get("deferred", [])),
                          missing=manifest.get("missing_attachments", 0))
             cap = dict(stamp=now(), binding=digest(profile),
@@ -267,7 +362,7 @@ def collect(config, name, *, command=None):
                 if prior is None and manifest["revisions"]:
                     raise ValueError("Missing initial payload")
                 verify_idle(database, library, name, kind, manifest)
-                remember(database, name, profile, digest(cap), data)
+                remember(database, name, profile, digest(cap), data, stamp=cap["stamp"], idle=True)
                 received = now()
                 result = dict(changed=False, indexed=0, stored_bytes=0, indexed_bytes=0)
             if kind == "native" and manifest["coverage"].get("worker_runs"):

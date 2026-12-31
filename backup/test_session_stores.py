@@ -84,6 +84,52 @@ class AttachmentEdits(unittest.TestCase):
 
 @unittest.skipUnless(os.environ.get("SESSION_STORE_REVIEW"), "needs an enrolled workstation")
 class StoreTests(unittest.TestCase):
+    def test_source_censuses_reject_omitted_rows(self):
+        import codex_projection
+        import codex_sessions
+        import goose_sessions
+        import mac_conversations
+
+        root = Path.home()
+        with session_files.readonly_store(root / ".bb/bb.db") as db:
+            thread, count = db.execute("""
+                SELECT thread_id, count(*) FROM events GROUP BY thread_id HAVING count(*) > 0 LIMIT 1
+            """).fetchone()
+            bb_legacy.check_event_count(db, thread, {"events": count})
+            with self.assertRaisesRegex(ValueError, "event count"):
+                bb_legacy.check_event_count(db, thread, {"events": count - 1})
+
+        stores = mac_conversations.inventory(root, {})[0]
+        self.assertTrue(stores)
+        for store in stores:
+            with session_files.readonly_store(root / store) as db:
+                counts = dict(db.execute("""
+                    SELECT s.id,count(m.id) FROM sessions s LEFT JOIN messages m
+                    ON s.id=m.session_id GROUP BY s.id
+                """))
+                goose_sessions.check_message_counts(db, None, counts)
+                if counts:
+                    counts.pop(next(iter(counts)))
+                    with self.assertRaisesRegex(ValueError, "per-session"):
+                        goose_sessions.check_message_counts(db, None, counts)
+
+        history, = (root / ".codex").glob("thread_history_[0-9]*.sqlite")
+        with session_files.readonly_store(history) as db:
+            codex_projection.check_schema(db)
+            with patch.dict(codex_projection.PROJECTION_FIELDS, thread_items="thread_id"):
+                with self.assertRaises(session_files.UnsupportedStore):
+                    codex_projection.check_schema(db)
+        paths = {}
+        for name in ("state", "goals"):
+            path, = (root / ".codex").glob(name + "_[0-9]*.sqlite")
+            paths[name] = path.relative_to(root)
+        records = codex_sessions.metadata(root, paths)
+        with session_files.readonly_store(root / paths["state"]) as db:
+            one = next(k for k in records if "thread" in records[k])
+            del records[one]["thread"]
+            with self.assertRaisesRegex(ValueError, "count differs"):
+                codex_sessions.check_metadata_counts(db, records, {"threads": "thread"})
+
     @unittest.skipUnless(os.getenv("SESSION_ATTACHMENT_REVIEW"), "requires enrolled BB attachment roots")
     def test_bb_attachment_reuse(self):
         """Exercise only the read paths of the enrolled attachment inventory."""
@@ -524,6 +570,12 @@ class StoreTests(unittest.TestCase):
             self.assertTrue(codex_sessions.rollout(home, dest, rel, parts, {}, {}, 0, False, set()))
             with redirect_stdout(io.StringIO()):
                 result = codex_projection.export(db, dest, prior_fingerprints={})
+            checkpoint = result["coverage"]
+            codex_sessions.verify_history_census(db, checkpoint)
+            with self.assertRaises(session_files.Changed):
+                codex_sessions.verify_history_census(db, dict(checkpoint, codex_fingerprints={}))
+            with self.assertRaises(session_files.Changed):
+                codex_sessions.verify_history_census(db, dict(checkpoint, codex_row_census=""))
             self.assertEqual(len(result["files"]), 2)
             self.assertFalse(parts["revisions"].keys() & result["revisions"].keys())
             for name, pin in (parts["revisions"] | result["revisions"]).items():

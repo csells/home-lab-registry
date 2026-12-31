@@ -20,7 +20,7 @@ import archive_query
 import local_archive
 
 
-def qualify(work, library, dashboard):
+def qualify(work, library, dashboard, *, revisions_only=False, streams_only=False, providers_only=False):
     class Handler(http.server.BaseHTTPRequestHandler):
         def log_message(self, *args):
             pass
@@ -65,35 +65,6 @@ def qualify(work, library, dashboard):
                 return self.send_error(400)
             self.reply("application/json", data)
 
-    with closing(sqlite3.connect((work / "locations.db").as_uri() + "?mode=ro", uri=True)) as db:
-        model, pin = db.execute("""SELECT e.model,f.hash FROM turn_events e JOIN search_files f ON f.path=e.source
-                                   WHERE e.model IS NOT NULL ORDER BY f.path,e.offset LIMIT 1""").fetchone()
-        owner, = db.execute("SELECT owner FROM session_fields WHERE field='application' LIMIT 1").fetchone()
-        from archive_index import goose_copies, mirror_pairs, session_key
-        present = {session_key(p) for p, in db.execute("SELECT path FROM search_files")}
-        native, bb = next(iter(mirror_pairs(db).items()))
-        copies = goose_copies(db)
-        repeated = {}
-        for key in present:
-            machine, provider, identity = key.split("/", 2)
-            if provider == "goose":
-                repeated.setdefault(identity, set()).add(machine)
-        shared = next(key.split("/", 2)[2] for key in copies)
-        different = next(identity for identity, machines in repeated.items() if len(machines) > 1
-                         and len({pin for pin, in db.execute(
-                             "SELECT DISTINCT hash FROM search_files WHERE path LIKE ?",
-                             (f"/%/goose/%/{identity}/current/session.json",))}) > 1)
-        child, parent = next((key, value) for key, value in db.execute(
-            "SELECT owner,value FROM session_fields WHERE field='parent_thread_id' ORDER BY owner")
-            if key in present and key.rsplit("/", 1)[0] + "/" + value in present)
-        fork, original = next((key, value) for key, value in db.execute(
-            "SELECT owner,value FROM session_fields WHERE field='source_thread_id' ORDER BY owner")
-            if key.split("/")[1] in ("pi", "claude-code") and key in present
-            and key.rsplit("/", 1)[0] + "/" + value in present)
-        workspace, directory = db.execute("""
-            SELECT owner,value FROM session_fields WHERE field='working_dir'
-            AND owner LIKE '%/bb/%' AND length(value) BETWEEN 1 AND 220
-            ORDER BY owner LIMIT 1""").fetchone()
     options = webdriver.ChromeOptions()
     options.add_argument("--headless")
     options.add_argument("--disable-background-networking")
@@ -137,6 +108,74 @@ def qualify(work, library, dashboard):
                     if "Byte " + str(hit["turn_offset"]) not in link.text:
                         raise ValueError("Browser turn offset differs")
 
+        if revisions_only or streams_only or providers_only:
+            from qualify_revision_fields import qualify as check_revisions, qualify_streams, qualify_providers
+
+            def check_details(request, expected):
+                compare_query(request, expected)
+                details = driver.find_elements(By.CSS_SELECTOR, ".snapshot-list li .session-links")
+                for node, hit in zip(details, expected["entries"], strict=True):
+                    session = hit["session"]
+                    if session["metadata_scope"] != "revision":
+                        if providers_only or streams_only:
+                            summary = node.find_element(By.CSS_SELECTOR, "summary")
+                            summary.click()
+                            if any(request[key] not in node.text for key in ("model", "application", "project_id",
+                                                                             "started_from") if key in request):
+                                raise ValueError("Missing current provider details")
+                            summary.click()
+                        continue
+                    summary = node.find_element(By.CSS_SELECTOR, "summary")
+                    if "Earlier revision" not in summary.text:
+                        raise ValueError("Missing revision label")
+                    summary.click()
+                    fields = session["revision_fields"]
+                    if session["observed_at"] not in node.text:
+                        raise ValueError("Missing observation time")
+                    if any(value not in node.text for field in ("model", "reasoning_effort", "parent_thread_id")
+                           for value in fields.get(field, [])):
+                        raise ValueError("Missing revision details")
+                    if not fields.get("model") and "No model recorded" not in node.text:
+                        raise ValueError("Missing model ambiguity")
+                    summary.click()
+                    break
+
+            check_history = qualify_streams if streams_only else check_revisions
+            if providers_only:
+                check_history = qualify_providers
+            print(json.dumps(check_history(work, library, check_details)))
+            server.shutdown()
+            return
+
+        with closing(sqlite3.connect((work / "locations.db").as_uri() + "?mode=ro", uri=True)) as db:
+            model, pin = db.execute("""SELECT e.model,f.hash FROM turn_events e JOIN search_files f ON f.path=e.source
+                                       WHERE e.model IS NOT NULL ORDER BY f.path,e.offset LIMIT 1""").fetchone()
+            owner, = db.execute("SELECT owner FROM session_fields WHERE field='application' LIMIT 1").fetchone()
+            from archive_index import goose_copies, mirror_pairs, session_key
+            present = {session_key(p) for p, in db.execute("SELECT path FROM search_files")}
+            native, bb = next(iter(mirror_pairs(db).items()))
+            copies = goose_copies(db)
+            repeated = {}
+            for key in present:
+                machine, provider, identity = key.split("/", 2)
+                if provider == "goose":
+                    repeated.setdefault(identity, set()).add(machine)
+            shared = next(key.split("/", 2)[2] for key in copies)
+            different = next(identity for identity, machines in repeated.items() if len(machines) > 1
+                             and len({pin for pin, in db.execute(
+                                 "SELECT DISTINCT hash FROM search_files WHERE path LIKE ?",
+                                 (f"/%/goose/%/{identity}/current/session.json",))}) > 1)
+            child, parent = next((key, value) for key, value in db.execute(
+                "SELECT owner,value FROM session_fields WHERE field='parent_thread_id' ORDER BY owner")
+                if key in present and key.rsplit("/", 1)[0] + "/" + value in present)
+            fork, original = next((key, value) for key, value in db.execute(
+                "SELECT owner,value FROM session_fields WHERE field='source_thread_id' ORDER BY owner")
+                if key.split("/")[1] in ("pi", "claude-code") and key in present
+                and key.rsplit("/", 1)[0] + "/" + value in present)
+            workspace, directory = db.execute("""
+                SELECT owner,value FROM session_fields WHERE field='working_dir'
+                AND owner LIKE '%/bb/%' AND length(value) BETWEEN 1 AND 220
+                ORDER BY owner LIMIT 1""").fetchone()
         driver.get("http://" + address + "/#backups?collection=1&path=/")
         element(".snapshot-count")
         element("summary").click()
@@ -254,7 +293,9 @@ def qualify(work, library, dashboard):
 
 if __name__ == "__main__":
     try:
-        qualify(Path(sys.argv[1]).resolve(), Path(sys.argv[2]).resolve(), Path("dashboard"))
+        qualify(Path(sys.argv[1]).resolve(), Path(sys.argv[2]).resolve(), Path("dashboard"),
+                revisions_only=sys.argv[3:] == ["--revisions"], streams_only=sys.argv[3:] == ["--streams"],
+                providers_only=sys.argv[3:] == ["--providers"])
     except Exception as exc:
         print(type(exc).__name__, [f.lineno for f in traceback.extract_tb(exc.__traceback__)])
         sys.exit(1)

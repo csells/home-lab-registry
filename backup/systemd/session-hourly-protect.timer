@@ -1,0 +1,10 @@
+[Unit]
+Description=Check the admitted session backup after hourly collection
+
+[Timer]
+OnCalendar=*-*-* *:15:00
+AccuracySec=10s
+Persistent=true
+
+[Install]
+WantedBy=timers.target

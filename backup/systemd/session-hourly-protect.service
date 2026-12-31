@@ -1,0 +1,16 @@
+[Unit]
+Description=Protect the independently admitted session archive publication
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=/opt/agent-conversation-archive
+ExecStart=/usr/bin/python3 -E -s -B hourly_writer.py --scheduled
+UMask=0077
+PrivateTmp=yes
+PrivateMounts=yes
+NoNewPrivileges=yes
+LimitCORE=0
+TimeoutStartSec=infinity
+Restart=no
