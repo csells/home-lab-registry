@@ -2,6 +2,7 @@
 """Capture readable BB history and exact BB response and attachment bytes."""
 
 import argparse
+from contextlib import closing
 import hashlib
 import json
 import os
@@ -14,6 +15,8 @@ import tarfile
 import tempfile
 import time
 import shutil
+
+import session_files
 
 
 def bb_bytes(*args: str) -> bytes:
@@ -30,7 +33,7 @@ def identifier(value: str) -> str:
 
 
 def inventory(db: Path, selected: list[str]) -> list[tuple[str, str]]:
-    with sqlite3.connect(db.as_uri() + "?mode=ro", uri=True) as conn:
+    with closing(sqlite3.connect(db.as_uri() + "?mode=ro", uri=True)) as conn:
         threads = conn.execute(
             "SELECT id, project_id FROM threads WHERE deleted_at IS NULL ORDER BY created_at, id"
         ).fetchall()
@@ -50,7 +53,7 @@ def link_columns(conn) -> list[str]:
 
 
 def thread_inventory(db: Path, thread: str):
-    with sqlite3.connect(db.as_uri() + "?mode=ro", uri=True) as conn:
+    with closing(sqlite3.connect(db.as_uri() + "?mode=ro", uri=True)) as conn:
         conn.execute("BEGIN")
         digest = hashlib.sha256()
 
@@ -416,10 +419,9 @@ def main() -> int:
         return verify(args.verify.absolute())
     db = (Path(json.loads(bb_bytes("status", "--json"))["dataDir"]) / "bb.db").resolve(strict=True)
     if args.inventory:
-        threads = inventory(db, args.thread)
-        revisions = {thread: thread_inventory(db, thread)[3] for thread, _ in threads}
-        if inventory(db, args.thread) != threads:
-            raise RuntimeError("BB thread inventory changed during enumeration")
+        with session_files.sqlite_source_copy(db) as private_db:
+            threads = inventory(private_db, args.thread)
+            revisions = {thread: thread_inventory(private_db, thread)[3] for thread, _ in threads}
         print(json.dumps({"schema": 1, "revisions": revisions}))
         return 0
     since = None
