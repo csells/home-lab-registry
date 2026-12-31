@@ -440,7 +440,7 @@ See the [Backrest hook contract](https://garethgeorge.github.io/backrest/docs/ho
 
 ### Session-only Codex export (staging)
 
-[Plan 0020](../specs/plans/0020-incremental-conversation-exports.md) uses the
+Hourly collection ([task 0020](../BDP.md#find-a-record)) uses the
 existing incremental native exporter and receipt. In a private staging policy
 replace `codex_projection_database` with the three enrolled source paths.
 Substitute the actual numeric versions for `N` in this example.
@@ -1205,7 +1205,7 @@ Restore the matching index and file routes together.
 
 ### Local archive
 
-The [local archive](../specs/plans/0013-local-agent-archive.md) entered
+The local archive ([task 0013](../BDP.md#find-a-record)) entered
 production on December 14 UTC. Its `search_members` function indexes
 primary provider streams and falls back to a surviving projection, rendered transcript or prompt history when
 necessary. Inventory and folder browsing include all retained files. Follow
@@ -1257,9 +1257,9 @@ services. Use a separate scratch directory for analysis.
 
 #### Remove a session permanently
 
-Installed in production since December 28, 2026. No session has been removed
-there yet. Status, evidence and open work are in
-[plan 0018](../specs/plans/0018-session-lineage-and-guided-removal.md).
+Guided removal entered production on December 28, 2026. See the
+[repository beads guide](../BDP.md#find-a-record) for lineage and removal
+(task 0018) and encrypted history verification (task 0019).
 
 An agent investigates and proposes a list, the owner approves that exact list,
 and fixed code deletes it. Agents follow the
@@ -1862,7 +1862,7 @@ and checkpoint tools together, including `xapian-compact` and `xapian-check`.
 The local writer uses segmented updates by default on a populated archive.
 Production sets `segment_flush_mb` to 512. This
 applies only to building new indexes and used about 2.5 GiB of RAM in
-the [comparison](../specs/research/2026-12-12-local-archive.md#segmented-index-updates).
+the [comparison](../archived/specs/research/2026-12-12-local-archive.md#segmented-index-updates).
 Omit the flush setting to use the existing Recoll configuration. Use a
 flat configuration with default relative database and cache paths.
 
@@ -1952,7 +1952,7 @@ The descriptor count samples the Python worker. RSS is the largest individual
 high-water mark of that worker and its children. Multiply the Recoll
 `output_blocks` counters by 512 for guest write bytes during updates.
 The consolidation step reports child writes in `write_bytes`. The [staging
-measurements](../specs/research/2026-12-12-local-archive.md#successive-updates-and-consolidation)
+measurements](../archived/specs/research/2026-12-12-local-archive.md#successive-updates-and-consolidation)
 describe the limits of extrapolating from these subsets.
 
 #### Recreate the review route

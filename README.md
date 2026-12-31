@@ -3,7 +3,7 @@
 A self-hosted home-lab platform for discovering machines and services, understanding
 their capabilities, and acquiring suitable environments. The platform includes
 an authenticated catalog, a dashboard and an environment allocator for Linux
-and macOS workers. The archived [environment plan](specs/plans/archive/0001-renewable-test-environments.md)
+and macOS workers. The archived [environment plan](archived/specs/plans/archive/0001-renewable-test-environments.md)
 records its delivery and qualification.
 
 Machines and services have separate views. Machine cards put compact CPU, RAM, GPU and disk history bars above browser SSH, hypervisor, KVM and AMT access. Device and host-console credentials are separate; copy confirmation stays inside the button. Services show health freshness, placement and configuration-backup locations.
@@ -12,7 +12,7 @@ The **Resources** tab (`#map`) is a read-only picture of the catalog: physical
 machines side by side, with their VMs, containers and application services nested
 inside, and dashed arrows for declared dependencies. ELK.js lays it out
 automatically; it renders at actual size, so use browser zoom to rescale it. See
-the [layout-library research](specs/research/graph-layout.md).
+the [layout-library research](archived/specs/research/graph-layout.md).
 
 The IP reservation audit is an on-demand, read-only router/host check run from an operator machine; the dashboard shows the latest result published to the registry. It uses ordinary code, not scheduled inference, and separates violations from unverified coverage. See [network address audit setup and scope](docs/network-address-audit.md).
 
@@ -45,15 +45,10 @@ Service health, endpoints, configuration backups and optional login credentials.
 
 ## Components
 
-For project direction, read the [home-lab vision](specs/vision/home-lab.md).
-For implemented boundaries, read the [current architecture](specs/architecture/current.md).
-The [renewable test-environment service plan](specs/plans/archive/0001-renewable-test-environments.md)
-records how the production allocator was delivered and qualified. The
-[usage research](specs/research/2026-11-20-bb-home-lab-usage-audit.md) explains the
-Proxmox/Cloudpods and Mac-worker recommendations; the
-[source-consolidation plan](specs/plans/archive/0004-platform-source-consolidation.md) defines
-which reusable components belong here. Deployment policy, inventory, credentials
-and personal integration values remain operator-controlled.
+See [the repository’s beads guide](BDP.md) for current plans, architecture
+and decisions. The [archived design documents](archived/README.md) preserve
+the original vision, research and delivery evidence. Deployment policy,
+inventory, credentials and personal integration values remain operator-controlled.
 
 - `registry/`: Rust HTTPS API, SQLite catalog, revisions, health observations, probes and export/restore.
 - `dashboard/`: read-only dashboard, cached streaming measurements, credential-copy endpoint, and Apache Guacamole session integration.
