@@ -26,6 +26,8 @@ use crate::{
 
 pub(crate) struct ImageStore {
     directory: PathBuf,
+    // Keep the validated mount alive for every job, including queued uploads.
+    _mount: fs::File,
     fetch_ca: Option<Vec<u8>>,
     /// The fewest template IDs any custom-image pool has.
     template_slots: u64,
@@ -34,6 +36,32 @@ pub(crate) struct ImageStore {
 }
 
 impl ImageStore {
+    fn pin_directory(path: &Path) -> Result<(fs::File, PathBuf), Rejected> {
+        use std::os::fd::AsRawFd;
+        use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+        let failed = || Rejected::new(
+            "image_mount_unavailable",
+            "Mount the separate image filesystem and provision images.directory before starting.",
+            503,
+        );
+        let dir = fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
+            .open(path)
+            .map_err(|_| failed())?;
+        let device = dir.metadata().map_err(|_| failed())?.dev();
+        if device == fs::metadata("/").map_err(|_| failed())?.dev() {
+            return Err(failed());
+        }
+        // The Linux allocator opens all files through this descriptor. A lazy
+        // unmount or replacement can never redirect a later write to root.
+        let pinned = PathBuf::from(format!("/proc/self/fd/{}", dir.as_raw_fd()));
+        if fs::read_link(&pinned).map_err(|_| failed())? != path {
+            return Err(failed());
+        }
+        Ok((dir, pinned))
+    }
+
     pub(crate) fn open(private: &Value) -> Result<Option<Self>, Rejected> {
         let settings = &private["images"];
         if settings.is_null() {
@@ -44,7 +72,7 @@ impl ImageStore {
             .as_str()
             .filter(|path| Path::new(path).is_absolute())
             .ok_or_else(|| invalid("images.directory must be an absolute path."))?;
-        fs::create_dir_all(directory).map_err(|_| invalid("The image store directory is unavailable."))?;
+        let (mount, directory) = Self::pin_directory(Path::new(directory))?;
         let fetch_ca = match settings["fetch_ca_file"].as_str() {
             None => None,
             Some(path) => Some(fs::read(path).map_err(|_| invalid("images.fetch_ca_file is unreadable."))?),
@@ -57,7 +85,8 @@ impl ImageStore {
             .min()
             .ok_or_else(|| invalid("images needs at least one host pool with custom_images."))?;
         Ok(Some(Self {
-            directory: directory.into(),
+            directory,
+            _mount: mount,
             fetch_ca,
             template_slots,
             reconciled: BTreeMap::new(),
@@ -939,11 +968,64 @@ impl Controller {
 mod tests {
     use super::store_stream;
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn missing_or_system_image_directory_is_never_created_or_used() {
+        use std::os::unix::fs::MetadataExt;
+        let dir = tempfile::tempdir().unwrap();
+        let missing = dir.path().join("absent");
+        assert!(super::ImageStore::pin_directory(&missing).is_err());
+        assert!(!missing.exists());
+        assert!(super::ImageStore::pin_directory(std::path::Path::new("/")).is_err());
+        if dir.path().metadata().unwrap().dev() == std::fs::metadata("/").unwrap().dev() {
+            assert!(super::ImageStore::pin_directory(dir.path()).is_err());
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "run under sudo unshare --mount --propagation private on a disposable VM"]
+    fn image_mount_loss_never_falls_back_to_root() {
+        use std::process::Command;
+        let namespace = |pid: &str| std::fs::read_link(format!("/proc/{pid}/ns/mnt")).unwrap();
+        assert_ne!(namespace("self"), namespace("1"));
+        let dir = tempfile::tempdir_in("/var/tmp").unwrap();
+        let path = dir.path();
+        assert!(super::ImageStore::pin_directory(path).is_err());
+        assert!(Command::new("mount").args(["-t", "tmpfs", "-o", "size=8m", "tmpfs"])
+            .arg(path).status().unwrap().success());
+        let (_mount, pinned) = super::ImageStore::pin_directory(path).unwrap();
+        assert!(Command::new("umount").arg("-l").arg(path).status().unwrap().success());
+        assert!(super::ImageStore::pin_directory(path).is_err());
+        store_stream("verified".as_bytes(), &pinned.join("transfer"), 8).unwrap();
+        assert!(path.read_dir().unwrap().next().is_none());
+        assert_eq!(std::fs::read(pinned.join("transfer")).unwrap(), b"verified");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn image_writes_stay_on_the_opened_filesystem() {
+        let dir = tempfile::tempdir_in("/dev/shm").unwrap();
+        let live = dir.path().join("images");
+        let original = dir.path().join("original");
+        std::fs::create_dir(&live).unwrap();
+        let (_mount, pinned) = super::ImageStore::pin_directory(&live).unwrap();
+        std::fs::rename(&live, &original).unwrap();
+        std::fs::create_dir(&live).unwrap();
+        store_stream("verified".as_bytes(), &pinned.join("transfer"), 8).unwrap();
+        assert!(!live.join("transfer").exists());
+        assert_eq!(std::fs::read(original.join("transfer")).unwrap(), b"verified");
+        let link = dir.path().join("alias");
+        std::os::unix::fs::symlink(&live, &link).unwrap();
+        assert!(super::ImageStore::pin_directory(&link).is_err());
+    }
+
     #[test]
     fn only_abandoned_registered_transfers_are_recovered() {
         let dir = tempfile::tempdir().unwrap();
         let store = super::ImageStore {
             directory: dir.path().into(),
+            _mount: std::fs::File::open(dir.path()).unwrap(),
             fetch_ca: None,
             template_slots: 1,
             reconciled: Default::default(),

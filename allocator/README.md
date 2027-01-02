@@ -742,7 +742,13 @@ ledger snapshot and its matching witness as evidence. Keep credentials private.
    lease ownership, deadlines, holds, image pins and pending operations.
 5. Verify the image store can consume its measured space without exhausting
    the ledger and witness. Use an independently backed store and test the
-   mount, ownership and byte accounting. Cancelled writes release partial
+   mount, ownership and byte accounting. On Linux, provision the private
+   `images.directory` after mounting its filesystem. The controller requires
+   the real absolute directory on a device distinct from the root filesystem
+   and pins it through an open file descriptor under `/proc/self/fd`. If
+   the mount changes, restore the expected filesystem and restart the
+   controller before resuming imports. Verify the device identity and
+   underlying pool capacity separately. Cancelled writes release partial
    files. Restart removes only owned registered partials and rehashes
    registered final blobs missing a witnessed record. Unmatched files stay
    untouched for reconciliation.
