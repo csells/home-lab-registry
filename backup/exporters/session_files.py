@@ -831,8 +831,11 @@ def discovery_gaps(source, gaps):
     # Older reports hold a count where newer ones name each item.
     gaps = {kind: items if isinstance(items, (list, dict)) else [str(items)] for kind, items in gaps.items()}
     counts = ", ".join(f"{kind} {len(items)}" for kind, items in sorted(gaps.items()))
-    return Problem(f"{source} has unresolved conversation discovery gaps ({counts})",
-                   [f"{kind}/{item}" for kind, items in gaps.items() for item in items])
+    problem = Problem(f"{source} has unresolved conversation discovery gaps ({counts})",
+                      [f"{kind}/{item}" for kind, items in gaps.items() for item in items])
+    problem.groups = {kind: Problem(source, [f"{kind}/{item}" for item in items]).marks
+                      for kind, items in gaps.items() if items}
+    return problem
 
 
 def coverage_marks(problems):
@@ -890,8 +893,10 @@ def coverage_problems(source, manifest):
         problems.append(f"{name} has unenrolled Gas City transcript directories")
     if source.get("require_thread_census"):
         observed = set(manifest.get("event_ledgers", {}))
+        absent = set(source.get("expected_threads", [])) - observed - deleted
+        if absent:
+            problems.append(discovery_gaps(name, {"missing_threads": sorted(absent)}))
         if (not observed or observed != set(manifest.get("event_pins", {}))
-                or set(source.get("expected_threads", [])) - observed - deleted
                 or "attachment_associations" not in manifest or "missing_threads" not in raw):
             problems.append(f"{name} has incomplete BB coverage report")
     if "enrolled_provider_ids" in source:

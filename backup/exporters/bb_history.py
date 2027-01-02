@@ -16,7 +16,10 @@ import tempfile
 import time
 import shutil
 
-import session_files
+if __package__:
+    from . import session_files
+else:
+    import session_files
 
 
 def bb_bytes(*args: str) -> bytes:

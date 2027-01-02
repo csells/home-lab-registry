@@ -552,7 +552,8 @@ class CaptureTests(unittest.TestCase):
 
         def probe(*marks, error="n has unresolved conversation discovery gaps (x 1) "):
             text = error + " ".join("#" + m * 12 for m in marks)
-            result = subprocess.CompletedProcess([], 1 if text else 0, "ok", text)
+            ok = json.dumps(dict(status="ok", groups={}, retained=0, excluded=0))
+            result = subprocess.CompletedProcess([], 1 if text else 0, ok, text)
             with patch.object(archive_alert.subprocess, "run", return_value=result), redirect_stdout(io.StringIO()):
                 archive_alert.run(args, transport=transport)
             return len(sent)
@@ -561,12 +562,13 @@ class CaptureTests(unittest.TestCase):
         self.assertEqual(probe("a"), 1)
         self.assertEqual(probe("a", "b"), 2)
         self.assertEqual(probe(error="outside the 30-hour freshness window"), 3)
+        # A stale check did not establish that either warning cleared.
+        self.assertEqual(probe("a", "b"), 3)
+        self.assertEqual(probe("b"), 3)
         self.assertEqual(probe("a", "b"), 4)
-        self.assertEqual(probe("b"), 4)
-        self.assertEqual(probe("a", "b"), 5)
-        self.assertEqual(probe(error=""), 5)
+        self.assertEqual(probe(error=""), 4)
         self.assertFalse(args.state.exists())
-        self.assertEqual(probe("b"), 6)
+        self.assertEqual(probe("b"), 5)
 
     def test_typed_goose_sidecars_only(self):
         (self.root / "attachments").mkdir()

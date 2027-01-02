@@ -269,7 +269,7 @@ def mark_failed(staging: Path) -> None:
     (staging / "active-attempt").unlink(missing_ok=True)
 
 
-def check(config: dict, staging: Path, max_age_hours: int) -> None:
+def check(config: dict, staging: Path, max_age_hours: int, *, coverage_state=None, seeds=()) -> None:
     # The producer and readback hold the exclusive lock. Backrest runs
     # between hooks without the lock, so only that handoff gets a grace period.
     in_progress = False
@@ -303,6 +303,12 @@ def check(config: dict, staging: Path, max_age_hours: int) -> None:
     if not 0 <= age <= max_age_hours:
         raise RuntimeError(f"Last verified capture is outside the {max_age_hours}-hour freshness window")
     problems = []
+    import daily_coverage
+    exclusions = daily_coverage.policy(config)
+    history = (daily_coverage.History(config, receipt_path.parent, snapshot, coverage_state, seeds, in_progress=in_progress)
+               if coverage_state else None)
+    retained = excluded = 0
+    complete = True
     if "producer_inventory" in config:
         import fleet_inventory
         problems.extend(fleet_inventory.problems(fleet_inventory.discover(config["producer_inventory"]), receipt["sources"]))
@@ -315,14 +321,26 @@ def check(config: dict, staging: Path, max_age_hours: int) -> None:
             raise ValueError("Invalid configured backup source ID")
         archived = receipt["sources"].get(name)
         if not archived or (archived["kind"], archived["scope"]) != (source["kind"], source.get("scope")):
+            complete = False
             problems.append(f"{name} has no capture for its current scope")
             continue
         payload = snapshot_file(config, snapshot, receipt_path.parent / name / "manifest.json")
         if checksum(payload) != archived["sha256"]:
-            problems.append(f"{name} manifest differs from the capture receipt")
-        else:
-            manifest = json.loads(payload)
-            problems.extend(session_files.coverage_problems(source, manifest))
+            raise RuntimeError("Manifest differs from the capture receipt")
+        manifest = json.loads(payload)
+        effective, report, removed, protected = daily_coverage.reconcile(source, manifest, exclusions, history)
+        excluded += removed
+        retained += protected
+        problems.extend(session_files.coverage_problems(effective, report))
+    if history:
+        if daily_coverage.policy(config) != exclusions:
+            raise ValueError("Exclusion policy changed during check")
+        issues = [p if isinstance(p, session_files.Problem) else session_files.Problem(p) for p in problems]
+        result = daily_coverage.summary(issues, retained, excluded, in_progress)
+        if complete:
+            history.commit(result)
+        print(json.dumps(result))
+        return
     if problems:
         marks = sorted({mark for p in problems for mark in
                         (p if isinstance(p, session_files.Problem) else session_files.Problem(p)).marks})
@@ -732,14 +750,25 @@ def main() -> int:
     operation.add_argument("--mark-failed", action="store_true", help="record an unsuccessful Backrest attempt")
     operation.add_argument("--commit", metavar="SNAPSHOT", help="acknowledge a successful Backrest snapshot")
     operation.add_argument("--check-max-age-hours", type=int, metavar="HOURS", help="check the archived capture freshness")
+    parser.add_argument("--coverage-state", type=Path, help="save verified member pins and print a private JSON report")
+    parser.add_argument("--coverage-seed", action="append", default=[], help="read back an earlier full snapshot by ID")
     args = parser.parse_args()
+    if ((args.coverage_seed and not args.coverage_state)
+            or (args.coverage_state and args.check_max_age_hours is None)):
+        parser.error("Coverage history requires --check-max-age-hours and --coverage-state")
     os.umask(0o077)
     config = json.loads(args.config.read_bytes())
     staging = args.staging.absolute()
     if args.mark_failed:
         mark_failed(staging)
     elif args.check_max_age_hours is not None:
-        check(config, staging, args.check_max_age_hours)
+        if args.coverage_state:
+            with args.coverage_state.with_name(args.coverage_state.name + ".lock").open("a") as lock:
+                fcntl.flock(lock, fcntl.LOCK_EX)
+                check(config, staging, args.check_max_age_hours, coverage_state=args.coverage_state,
+                      seeds=args.coverage_seed)
+        else:
+            check(config, staging, args.check_max_age_hours)
     else:
         try:
             if args.commit:

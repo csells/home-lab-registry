@@ -378,7 +378,7 @@ def accepted_coverage(config, report):
     return assess_coverage(config, report)[0]
 
 
-def assess_coverage(config, report):
+def assess_coverage(config, report, *, current=None):
     """Return the scoped verdict and its machine incidents from one comparison."""
     accepted = config.get("accepted_gaps", [])
     if not isinstance(accepted, list) or any(not isinstance(name, str) for name in accepted):
@@ -395,7 +395,7 @@ def assess_coverage(config, report):
     if (not report.get("finished") or report.get("error")
             or not receipts or report["failures"] or len(sources) != len(receipts)
             or set(receipts) != {s["id"] for s in sources}
-            or not all(fresh(r, hourly="local_receiver" in config)
+            or not all(fresh(r, hourly="local_receiver" in config, current=current)
                        and all(r[field] == 0 for field in ("missing", "deferred", "issues"))
                        for r in receipts.values())):
         return False, issues

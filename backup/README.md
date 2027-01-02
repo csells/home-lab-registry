@@ -272,6 +272,42 @@ The monitor compares marks, so a new gap sends a new alert while an older one is
 still open. Marks are digests and reveal no private path. Look the item up in
 the private report.
 
+### Daily coverage monitor
+
+Install the daily collector, `daily_coverage.py`, `session_files.py`, the
+purge filter and the alert probe together. The daily probe keeps a private
+`.coverage` file beside the alert state. Its `report` contains counts and opaque
+marks. A successful daily check can still report gaps. The separate receiver
+check verifies publication. Hourly and daily evidence are independent.
+
+The monitor follows the last verified version of each captured Mac file.
+A disappearance counts as retained only while that exact version has a
+verified copy in a listed snapshot. A missed checkpoint, a change in scope or
+exclusions, or loss of the backing snapshot invalidates the corresponding
+evidence. A current BB exclusion satisfies only an absent expected thread.
+Checks for missing attachments, incomplete ledgers and event gaps still run.
+The Mac producer checks application links at discovery time. Leave old
+unresolved link reports visible until a new scheduled report replaces them.
+
+For losses predating the monitor, run the following read-only check once as
+the monitor account. Use the same private state directory and the same
+age limit as the scheduled probe. Supply reviewed full snapshot IDs from
+the same encrypted repository. Repeat `--coverage-seed` for older layouts.
+
+```sh
+python3 -B exporters/collect_plan.py --config "$CONFIG" --staging "$STAGING" \
+  --check-max-age-hours "$MAX_AGE_HOURS" --coverage-state "$STATE_DIR/alert.coverage" \
+  --coverage-seed "$FULL_SNAPSHOT" --coverage-seed "$OLDER_SNAPSHOT"
+```
+
+The check reads prior receipts until it can identify the last recorded
+versions. It hashes matching payloads from the selected snapshots without
+writing session data to disk. It serializes updates to the evidence file.
+Inspect `status` in the JSON result. In this mode exit zero means the check
+ran successfully, including when it reports `incomplete`. Without
+`--coverage-state` the original diagnostic exit behavior remains in force.
+Never use an index hit, path match or timestamp alone to clear a warning.
+
 For hourly coverage, install the receiver, operator and probe together.
 Use `archive_alert.py --hourly` on a separate watcher with a dedicated
 state path. In its private config set `archive_status_command` to an argv

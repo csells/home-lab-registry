@@ -50,18 +50,19 @@ def run(args: argparse.Namespace, *, transport=submission, current=None) -> int:
     with args.state.with_suffix(".lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         details = set()
-        status = probe_status(args, details, current=current)
+        daily = {}
+        status = probe_status(args, details, current=current, daily=daily)
         if status == "active":
             # The committed snapshot passed its own check. Delivery can still
             # be broken, and activity must not clear an earlier incident.
             problems = delivery_problems(args.delivery, args.staging, details) if args.delivery else set()
             return notify(args, problems, transport, preserve=True, details=details) if problems else 0
-        preserve = ((getattr(args, "hourly", False) and status in ("failed", "stale"))
+        preserve = ((not args.local and status in ("failed", "stale"))
                     or status in ("hourly-unverified", "hourly-overdue"))
         if args.delivery:
             problems = delivery_problems(args.delivery, args.staging, details)
             status = ({status} if status else set()) | problems
-        return notify(args, status, transport, details=details, preserve=preserve)
+        return notify(args, status, transport, details=details, preserve=preserve, daily=daily)
 
 
 def delivery_problems(config, staging, details=None):
@@ -302,7 +303,42 @@ def _unique(pairs):
     return result
 
 
-def probe_status(args: argparse.Namespace, details=None, *, current=None):
+def daily_status(data, details, daily):
+    if __package__:
+        from .daily_coverage import LABELS
+    else:
+        from daily_coverage import LABELS
+    report = json.loads(data, object_pairs_hook=_unique)
+    if (not isinstance(report, dict) or set(report) != {"status", "groups", "retained", "excluded"}
+            or not isinstance(report["groups"], dict) or set(report["groups"]) - LABELS.keys()
+            or report["status"] not in ("active", "ok", "incomplete")
+            or (report["status"] == "incomplete") != bool(report["groups"])
+            or any(type(report[key]) is not int or report[key] < 0 for key in ("retained", "excluded"))):
+        raise ValueError("Invalid daily coverage")
+    groups = {}
+    for kind, values in report["groups"].items():
+        marks = read_marks({"marks": values})
+        if not marks or len(marks) != len(values):
+            raise ValueError("Invalid daily markers")
+        groups[LABELS[kind]] = marks
+    if details is not None:
+        details.update(set().union(*groups.values()))
+    if daily is not None:
+        daily.update(groups=groups, retained=report["retained"], excluded=report["excluded"])
+    return None if report["status"] == "ok" else report["status"]
+
+
+def daily_message(daily, known):
+    lines = ["The daily backup passed its freshness check. These coverage checks still need attention."]
+    for label, marks in sorted(daily["groups"].items()):
+        lines.append(f"- {label} — {len(marks)} ({len(marks - known)} new)")
+    lines.extend(["", f"Missing at source with a verified backup copy — {daily['retained']}",
+                  f"Absent threads covered by current exclusions — {daily['excluded']}",
+                  "See the private monitor report for details."])
+    return "\n".join(lines)
+
+
+def probe_status(args: argparse.Namespace, details=None, *, current=None, daily=None):
     if getattr(args, "hourly_protection", False):
         try:
             policy = json.loads(args.config.read_bytes(), object_pairs_hook=_unique)
@@ -340,14 +376,20 @@ def probe_status(args: argparse.Namespace, details=None, *, current=None):
         command = [sys.executable, Path(__file__).resolve().parents[1] / "archive_health.py", args.config, "--scheduled"]
     else:
         command = [sys.executable, Path(__file__).with_name("collect_plan.py"), "--config", args.config,
-                   "--staging", args.staging, "--check-max-age-hours", str(args.max_age_hours)]
+                   "--staging", args.staging, "--check-max-age-hours", str(args.max_age_hours),
+                   "--coverage-state", args.state.with_suffix(".coverage")]
     try:
         check = subprocess.run(command, capture_output=True, text=True, timeout=2400)
     except subprocess.TimeoutExpired:
         print("Archive probe failed (TimeoutExpired)", file=sys.stderr)
         return "failed"
     if check.returncode == 0:
-        return "active" if check.stdout.strip() == "Archive attempt in progress" else None
+        if not args.local:
+            try:
+                return daily_status(check.stdout, details, daily)
+            except (TypeError, ValueError):
+                return "failed"
+        return None
     if args.local:
         try:
             report = json.loads(check.stdout)
@@ -393,7 +435,7 @@ def local_problems(problems):
     return active or {"failed"}
 
 
-def notify(args: argparse.Namespace, status, transport, *, preserve=False, details=()) -> int:
+def notify(args: argparse.Namespace, status, transport, *, preserve=False, details=(), daily=None) -> int:
     # The legacy controller probe reports one category. Local checks can
     # report several simultaneous incidents in the same submission.
     active = {status} if isinstance(status, str) else set(status or ())
@@ -416,7 +458,7 @@ def notify(args: argparse.Namespace, status, transport, *, preserve=False, detai
             known = set(existing.get("details", []))
             if preserve or (args.local and status == "failed") or (
                     not args.local and not getattr(args, "hourly", False)
-                    and ("incomplete" not in active or not details)):
+                    and not daily and ("incomplete" not in active or not details)):
                 details |= known
             if preserve or (args.local and status == "failed"):
                 # A broken probe cannot tell us which incidents cleared.
@@ -445,7 +487,10 @@ def notify(args: argparse.Namespace, status, transport, *, preserve=False, detai
         message["Date"] = formatdate(localtime=False)
         message["Message-ID"] = make_msgid(domain=sender.split("@", 1)[1])
         intro = "This is a staging test of the archive monitor. No action is needed.\n\n" if args.test else ""
-        message.set_content(intro + "\n\n".join(MESSAGES[key] for key in new))
+        messages = MESSAGES.copy()
+        if daily and daily["groups"]:
+            messages["incomplete"] = daily_message(daily, known)
+        message.set_content(intro + "\n\n".join(messages[key] for key in new))
         evidence = {"status": status, "active": sorted(active), "details": sorted(details), "recipient": args.recipient,
                     "message_id": str(message["Message-ID"]), "accepted": False}
         save(args.state, evidence)

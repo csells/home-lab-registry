@@ -51,7 +51,7 @@ def collecting(folder, clocks, sources):
     return None
 
 
-def summarize_fleet(policy, report):
+def summarize_fleet(policy, report, *, current=None):
     revision = hashlib.sha256(json.dumps(policy, sort_keys=True).encode()).hexdigest()
     if report.get("revision") != revision:
         return dict(state="configuration-changed", ready=False, reachable_fresh=False)
@@ -60,7 +60,7 @@ def summarize_fleet(policy, report):
     if report.get("error") or report.get("failures"):
         state = "failed"
     receipts = report.get("receipts", {})
-    current = datetime.now(UTC)
+    current = current or datetime.now(UTC)
     hourly = "local_receiver" in policy
     failed_sources = []
     unverified = set()
@@ -76,7 +76,7 @@ def summarize_fleet(policy, report):
         fresh = bool(receipts) and all(
             fleet_inventory.fresh(row, hourly=True, current=current) for row in receipts.values())
         if state == "finished" and fresh:
-            accepted, unverified = fleet_inventory.assess_coverage(policy, report)
+            accepted, unverified = fleet_inventory.assess_coverage(policy, report, current=current)
             if not accepted:
                 state = "incomplete"
         elif finished and fresh and "inventory" in report and "census" in report:

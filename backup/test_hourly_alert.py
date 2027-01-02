@@ -163,7 +163,7 @@ class FailedRound(unittest.TestCase):
             gaps = coverage_problems({"id": name}, data["evidence"][name])
             marks = coverage_marks(gaps)
             receipt.update(coverage_marks=marks[:512], coverage_overflow=len(marks) > 512)
-        summary = summarize_fleet(policy, report)
+        summary = summarize_fleet(policy, report, current=datetime.fromisoformat(report["finished"]))
         counts = summary["coverage"]
         self.assertEqual(counts["required_records"] + counts["excluded_or_retired"], len(report["inventory"]))
         self.assertEqual(counts["matched_sources"], len(report["receipts"]))
@@ -181,7 +181,7 @@ class FailedRound(unittest.TestCase):
             # still have to validate before any warning can be forwarded.
             empty = next(n for n, row in report["inventory"].items() if row["status"] == "inspected-empty")
             del report["census"][empty]
-            incomplete = summarize_fleet(policy, report)
+            incomplete = summarize_fleet(policy, report, current=datetime.fromisoformat(report["finished"]))
             self.assertIsNone(incomplete["coverage"]["matched_sources"])
             self.assertGreater(incomplete["coverage"]["empty_unverified"], 0)
             later = watch_status(incomplete)["fleet"]
@@ -209,7 +209,7 @@ class FailedRound(unittest.TestCase):
                     cmd = _command(route, operation="session-fleet-watch")
                     args.config.write_text(json.dumps(dict(archive_status_command=cmd, expected_cohort=self.fleet['cohort'])))
                     for _ in range(2):
-                        run(args, transport=transport)
+                        run(args, transport=transport, current=datetime.fromisoformat(fleet["finished"]))
                         self.assertEqual(len(box), expected)
                 return json.loads(args.state.read_bytes())
 
