@@ -18,6 +18,22 @@ class ReportValidation(unittest.TestCase):
             with self.assertRaises(ValueError):
                 archive_alert.daily_status(data, set(), {})
 
+    def test_expired_readback_cannot_clear_a_gap(self):
+        key, snap, pin = (daily.digest(value) for value in ("member", "snapshot", "content"))
+        absent = dict(lost=[key], files={}, versions={})
+        expired = {key: [snap, pin]}
+        self.assertEqual(daily.recovery_snapshots(expired, [key], set()), [])
+        self.assertEqual(daily.advance(absent, snap, set(), {}, lambda keys: expired), ({}, set()))
+
+    def test_changed_or_reappearing_file_cannot_use_an_older_copy(self):
+        key, snap, pin, changed = (daily.digest(v) for v in ("member", "snapshot", "old", "new"))
+        prior = {key: [snap, pin]}
+        present = dict(lost=[], versions={key: changed}, files={})
+        self.assertEqual(daily.advance(present, snap, {snap}, prior, self.fail), ({}, set()))
+        self.assertEqual(daily.last_versions({key}, [present, dict(present, versions={key: pin})]),
+                         {key: changed})
+        self.assertEqual(daily.last_versions({key}, [dict(present, versions={}), present]), {})
+
 
 @unittest.skipUnless(os.getenv("SESSION_DAILY_REVIEW"), "requires a private daily Drive readback")
 class DailyReview(unittest.TestCase):
@@ -48,6 +64,33 @@ class DailyReview(unittest.TestCase):
         saved, _ = daily.advance(self.d["prior"][2], self.d["cuts"][3], self.live, copies)
         self.assertEqual(set(saved), {k for k, (_, v) in copies.items() if self.pins[k] == v})
         self.assertFalse(daily.advance(self.d["current"], self.d["cuts"][0], self.live, {})[1])
+
+    def test_unchanged_at_install_then_missing(self):
+        present, missing = self.d["prior"][2], self.d["prior"][1]
+        wanted = set(missing["lost"])
+        self.assertTrue(wanted)
+        self.assertTrue(wanted <= present["versions"].keys() - present["files"].keys())
+        prior, _ = daily.advance(present, self.d["cuts"][3], self.live, {})
+        calls = []
+
+        def recover(keys):
+            calls.append(keys)
+            return {key: self.copies[key] for key in keys}
+
+        for _ in range(2):
+            prior, kept = daily.advance(missing, self.d["cuts"][2], self.live, prior, recover)
+            self.assertEqual(kept, wanted)
+        self.assertEqual(calls, [wanted])
+
+    def test_legacy_copies_are_candidates_only_while_retained(self):
+        legacy = self.d["legacy"]
+        old = {snap for snap, _ in legacy.values()}
+        newer = {snap for snap, _ in self.d["verified"].values()}
+        self.assertTrue(old and newer and not old & newer)
+        candidates = daily.recovery_snapshots(self.copies, legacy, self.live)
+        self.assertIn(candidates[0], old)
+        self.assertEqual(set(daily.recovery_snapshots(self.copies, legacy, self.live - old)), newer)
+        self.assertEqual(daily.recovery_snapshots({}, legacy, self.live), [])
 
     def test_retention_expiry_reopens_during_another_incident(self):
         d = self.d

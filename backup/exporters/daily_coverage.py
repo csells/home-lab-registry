@@ -1,12 +1,23 @@
 """Account for missing Mac members against committed, retained Drive backups."""
+from collections import Counter
 from datetime import datetime
 import hashlib
+from itertools import islice
 import json
 import os
 from pathlib import Path
 import re
 import subprocess
+import sys
 import tempfile
+import time
+
+# Leave time for the regular receipts and the notification inside the probe's
+# 40-minute outer timeout. Explicit operator readback has its own limits.
+HISTORY_SECONDS = 900
+HISTORY_CUTS = 8
+HISTORY_COPIES = 4
+HISTORY_READS = 48
 
 if __package__:
     from . import purge_filter
@@ -49,7 +60,7 @@ def projection(manifest):
                 files={digest(row["path"]): row["sha256"] for row in manifest["files"]})
 
 
-def advance(current, snapshot, live, prior):
+def advance(current, snapshot, live, prior, recover=None):
     """Carry only the same version through consecutive verified captures."""
     versions = current["versions"]
     tracked = {}
@@ -63,11 +74,12 @@ def advance(current, snapshot, live, prior):
             tracked[key] = [snapshot, pin]
         elif available(key) and prior[key][1] == pin:
             tracked[key] = prior[key]
-    retained = set()
-    for key in current["lost"]:
-        if key not in versions and key not in current["files"] and available(key):
-            tracked[key] = prior[key]
-            retained.add(key)
+    absent = set(current["lost"]) - versions.keys() - current["files"].keys()
+    missing = {key for key in absent if not available(key)}
+    if missing and recover:
+        prior = prior | recover(missing)
+    retained = {key for key in absent if available(key)}
+    tracked.update((key, prior[key]) for key in retained)
     return tracked, retained
 
 
@@ -84,6 +96,19 @@ def last_versions(wanted, earlier):
         if not pending:
             break
     return versions
+
+
+def recovery_snapshots(prior, lost, live):
+    """Prefer known historical copies, then large captures of this same source."""
+    absent = set(lost)
+    retained = Counter()
+    captures = Counter()
+    for key, (snap, pin) in prior.items():
+        if valid(snap) and snap in live and valid(pin):
+            captures[snap] += 1
+            if key in absent:
+                retained[snap] += 1
+    return sorted(captures, key=lambda s: (-retained[s], -captures[s], s))[:HISTORY_COPIES]
 
 
 def reconcile(source, manifest, exclusions, history):
@@ -111,6 +136,7 @@ class History:
 
     def __init__(self, config, root, snapshot, path, seeds=(), *, in_progress=False):
         self.config, self.root, self.snapshot, self.path = config, root, snapshot, path
+        self.deadline = None
         catalog = json.loads(self.read("snapshots", "--json"))
         self.live = {row["id"] for row in catalog}
         self.seeds = seeds
@@ -134,9 +160,17 @@ class History:
             self.previous = {}
         self.sources = {}
 
+    def timeout(self):
+        if self.deadline is None:
+            return 600
+        remaining = self.deadline - time.monotonic()
+        if remaining <= 0:
+            raise TimeoutError("Historical coverage budget exhausted")
+        return min(600, remaining)
+
     def read(self, *args):
         return subprocess.check_output([*self.config["restic_command"], *args],
-                                       stdin=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=600)
+                                       stdin=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=self.timeout())
 
     def earlier(self, source):
         for cut in self.cuts[1:]:
@@ -154,15 +188,18 @@ class History:
                 break
             yield projection(manifest)
 
-    def bootstrap(self, source, names, exclusions):
-        versions = last_versions(names.values(), self.earlier(source))
+    def readbacks(self, source, names, exclusions, snapshots):
+        earlier = self.earlier(source)
+        if not self.seeds:
+            earlier = islice(earlier, HISTORY_CUTS)
+        versions = last_versions(names.values(), earlier)
         pending = {}
         for name, key in names.items():
             if key in versions and purge_filter.classify(
                     exclusions, "native", name, f"/sessions/{source['id']}/{name}", versions[key]) == purge_filter.OTHER:
                 pending[name] = key
-        recovered = {}
-        for snap in self.seeds:
+        attempts = 0
+        for snap in snapshots:
             if not pending:
                 break
             # Older full exports used a different root. Accept the exact
@@ -177,23 +214,29 @@ class History:
                 if name is None:
                     continue
                 key = pending[name]
+                if not self.seeds and attempts >= HISTORY_READS:
+                    return
+                attempts += 1
                 if self.payload_digest(snap, path) == versions[key]:
-                    recovered[key] = [snap, versions[key]]
+                    yield key, [snap, versions[key]]
                     del pending[name]
                     if not pending:
                         break
-        return recovered
+
+    def bootstrap(self, source, names, exclusions):
+        return dict(self.readbacks(source, names, exclusions, self.seeds))
 
     def payload_digest(self, snap, path):
         from threading import Timer
+        timeout = self.timeout()
         with subprocess.Popen([*self.config["restic_command"], "dump", snap, path],
                               stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as proc:
-            timer = Timer(600, proc.kill)
+            timer = Timer(timeout, proc.kill)
             timer.start()
             try:
                 value = hashlib.file_digest(proc.stdout, "sha256").hexdigest()
                 if proc.wait():
-                    raise ValueError("Historical readback failed")
+                    raise OSError("Historical readback failed")
                 return value
             finally:
                 timer.cancel()
@@ -203,10 +246,28 @@ class History:
                                       sorted(exclusions)], sort_keys=True))
         prior = self.previous.get("sources", {}).get(identity, {})
         current = projection(manifest)
-        if self.seeds and current["lost"]:
-            names = {x: digest(x) for x in manifest["coverage"]["mac_conversations"]["lost_members"]}
-            prior = prior | self.bootstrap(source, names, exclusions)
-        tracked, retained = advance(current, self.snapshot, self.live, prior)
+
+        def recover(missing):
+            names = {x: digest(x) for x in manifest["coverage"]["mac_conversations"]["lost_members"]
+                     if digest(x) in missing}
+            if self.seeds:
+                return self.bootstrap(source, names, exclusions)
+            snapshots = recovery_snapshots(prior, current["lost"], self.live)
+            if not snapshots:
+                return {}
+            self.deadline = time.monotonic() + HISTORY_SECONDS
+            recovered = {}
+            try:
+                recovered.update(self.readbacks(source, names, exclusions, snapshots))
+            except (OSError, subprocess.SubprocessError) as error:
+                # Keep the alert for every unresolved member. Do not discard
+                # completed readbacks when a slow repository exhausts the budget.
+                print(f"Historical coverage incomplete ({type(error).__name__})", file=sys.stderr)
+            finally:
+                self.deadline = None
+            return recovered
+
+        tracked, retained = advance(current, self.snapshot, self.live, prior, recover)
         self.sources[identity] = tracked
         return {x for x in manifest["coverage"]["mac_conversations"].get("lost_members", [])
                 if digest(x) in retained}

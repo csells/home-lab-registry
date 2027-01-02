@@ -289,7 +289,16 @@ Checks for missing attachments, incomplete ledgers and event gaps still run.
 The Mac producer checks application links at discovery time. Leave old
 unresolved link reports visible until a new scheduled report replaces them.
 
-For losses predating the monitor, run the following read-only check once as
+If a previously unchanged file disappears without a tracked copy, the
+scheduled probe looks up its last recorded checksum through up to eight
+earlier receipts. It checks up to four live snapshots already backing files
+for the same source, scope and exclusion policy. It tries snapshots holding
+other missing files first. It streams matching payloads through SHA-256 and
+keeps successful checks for subsequent probes. The automatic lookup stops
+after 48 payload attempts or 15 minutes per source. Unverified files stay
+in the warning. This check never starts a backup or changes retention.
+
+For initial setup or gaps beyond that search, run the following read-only check as
 the monitor account. Use the same private state directory and the same
 age limit as the scheduled probe. Supply reviewed full snapshot IDs from
 the same encrypted repository. Repeat `--coverage-seed` for older layouts.
